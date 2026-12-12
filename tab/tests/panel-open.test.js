@@ -114,10 +114,15 @@ async function testPageHelper() {
   let ok = await context.openSavedItemInTab(5, 'bookmark', 'b1', 'https://almasum.dev/');
   assert('openSavedItemInTab sends the in-tab message with the tab id', ok === true && sent.length === 1 && sent[0].type === 'ITEM_FAVICON_OPEN_IN_TAB' && sent[0].tabId === 5 && updated.length === 0);
 
+  reply = { ok: false, unreachable: true };
+  ok = await context.openSavedItemInTab(5, 'bookmark', 'b1', 'https://almasum.dev/');
+  assert('when the service worker is unreachable, it falls back to chrome.tabs.update', ok === true && updated.length === 1 && updated[0].tabId === 5 && updated[0].url === 'https://almasum.dev/');
+  assert('the fallback never touches window.location', window.location.href === 'chrome-extension://test/panel/index.html');
+
+  sent.length = 0; updated.length = 0;
   reply = { ok: false };
   ok = await context.openSavedItemInTab(5, 'bookmark', 'b1', 'https://almasum.dev/');
-  assert('when the service worker refuses, it falls back to chrome.tabs.update', ok === true && updated.length === 1 && updated[0].tabId === 5 && updated[0].url === 'https://almasum.dev/');
-  assert('the fallback never touches window.location', window.location.href === 'chrome-extension://test/panel/index.html');
+  assert('when the service worker refuses, the refusal is final and tabs.update is not called', ok === false && sent.length === 1 && updated.length === 0);
 
   sent.length = 0; updated.length = 0;
   ok = await context.openSavedItemInTab(5, 'bookmark', 'b1', 'javascript:alert(1)');

@@ -56,7 +56,7 @@ function sendSavedItemFaviconMessage(payload) {
     }
     chrome.runtime.sendMessage(payload, function (response) {
       if (chrome.runtime.lastError) {
-        resolve({ ok: false, error: chrome.runtime.lastError.message });
+        resolve({ ok: false, error: chrome.runtime.lastError.message, unreachable: true });
         return;
       }
       resolve(response || { ok: false });
@@ -106,7 +106,7 @@ function openSavedItemInNewTab(kind, itemId, url) {
 // own to navigate). Never touches window.location: if the service worker cannot do
 // it, the fallback is chrome.tabs.update on the same tab after the safe-URL check.
 function openSavedItemInTab(tabId, kind, itemId, url) {
-  if (typeof tabId !== "number" || !itemId || !url) return Promise.resolve(false);
+  if (!Number.isInteger(tabId) || tabId < 0 || !itemId || !url) return Promise.resolve(false);
   if (typeof isSafeNavigationUrl !== "function" || !isSafeNavigationUrl(url)) return Promise.resolve(false);
   var fallbackUrl = normalizeFaviconUrl(url);
   if (!fallbackUrl || !isSafeNavigationUrl(fallbackUrl)) return Promise.resolve(false);
@@ -118,6 +118,7 @@ function openSavedItemInTab(tabId, kind, itemId, url) {
     url: fallbackUrl
   }).then(function (response) {
     if (response && response.ok) return true;
+    if (!response || !response.unreachable) return false;
     if (typeof chrome === "undefined" || !chrome.tabs || typeof chrome.tabs.update !== "function") return false;
     return new Promise(function (resolve) {
       chrome.tabs.update(tabId, { url: fallbackUrl }, function () {

@@ -185,7 +185,7 @@ function openSavedItemInExistingTab(tabId, request, sendResponse) {
     var targetUrl = normalizeFaviconUrl(request.url || '');
     if (!isSafeNavigationUrl(targetUrl)) targetUrl = '';
     var targetKind = normalizeSavedItemKind(request.kind);
-    if (typeof tabId !== 'number' || !request.itemId || !targetKind || !targetUrl) {
+    if (!Number.isInteger(tabId) || tabId < 0 || !request.itemId || !targetKind || !targetUrl) {
         sendResponse({ ok: false });
         return true;
     }
@@ -219,7 +219,7 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
     if (request.type === ITEM_FAVICON_OPEN_IN_TAB_MESSAGE) {
         // Only the side panel may name the tab to navigate. A message from a page
         // (sender.tab is set) or from any other extension page is refused.
-        if (!isPanelSender(sender) || typeof request.tabId !== 'number') {
+        if (!isPanelSender(sender) || !Number.isInteger(request.tabId) || request.tabId < 0) {
             sendResponse({ ok: false });
             return true;
         }
@@ -254,7 +254,11 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
         var interactive = request.interactive !== false;
         var prompt = request.prompt || (interactive ? "select_account" : "none");
         var redirectUri = "https://" + chrome.runtime.id + ".chromiumapp.org/";
-        var nonce = Math.random().toString(36).substring(2, 15);
+        var nonceBytes = new Uint8Array(16);
+        crypto.getRandomValues(nonceBytes);
+        var nonce = Array.prototype.map.call(nonceBytes, function (byte) {
+            return ("0" + byte.toString(16)).slice(-2);
+        }).join("");
         var authUrl =
             "https://accounts.google.com/o/oauth2/v2/auth" +
             "?client_id=" + encodeURIComponent(CLIENT_ID) +
