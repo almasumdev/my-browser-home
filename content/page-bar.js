@@ -33,9 +33,12 @@
     ["-webkit-user-modify", "read-only"]
   ];
 
-  var EDGE_PX = 3;            // pointer this close to the top edge reveals the bar
-  var DWELL_MS = 150;         // ... after resting there this long
+  var EDGE_PX = 6;            // pointer this close to the top edge reveals the bar
+  var DWELL_MS = 120;         // ... after resting there this long
+  var EXIT_PX = 24;           // a pointer that leaves the page through the top from this close also reveals it
+  var EXIT_MS = 150;          // ... after this long, unless it comes back down first
   var HIDE_MS = 600;          // the bar hides this long after the pointer leaves it
+  var ABOVE_HIDE_MS = 4000;   // ... or this long when the pointer went up into the browser's tabs and stays there
   var ZONE_PX = 16;           // extra room around the bar that still counts as "on the bar"
   var INSET = 8;
   var BAR_H = 44;
@@ -72,7 +75,9 @@
   var rebuildPending = false;
   var theme = "dark";
   var prevFocus = null;
+  var lastX = null;
   var lastY = null;
+  var above = false;          // the pointer left the page through the top and has not come back
   var lastTool = null;
   var loadStarted = false;
 
@@ -87,6 +92,7 @@
   var toastBox = null;
 
   var dwellTimer = 0;
+  var exitTimer = 0;
   var hideTimer = 0;
   var toastTimer = 0;
   var aliveTimer = 0;
@@ -159,10 +165,11 @@
 
   function clearTimers() {
     if (dwellTimer) clearTimeout(dwellTimer);
+    if (exitTimer) clearTimeout(exitTimer);
     if (hideTimer) clearTimeout(hideTimer);
     if (toastTimer) clearTimeout(toastTimer);
     if (aliveTimer) clearInterval(aliveTimer);
-    dwellTimer = hideTimer = toastTimer = aliveTimer = 0;
+    dwellTimer = exitTimer = hideTimer = toastTimer = aliveTimer = 0;
   }
 
   // Removes the bar and every listener. Used when the extension was reloaded or removed under a live page.
@@ -957,11 +964,14 @@
     cancelDwell();
     if (!aliveTimer) aliveTimer = setInterval(checkAlive, ALIVE_MS);
     if (focus) focusBar();
+    // Revealed from above the page (the browser's tabs): it goes away again if the pointer never comes back.
+    else if (above) { cancelHide(); scheduleHide(); }
     return true;
   }
 
   function hide(restore) {
     cancelDwell();
+    cancelExit();
     cancelHide();
     visible = false;
     if (menus) menus.close(false);
@@ -1003,6 +1013,7 @@
     armed = false;
     revealWanted = null;
     cancelDwell();
+    cancelExit();
     cancelHide();
     if (visible || host) hide(false);
     maybeUnmount();
@@ -1021,6 +1032,10 @@
     if (hideTimer) { clearTimeout(hideTimer); hideTimer = 0; }
   }
 
+  function cancelExit() {
+    if (exitTimer) { clearTimeout(exitTimer); exitTimer = 0; }
+  }
+
   function inZone(y) {
     return y <= (INSET + BAR_H) * ez + ZONE_PX;
   }
@@ -1028,24 +1043,30 @@
   function scheduleHide() {
     if (!visible || mode !== "auto" || hideTimer) return;
     if (menuOpen() || focusIsInside()) return;
-    if (lastY !== null && inZone(lastY)) return;
+    if (!above && lastY !== null && inZone(lastY)) return;
     hideTimer = setTimeout(function () {
       hideTimer = 0;
       if (!visible || mode !== "auto" || menuOpen() || focusIsInside()) return;
-      if (lastY !== null && inZone(lastY)) return;
+      if (!above && lastY !== null && inZone(lastY)) return;
       hide(false);
-    }, HIDE_MS);
+    }, above ? ABOVE_HIDE_MS : HIDE_MS);
   }
 
   function onPointerMove(e) {
     if (!e.isTrusted || !armed || mode !== "auto") return;
+    var wasAbove = above;
+    above = false;
+    lastX = e.clientX;
     lastY = e.clientY;
+    // Back in the page: the longer wait for a pointer up in the browser's tabs ends, the normal one starts below the bar.
+    if (wasAbove) cancelHide();
+    if (exitTimer && !inZone(e.clientY)) cancelExit();
     if (!visible) {
-      if (e.clientY <= EDGE_PX && e.buttons === 0) {
+      if (e.clientY <= EDGE_PX * ez && e.buttons === 0) {
         if (!dwellTimer) {
           dwellTimer = setTimeout(function () {
             dwellTimer = 0;
-            if (!visible && lastY !== null && lastY <= EDGE_PX) reveal(false);
+            if (!visible && lastY !== null && lastY <= EDGE_PX * ez) reveal(false);
           }, DWELL_MS);
         }
       } else if (dwellTimer) {
@@ -1057,11 +1078,42 @@
     else scheduleHide();
   }
 
-  // The pointer left the page (for example up to the browser's own tabs).
+  // True when the pointer left the page through its top edge (on its way to the browser's tabs or
+  // toolbar) and not into a frame, or out of a side.
+  function leftThroughTop(e) {
+    var limit = EXIT_PX * ez;
+    if (lastY === null || lastY > limit) return false;
+    var y = isFinite(e.clientY) ? e.clientY : lastY;
+    if (y > limit) return false;
+    var x = isFinite(e.clientX) ? e.clientX : lastX;
+    if (y >= 0 && x !== null && (x < 0 || x >= viewportWidth())) return false;
+    try {
+      // A pointer that moved into a frame also leaves this document, with no target to name.
+      if (lastX !== null) {
+        var hit = document.elementFromPoint(lastX, lastY);
+        var tag = hit && hit.tagName ? hit.tagName.toLowerCase() : "";
+        if (tag === "iframe" || tag === "frame" || tag === "object" || tag === "embed") return false;
+      }
+    } catch (err) {}
+    return true;
+  }
+
+  // The pointer left the page. Up into the browser's own tabs: the bar comes down to meet it.
   function onMouseOut(e) {
     if (!e.isTrusted || !armed || e.relatedTarget) return;
-    lastY = 1e9;
     cancelDwell();
+    cancelExit();
+    var top = leftThroughTop(e);
+    above = top;
+    lastY = top ? -1 : 1e9;
+    cancelHide();
+    if (top && !visible && mode === "auto") {
+      exitTimer = setTimeout(function () {
+        exitTimer = 0;
+        if (!visible && above && armed) reveal(false);
+      }, EXIT_MS);
+      return;
+    }
     scheduleHide();
   }
 
@@ -1331,10 +1383,14 @@
 
   function onVisibility(e) {
     if (dead || !e.isTrusted) return;
-    if (!document.hidden) {
-      if (!alive()) { teardown(); return; }
-      if (dirty) load(false);
+    if (document.hidden) {
+      // Switched to another tab (often from the tab strip, right after the bar came down).
+      cancelExit();
+      if (visible && mode === "auto" && !menuOpen() && !focusIsInside()) hide(false);
+      return;
     }
+    if (!alive()) { teardown(); return; }
+    if (dirty) load(false);
   }
 
   function onPageShow(e) {
