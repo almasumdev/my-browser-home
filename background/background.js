@@ -49,6 +49,66 @@ function isExtensionPageSender(sender) {
     return typeof sender.url === 'string' && sender.url.indexOf(chrome.runtime.getURL('')) === 0;
 }
 
+// Which windows have the side panel open, and on which tab. The panel connects a port named "panel"
+// and posts its window id and shown tab. The map is mirrored to storage.session ("panelOpenWindows",
+// windowId -> tab) so the new tab page can read it without asking. A restarted worker starts empty
+// and clears the mirror; the open panels reconnect and post again.
+var PANEL_OPEN_WINDOWS_KEY = 'panelOpenWindows';
+var PANEL_PORT_NAME = 'panel';
+var PANEL_TAB_NAMES = ['bookmarks', 'backgrounds', 'accounts'];
+var panelOpenWindows = new Map();
+
+function publishPanelOpenWindows() {
+    try {
+        if (!chrome.storage || !chrome.storage.session) return;
+        var state = {};
+        panelOpenWindows.forEach(function (entry, windowId) { state[windowId] = entry.tab; });
+        var toStore = {};
+        toStore[PANEL_OPEN_WINDOWS_KEY] = state;
+        var saved = chrome.storage.session.set(toStore);
+        if (saved && typeof saved.catch === 'function') saved.catch(function () {});
+    } catch (e) {}
+}
+
+function forgetPanelWindow(windowId, port) {
+    var entry = panelOpenWindows.get(windowId);
+    if (!entry || (port && entry.port !== port)) return;
+    panelOpenWindows.delete(windowId);
+    publishPanelOpenWindows();
+}
+
+publishPanelOpenWindows();
+
+if (chrome.runtime.onConnect && typeof chrome.runtime.onConnect.addListener === 'function') {
+    chrome.runtime.onConnect.addListener(function (port) {
+        // Only the extension's own side panel page may register as an open panel.
+        if (!port || port.name !== PANEL_PORT_NAME || !isPanelSender(port.sender)) return;
+        var portWindowId = null;
+        port.onMessage.addListener(function (message) {
+            if (!message || message.type !== 'PANEL_STATE') return;
+            if (!Number.isInteger(message.windowId) || PANEL_TAB_NAMES.indexOf(message.tab) === -1) return;
+            if (portWindowId !== null && portWindowId !== message.windowId) forgetPanelWindow(portWindowId, port);
+            portWindowId = message.windowId;
+            var entry = panelOpenWindows.get(portWindowId);
+            if (entry && entry.port === port && entry.tab === message.tab) return;
+            panelOpenWindows.set(portWindowId, { tab: message.tab, port: port });
+            publishPanelOpenWindows();
+        });
+        port.onDisconnect.addListener(function () {
+            if (portWindowId !== null) forgetPanelWindow(portWindowId, port);
+        });
+    });
+}
+
+// Newer Chrome says when a panel closes. The port already covers this, so it is only a second signal.
+if (chrome.sidePanel && chrome.sidePanel.onClosed && typeof chrome.sidePanel.onClosed.addListener === 'function') {
+    try {
+        chrome.sidePanel.onClosed.addListener(function (info) {
+            if (info && Number.isInteger(info.windowId)) forgetPanelWindow(info.windowId, null);
+        });
+    } catch (e) {}
+}
+
 // Navigates an existing tab to a saved item. tabId must be a number. Always answers through sendResponse.
 function openSavedItemInExistingTab(tabId, request, sendResponse) {
     var targetUrl = normalizeFaviconUrl(request.url || '');
@@ -74,6 +134,40 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
     if (!request) return;
     // The bar on web pages (content script). background/page-bar.js checks the sender and answers.
     if (isPageBarMessageType(request.type)) return handlePageBarMessage(request, sender, sendResponse);
+    // Asks the open side panel in a window to close itself. Used when chrome.sidePanel.close does not exist.
+    if (request.type === 'PANEL_CLOSE') {
+        if (!isExtensionPageSender(sender) || !Number.isInteger(request.windowId)) {
+            sendResponse({ ok: false });
+            return true;
+        }
+        var openPanel = panelOpenWindows.get(request.windowId);
+        var asked = false;
+        if (openPanel) {
+            try {
+                openPanel.port.postMessage({ type: 'PANEL_CLOSE' });
+                asked = true;
+            } catch (e) {}
+        }
+        sendResponse({ ok: asked });
+        return true;
+    }
+    // Asks the open side panel in a window to close itself. Used when chrome.sidePanel.close does not exist.
+    if (request.type === 'PANEL_CLOSE') {
+        if (!isExtensionPageSender(sender) || !Number.isInteger(request.windowId)) {
+            sendResponse({ ok: false });
+            return true;
+        }
+        var openPanel = panelOpenWindows.get(request.windowId);
+        var asked = false;
+        if (openPanel) {
+            try {
+                openPanel.port.postMessage({ type: 'PANEL_CLOSE' });
+                asked = true;
+            } catch (e) {}
+        }
+        sendResponse({ ok: asked });
+        return true;
+    }
     if (request.type === ITEM_FAVICON_OPEN_CURRENT_TAB_MESSAGE) {
         if (!isExtensionPageSender(sender)) {
             sendResponse({ ok: false });

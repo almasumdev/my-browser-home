@@ -121,6 +121,60 @@ function panelHandleRequest(value) {
   panelClearRequest();
 }
 
+/* ===== Open state (tells the service worker this window's panel is open, and on which tab) ===== */
+
+var PANEL_PORT_NAME = "panel";
+var PANEL_HEARTBEAT_MS = 20000;
+var PANEL_RECONNECT_MS = 500;
+
+var panelPort = null;
+var panelWindowId = null;
+
+function panelPostState() {
+  if (!panelPort || typeof panelWindowId !== "number" || !panelCurrentTab) return;
+  try {
+    panelPort.postMessage({ type: "PANEL_STATE", windowId: panelWindowId, tab: panelCurrentTab });
+  } catch (e) {}
+}
+
+function panelConnect() {
+  var port;
+  try {
+    port = chrome.runtime.connect({ name: PANEL_PORT_NAME });
+  } catch (e) {
+    return;
+  }
+  panelPort = port;
+  port.onMessage.addListener(function (message) {
+    // The service worker asks the panel to close itself when chrome.sidePanel.close does not exist.
+    if (message && message.type === "PANEL_CLOSE") window.close();
+  });
+  port.onDisconnect.addListener(function () {
+    void chrome.runtime.lastError;
+    if (panelPort === port) panelPort = null;
+    // The service worker was stopped. Connecting again wakes it and registers this panel again.
+    setTimeout(panelConnect, PANEL_RECONNECT_MS);
+  });
+  panelPostState();
+}
+
+function panelStartOpenState() {
+  document.addEventListener("paneltabchange", panelPostState);
+  // A message now and then also keeps the service worker from going idle while the panel is open.
+  setInterval(panelPostState, PANEL_HEARTBEAT_MS);
+  var onWindow = function (win) {
+    void chrome.runtime.lastError;
+    if (win && typeof win.id === "number") {
+      panelWindowId = win.id;
+      panelPostState();
+    }
+  };
+  try {
+    chrome.windows.getCurrent(onWindow);
+  } catch (e) {}
+  panelConnect();
+}
+
 /* ===== Backdrop and glass ===== */
 
 // Draws the blurred photo behind the panel and picks the matching glass. entry is a
@@ -172,6 +226,7 @@ panelThemeReady = preloadCache().then(function () {
 });
 
 panelWireTabs();
+panelStartOpenState();
 
 Promise.all([panelReadLastTab(), panelReadSession(PANEL_REQUESTED_TAB_KEY)]).then(function (values) {
   var last = values[0];

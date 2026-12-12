@@ -10,7 +10,8 @@ function assert(label, condition) {
 
 function createContext(options) {
   options = options || {};
-  const listeners = { runtimeMessage: [] };
+  const listeners = { runtimeMessage: [], connect: [], closed: [] };
+  const sessionSets = [];
   const updates = [];
   const creates = [];
   const panelBehaviorCalls = [];
@@ -22,6 +23,7 @@ function createContext(options) {
         set(obj, cb) { if (typeof cb === 'function') cb(); },
         setAccessLevel() { return Promise.resolve(); }
       },
+      session: { set(obj) { sessionSets.push(JSON.parse(JSON.stringify(obj))); return Promise.resolve(); } },
       onChanged: { addListener() {} }
     },
     tabs: {
@@ -41,11 +43,13 @@ function createContext(options) {
       lastError: null,
       id: 'test',
       getURL(path) { return 'chrome-extension://test/' + path; },
-      onMessage: { addListener(listener) { listeners.runtimeMessage.push(listener); } }
+      onMessage: { addListener(listener) { listeners.runtimeMessage.push(listener); } },
+      onConnect: { addListener(listener) { listeners.connect.push(listener); } }
     },
     identity: {}
   };
   if (options.sidePanel) chrome.sidePanel = options.sidePanel(panelBehaviorCalls);
+  if (chrome.sidePanel) chrome.sidePanel.onClosed = { addListener(listener) { listeners.closed.push(listener); } };
 
   const context = {
     console, Date, JSON, String, URL, Error, Array, Object, Promise, Buffer, setTimeout, clearTimeout,
@@ -66,7 +70,7 @@ function createContext(options) {
 
   vm.createContext(context);
   vm.runInContext(fs.readFileSync('background/background.js', 'utf8'), context);
-  return { context, listeners, updates, creates, panelBehaviorCalls };
+  return { context, listeners, updates, creates, panelBehaviorCalls, sessionSets };
 }
 
 function send(test, request, sender) {
@@ -132,6 +136,212 @@ async function testPageHelper() {
   assert('openSavedItemInTab refuses a tab id that is not a number', ok === false && sent.length === 0 && updated.length === 0);
 }
 
+function fakePort(name, sender) {
+  const handlers = { message: [], disconnect: [] };
+  return {
+    name, sender, posted: [],
+    onMessage: { addListener(fn) { handlers.message.push(fn); } },
+    onDisconnect: { addListener(fn) { handlers.disconnect.push(fn); } },
+    postMessage(m) { this.posted.push(m); },
+    say(m) { handlers.message.forEach(function (fn) { fn(m); }); },
+    drop() { handlers.disconnect.forEach(function (fn) { fn(); }); }
+  };
+}
+
+function lastOpenState(test) {
+  const sets = test.sessionSets.filter(function (x) { return 'panelOpenWindows' in x; });
+  return sets.length ? sets[sets.length - 1].panelOpenWindows : undefined;
+}
+
+// The service worker keeps which windows have the panel open, from the panel's port.
+async function testPortTracking() {
+  const test = createContext({ sidePanel: function () { return { setPanelBehavior() { return Promise.resolve(); } }; } });
+  assert('a restarted worker clears the open-windows mirror', JSON.stringify(lastOpenState(test)) === '{}');
+  const connect = test.listeners.connect[0];
+
+  const web = fakePort('panel', { id: 'test', tab: { id: 3 }, url: 'chrome-extension://test/panel/index.html' });
+  connect(web); web.say({ type: 'PANEL_STATE', windowId: 5, tab: 'backgrounds' });
+  const page = fakePort('panel', { id: 'test', url: 'chrome-extension://test/tab/index.html' });
+  connect(page); page.say({ type: 'PANEL_STATE', windowId: 5, tab: 'backgrounds' });
+  const other = fakePort('other', { id: 'test', url: 'chrome-extension://test/panel/index.html' });
+  connect(other); other.say({ type: 'PANEL_STATE', windowId: 5, tab: 'backgrounds' });
+  assert('only a port named panel from the panel page counts', JSON.stringify(lastOpenState(test)) === '{}');
+
+  const port = fakePort('panel', { id: 'test', url: 'chrome-extension://test/panel/index.html' });
+  connect(port);
+  port.say({ type: 'PANEL_STATE', windowId: '5', tab: 'backgrounds' });
+  port.say({ type: 'PANEL_STATE', windowId: 5, tab: 'nope' });
+  port.say({ type: 'SOMETHING' });
+  port.say(null);
+  assert('a bad window id, tab name or message is ignored', JSON.stringify(lastOpenState(test)) === '{}');
+
+  port.say({ type: 'PANEL_STATE', windowId: 5, tab: 'bookmarks' });
+  assert('a state message marks the window open on that tab', JSON.stringify(lastOpenState(test)) === '{"5":"bookmarks"}');
+  port.say({ type: 'PANEL_STATE', windowId: 5, tab: 'backgrounds' });
+  assert('a tab change updates the mirror', JSON.stringify(lastOpenState(test)) === '{"5":"backgrounds"}');
+  const writes = test.sessionSets.length;
+  port.say({ type: 'PANEL_STATE', windowId: 5, tab: 'backgrounds' });
+  assert('a repeated heartbeat writes nothing', test.sessionSets.length === writes);
+
+  const second = fakePort('panel', { id: 'test', url: 'chrome-extension://test/panel/index.html' });
+  connect(second); second.say({ type: 'PANEL_STATE', windowId: 8, tab: 'accounts' });
+  assert('two windows are tracked apart', JSON.stringify(lastOpenState(test)) === '{"5":"backgrounds","8":"accounts"}');
+
+  // The panel reconnects after the worker stopped: the new port takes over, the old one's drop is harmless.
+  const again = fakePort('panel', { id: 'test', url: 'chrome-extension://test/panel/index.html' });
+  connect(again); again.say({ type: 'PANEL_STATE', windowId: 5, tab: 'backgrounds' });
+  port.drop();
+  assert('the old port dropping does not close a window the new port holds', JSON.stringify(lastOpenState(test)) === '{"5":"backgrounds","8":"accounts"}');
+
+  second.drop();
+  assert('a port disconnect clears its window', JSON.stringify(lastOpenState(test)) === '{"5":"backgrounds"}');
+  test.listeners.closed[0]({ windowId: 5 });
+  assert('sidePanel.onClosed clears the window too', JSON.stringify(lastOpenState(test)) === '{}');
+
+  // PANEL_CLOSE: the fallback for Chrome without sidePanel.close.
+  again.say({ type: 'PANEL_STATE', windowId: 5, tab: 'backgrounds' });
+  const PAGE = { id: 'test', tab: { id: 3 }, origin: 'chrome-extension://test', url: 'chrome-extension://test/tab/index.html' };
+  let res = await send(test, { type: 'PANEL_CLOSE', windowId: 5 }, PAGE);
+  assert('an extension page can ask an open panel to close', res && res.ok === true && again.posted.length === 1 && again.posted[0].type === 'PANEL_CLOSE');
+  res = await send(test, { type: 'PANEL_CLOSE', windowId: 5 }, { id: 'test', tab: { id: 4 }, origin: 'https://example.com', url: 'https://example.com/' });
+  assert('a content script cannot close the panel', res && res.ok === false && again.posted.length === 1);
+  res = await send(test, { type: 'PANEL_CLOSE', windowId: 6 }, PAGE);
+  assert('closing a window with no open panel answers not ok', res && res.ok === false && again.posted.length === 1);
+  res = await send(test, { type: 'PANEL_CLOSE', windowId: '5' }, PAGE);
+  assert('a window id that is not a number is refused', res && res.ok === false && again.posted.length === 1);
+}
+
+// The panel side: it connects, posts window and tab, reconnects, and closes itself when told.
+async function testPanelSide() {
+  const src = fs.readFileSync('panel/panel.js', 'utf8');
+  const start = src.indexOf('/* ===== Open state');
+  const end = src.indexOf('/* ===== Backdrop and glass');
+  assert('panel.js has the open state section', start !== -1 && end > start);
+  const ports = [];
+  const listeners = {};
+  let closed = 0;
+  const timers = [];
+  const context = {
+    console, Number, Error, void0: undefined, panelCurrentTab: null,
+    setTimeout(fn) { timers.push(fn); return timers.length; },
+    setInterval() { return 1; },
+    window: { close() { closed++; } },
+    document: { addEventListener(type, fn) { listeners[type] = fn; } },
+    chrome: {
+      runtime: {
+        lastError: null,
+        connect(info) {
+          const handlers = { message: [], disconnect: [] };
+          const port = { info, posted: [], postMessage(m) { this.posted.push(m); }, onMessage: { addListener(fn) { handlers.message.push(fn); } }, onDisconnect: { addListener(fn) { handlers.disconnect.push(fn); } }, handlers };
+          ports.push(port);
+          return port;
+        }
+      },
+      windows: { getCurrent(cb) { cb({ id: 12 }); } }
+    }
+  };
+  vm.createContext(context);
+  vm.runInContext(src.slice(start, end) + '\npanelStartOpenState();', context);
+  assert('the panel connects a port named panel', ports.length === 1 && ports[0].info.name === 'panel');
+  assert('nothing is posted before a tab is shown', ports[0].posted.length === 0);
+  context.panelCurrentTab = 'backgrounds';
+  listeners.paneltabchange();
+  assert('a tab change posts the window id and tab', ports[0].posted.length === 1 && ports[0].posted[0].type === 'PANEL_STATE' && ports[0].posted[0].windowId === 12 && ports[0].posted[0].tab === 'backgrounds');
+  ports[0].handlers.message[0]({ type: 'PANEL_CLOSE' });
+  assert('a close message closes the panel window', closed === 1);
+  ports[0].handlers.message[0]({ type: 'OTHER' });
+  assert('another message does not', closed === 1);
+  ports[0].handlers.disconnect[0]();
+  timers.shift()();
+  assert('after a disconnect it connects again and posts its state', ports.length === 2 && ports[1].posted.length === 1 && ports[1].posted[0].tab === 'backgrounds');
+}
+
+// The new tab page: close on the second click, switch from another tab, open when closed.
+async function testNewTabButton() {
+  const src = fs.readFileSync('tab/scripts/theme.js', 'utf8');
+  function build(options) {
+    options = options || {};
+    const calls = { open: [], close: [], sessionSet: [], messages: [] };
+    const attrs = {};
+    const button = {
+      title: '', firstChild: {}, listeners: {},
+      addEventListener(type, fn) { this.listeners[type] = fn; },
+      setAttribute(k, v) { attrs[k] = v; },
+      click() { this.listeners.click(); }
+    };
+    let changed = null;
+    let stored = options.stored || {};
+    const sidePanel = { open(arg) { calls.open.push(arg); return options.openFails ? Promise.reject(new Error('no')) : Promise.resolve(); } };
+    if (!options.noClose) sidePanel.close = function (arg) { calls.close.push(arg); return options.closeFails ? Promise.reject(new Error('none open')) : Promise.resolve(); };
+    const context = {
+      console, Promise, Number, Object, JSON, setTimeout, clearTimeout, THEME_CACHE_KEY: 'themeCache',
+      window: { addEventListener() {} },
+      document: { addEventListener() {}, getElementById(id) { return id === 'open-backgrounds' ? button : null; } },
+      chrome: {
+        runtime: {
+          lastError: null,
+          sendMessage(m, cb) { calls.messages.push(m); cb({ ok: options.messageOk !== false }); }
+        },
+        windows: { getCurrent(cb) { cb({ id: 5 }); } },
+        sidePanel,
+        storage: {
+          session: {
+            get(key, cb) { const r = {}; if (key in stored) r[key] = stored[key]; cb(r); },
+            set(obj) { calls.sessionSet.push(obj); return Promise.resolve(); },
+            remove() { return Promise.resolve(); }
+          },
+          onChanged: { addListener(fn) { changed = fn; } }
+        }
+      }
+    };
+    vm.createContext(context);
+    vm.runInContext(src, context);
+    context.setupBackgroundsButton();
+    return { context, button, attrs, calls, change(map) { changed({ panelOpenWindows: { newValue: map } }, 'session'); } };
+  }
+  const tick = function () { return new Promise(function (resolve) { setTimeout(resolve, 5); }); };
+
+  let t = build();
+  assert('closed: the button reads Open backgrounds, not pressed', t.attrs['aria-label'] === 'Open backgrounds' && t.attrs['aria-pressed'] === 'false');
+  t.button.click();
+  assert('closed: a click opens the panel on Backgrounds in window 5', t.calls.open.length === 1 && t.calls.open[0].windowId === 5 && t.calls.sessionSet[0].panelRequestedTab === 'backgrounds' && t.calls.close.length === 0);
+
+  t.change({ 5: 'backgrounds' });
+  assert('open on Backgrounds: pressed, Close backgrounds', t.attrs['aria-pressed'] === 'true' && t.attrs['aria-label'] === 'Close backgrounds');
+  t.button.click(); await tick();
+  assert('open on Backgrounds: a click closes the panel and does not open it', t.calls.close.length === 1 && t.calls.close[0].windowId === 5 && t.calls.open.length === 1);
+  assert('after closing the button reads Open backgrounds again', t.attrs['aria-pressed'] === 'false' && t.attrs['aria-label'] === 'Open backgrounds');
+
+  t = build();
+  t.change({ 5: 'bookmarks' });
+  assert('open on Bookmarks: not pressed', t.attrs['aria-pressed'] === 'false' && t.attrs['aria-label'] === 'Open backgrounds');
+  t.button.click(); await tick();
+  assert('open on Bookmarks: a click switches to Backgrounds and does not close', t.calls.close.length === 0 && t.calls.open.length === 1 && t.calls.sessionSet[0].panelRequestedTab === 'backgrounds');
+
+  t = build();
+  t.change({ 9: 'backgrounds' });
+  assert('open in another window: this window counts as closed', t.attrs['aria-pressed'] === 'false');
+  t.button.click();
+  assert('open in another window: a click opens here', t.calls.open.length === 1 && t.calls.close.length === 0);
+  t.change({});
+  assert('a cleared map is closed', t.attrs['aria-pressed'] === 'false');
+
+  t = build({ stored: { panelOpenWindows: { 5: 'backgrounds' } } });
+  assert('the state is read when the page loads', t.attrs['aria-pressed'] === 'true');
+
+  t = build({ stored: { panelOpenWindows: { 5: 'backgrounds' } }, closeFails: true });
+  t.button.click(); await tick();
+  assert('a stale open state: close fails, so the click opens the panel instead', t.calls.close.length === 1 && t.calls.open.length === 1 && t.attrs['aria-pressed'] === 'false');
+
+  t = build({ stored: { panelOpenWindows: { 5: 'backgrounds' } }, noClose: true });
+  t.button.click(); await tick();
+  assert('no sidePanel.close: the service worker is asked to close the panel', t.calls.messages.length === 1 && t.calls.messages[0].type === 'PANEL_CLOSE' && t.calls.messages[0].windowId === 5 && t.calls.open.length === 0);
+
+  t = build({ stored: { panelOpenWindows: { 5: 'backgrounds' } }, noClose: true, messageOk: false });
+  t.button.click(); await tick();
+  assert('no sidePanel.close and nothing to close: the click opens the panel', t.calls.open.length === 1);
+}
+
 (async function run() {
   const test = createContext();
 
@@ -195,6 +405,9 @@ async function testPageHelper() {
   assert('a rejected setPanelBehavior is caught', true);
 
   await testPageHelper();
+  await testPortTracking();
+  await testPanelSide();
+  await testNewTabButton();
 })().catch(function (err) {
   console.error('FAIL', err.message);
   process.exit(1);

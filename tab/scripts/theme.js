@@ -166,13 +166,18 @@ function setupBackgroundsButton() {
       chrome.windows.getCurrent(function (win) {
         if (chrome.runtime.lastError) return;
         if (win && typeof win.id === "number") backgroundsWindowId = win.id;
+        setSidePanelOpenMap(sidePanelOpenMap);
       });
     } catch (e) {}
   }
 
+  watchSidePanelState();
+  applyBackgroundsButtonState();
+
   btn.addEventListener("click", function () {
     // The side panel can only be opened inside this click. Nothing here awaits
-    // before sidePanel.open.
+    // before sidePanel.open. Whether it is open already comes from sidePanelTab,
+    // which the service worker keeps up to date.
     var canOpen = typeof chrome !== "undefined" && chrome.sidePanel && typeof chrome.sidePanel.open === "function" &&
       typeof backgroundsWindowId === "number";
     if (!canOpen) {
@@ -180,28 +185,112 @@ function setupBackgroundsButton() {
       return;
     }
 
-    var failed = false;
-    function fail() {
-      if (failed) return;
-      failed = true;
-      try {
-        var removed = chrome.storage.session.remove("panelRequestedTab");
-        if (removed && typeof removed.catch === "function") removed.catch(function () {});
-      } catch (e) {}
-      showSidePanelFailure();
+    // Already showing Backgrounds: this click closes it. On another tab it falls
+    // through and switches to Backgrounds.
+    if (sidePanelTab === "backgrounds") {
+      closeSidePanel(openBackgroundsPanel);
+      return;
     }
-
-    try {
-      if (chrome.storage && chrome.storage.session) {
-        var stored = chrome.storage.session.set({ panelRequestedTab: "backgrounds" });
-        if (stored && typeof stored.catch === "function") stored.catch(function () {});
-      }
-      var opened = chrome.sidePanel.open({ windowId: backgroundsWindowId });
-      if (opened && typeof opened.catch === "function") opened.catch(fail);
-    } catch (e) {
-      fail();
-    }
+    openBackgroundsPanel();
   });
+}
+
+// Closes the side panel in this window. onStale runs when there was nothing to close
+// (the state was out of date), so the click still does something.
+function closeSidePanel(onStale) {
+  var windowId = backgroundsWindowId;
+  function closed() {
+    sidePanelTab = null;
+    applyBackgroundsButtonState();
+  }
+  function stale() {
+    sidePanelTab = null;
+    applyBackgroundsButtonState();
+    onStale();
+  }
+  try {
+    if (chrome.sidePanel && typeof chrome.sidePanel.close === "function") {
+      var result = chrome.sidePanel.close({ windowId: windowId });
+      if (result && typeof result.then === "function") result.then(closed, stale);
+      else closed();
+      return;
+    }
+    // Older Chrome: ask the service worker to tell the panel to close itself.
+    chrome.runtime.sendMessage({ type: "PANEL_CLOSE", windowId: windowId }, function (res) {
+      void chrome.runtime.lastError;
+      if (res && res.ok) closed();
+      else stale();
+    });
+  } catch (e) {
+    stale();
+  }
+}
+
+// Opens the side panel on Backgrounds. If it is already open on another tab, the
+// requested tab makes it switch.
+function openBackgroundsPanel() {
+  var failed = false;
+  function fail() {
+    if (failed) return;
+    failed = true;
+    try {
+      var removed = chrome.storage.session.remove("panelRequestedTab");
+      if (removed && typeof removed.catch === "function") removed.catch(function () {});
+    } catch (e) {}
+    showSidePanelFailure();
+  }
+
+  try {
+    if (chrome.storage && chrome.storage.session) {
+      var stored = chrome.storage.session.set({ panelRequestedTab: "backgrounds" });
+      if (stored && typeof stored.catch === "function") stored.catch(function () {});
+    }
+    var opened = chrome.sidePanel.open({ windowId: backgroundsWindowId });
+    if (opened && typeof opened.catch === "function") opened.catch(fail);
+  } catch (e) {
+    fail();
+  }
+}
+
+/* ===== Whether the side panel is open in this window ===== */
+
+// The service worker keeps storage.session "panelOpenWindows" (windowId -> shown tab)
+// from the side panel's port. sidePanelTab is this window's entry, or null when closed.
+var SIDE_PANEL_OPEN_KEY = "panelOpenWindows";
+var sidePanelTab = null;
+var sidePanelOpenMap = null;
+
+function applyBackgroundsButtonState() {
+  var btn = document.getElementById("open-backgrounds");
+  if (!btn) return;
+  var on = sidePanelTab === "backgrounds";
+  btn.setAttribute("aria-pressed", on ? "true" : "false");
+  btn.setAttribute("aria-label", on ? "Close backgrounds" : "Open backgrounds");
+  btn.title = on ? "Close backgrounds" : "Backgrounds (opens the side panel)";
+}
+
+function setSidePanelOpenMap(map) {
+  sidePanelOpenMap = map && typeof map === "object" ? map : null;
+  var tab = sidePanelOpenMap && typeof backgroundsWindowId === "number" ? sidePanelOpenMap[backgroundsWindowId] : null;
+  sidePanelTab = typeof tab === "string" ? tab : null;
+  applyBackgroundsButtonState();
+}
+
+function watchSidePanelState() {
+  if (typeof chrome === "undefined" || !chrome.storage || !chrome.storage.session) return;
+  try {
+    chrome.storage.session.get(SIDE_PANEL_OPEN_KEY, function (result) {
+      void chrome.runtime.lastError;
+      setSidePanelOpenMap(result ? result[SIDE_PANEL_OPEN_KEY] : null);
+    });
+  } catch (e) {}
+  if (chrome.storage.onChanged) {
+    chrome.storage.onChanged.addListener(function (changes, area) {
+      if (area === "session" && changes && changes[SIDE_PANEL_OPEN_KEY]) {
+        setSidePanelOpenMap(changes[SIDE_PANEL_OPEN_KEY].newValue);
+      }
+    });
+  }
 }
 
 document.addEventListener("DOMContentLoaded", async function () {

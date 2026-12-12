@@ -70,7 +70,8 @@ body.light-text {
     background: linear-gradient(var(--hover), var(--hover)), var(--g-sheen), var(--g-tint);
 }
 
-#open-backgrounds.g-bg-btn:active {
+#open-backgrounds.g-bg-btn:active,
+#open-backgrounds.g-bg-btn[aria-pressed="true"] {
     background: linear-gradient(var(--press), var(--press)), var(--g-sheen), var(--g-tint);
 }
 
