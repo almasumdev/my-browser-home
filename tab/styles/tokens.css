@@ -1,0 +1,150 @@
+/* Glass tokens. body[data-glass] is set by theme.js (applyBrightnessClass). */
+
+/* Inter v4.1 variable font, bundled (the extension CSP blocks Google Fonts). SIL OFL, see fonts/Inter-OFL.txt */
+@font-face {
+  font-family: Inter;
+  src: url('../../fonts/InterVariable.woff2') format('woff2');
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --font: Inter, "Segoe UI", system-ui, sans-serif;
+
+  /* radii */
+  --r-chip: 10px;      /* bar chips, menu items, icon buttons */
+  --r-row: 12px;       /* list rows, fields, buttons */
+  --r-bar: 16px;       /* bar on desktop (18px at 900 and below) */
+  --r-menu: 16px;
+  --r-pop: 20px;
+  --r-dialog: 24px;    /* dialog and bottom sheets */
+  --r-toast: 14px;
+
+  /* spacing (4px grid) */
+  --s-1: 4px; --s-2: 8px; --s-3: 12px; --s-4: 16px; --s-5: 20px; --s-6: 24px;
+
+  /* sizes */
+  --bar-h: 48px;
+  --bar-inset: 12px;
+  --hit: 36px;
+  --row-h: 44px;
+  --menu-item-h: 36px;
+  --pop-w: 360px;
+  --menu-w: 280px;
+  --dialog-w: 440px;
+  --pop-top: calc(var(--bar-inset) + var(--bar-h) + 8px);
+
+  /* motion */
+  --ease-out: cubic-bezier(.2, .8, .2, 1);
+  --t-pop: .18s;
+  --t-menu: .16s;
+  --t-sheet: .28s;
+  --t-toast: .2s;
+  --t-hover: .12s;
+  --arm-ms: 3000;      /* two-click delete window */
+  --undo-ms: 5000;     /* undo toast */
+}
+
+@media (max-width: 900px) {
+  :root { --bar-h: 56px; --bar-inset: 8px; --hit: 44px; --row-h: 48px; --menu-item-h: 44px; --pop-w: 400px; --r-bar: 18px; }
+}
+
+/* UI zoom on big screens. .container already zooms 1.15 and 1.35 there. */
+@media (min-width: 1920px) and (min-height: 1000px) {
+  #bookmark-bar, #glass-layer { zoom: 1.1; }
+}
+@media (min-width: 2400px) and (min-height: 1300px) {
+  #bookmark-bar, #glass-layer { zoom: 1.25; }
+}
+
+/* Dark glass: dark photos, no photo, photo failed */
+body, body[data-glass="dark"] {
+  --g-tint: rgba(17, 23, 35, .58);
+  --g-sheen: linear-gradient(180deg, rgba(255,255,255,.07), rgba(255,255,255,0) 44%);
+  --g-filter: blur(28px) saturate(170%) brightness(.72);
+  --g-border: rgba(255, 255, 255, .14);
+  --g-hi: inset 0 1px 0 rgba(255, 255, 255, .16);
+  --g-shadow: 0 1px 2px rgba(0,0,0,.18), 0 12px 28px -8px rgba(0,0,0,.34), 0 32px 72px -24px rgba(0,0,0,.5);
+  --g-solid: #2a303c;          /* opaque surface for anything layered inside glass */
+  --t1: #ffffff;
+  --t2: #d6dde8;
+  --hover: rgba(255, 255, 255, .10);
+  --press: rgba(255, 255, 255, .16);
+  --sel: rgba(255, 255, 255, .14);
+  --line: rgba(255, 255, 255, .12);
+  --field: rgba(0, 0, 0, .22);
+  --field-bd: rgba(255, 255, 255, .2);
+  --ring: #a8d8ff;
+  --ring-wash: rgba(140, 200, 255, .28);
+  --p-bg: #ffffff; --p-fg: #0e1420; --p-hover: #e6ecf4;           /* primary button */
+  --q-bg: rgba(255, 255, 255, .12); --q-bd: rgba(255, 255, 255, .16); /* quiet button */
+  --d-bg: #d92d3a; --d-fg: #ffffff; --d-t: #ffd2cc;
+  --d-wash: rgba(217, 45, 58, .24); --d-bd: rgba(255, 150, 140, .42);
+  --ok: #8ff0b0; --ok-dot: #4ade80;
+  --fold: #ffd27a;              /* folder glyph */
+  --scrim: rgba(5, 8, 14, .42);
+  --skel: rgba(255, 255, 255, .10); --skel-hi: rgba(255, 255, 255, .22);
+  --mark: rgba(255, 214, 102, .38);  /* search highlight */
+}
+
+/* Light glass: bright photos (brightness 128 and up) */
+body[data-glass="light"] {
+  --g-tint: rgba(247, 249, 252, .72);
+  --g-sheen: linear-gradient(180deg, rgba(255,255,255,.45), rgba(255,255,255,0) 44%);
+  --g-filter: blur(28px) saturate(150%) brightness(1.2);
+  --g-border: rgba(255, 255, 255, .75);
+  --g-hi: inset 0 1px 0 rgba(255, 255, 255, .9), 0 0 0 .5px rgba(15, 23, 42, .14);
+  --g-shadow: 0 1px 2px rgba(15,23,42,.08), 0 12px 28px -8px rgba(15,23,42,.2), 0 32px 72px -24px rgba(15,23,42,.32);
+  --g-solid: #ffffff;
+  --t1: #0e1420;
+  --t2: #364152;
+  --hover: rgba(15, 23, 42, .06);
+  --press: rgba(15, 23, 42, .10);
+  --sel: rgba(15, 23, 42, .08);
+  --line: rgba(15, 23, 42, .10);
+  --field: rgba(255, 255, 255, .62);
+  --field-bd: rgba(15, 23, 42, .18);
+  --ring: #1a4fd6;
+  --ring-wash: rgba(26, 79, 214, .18);
+  --p-bg: #0e1420; --p-fg: #ffffff; --p-hover: #283347;
+  --q-bg: rgba(255, 255, 255, .62); --q-bd: rgba(15, 23, 42, .12);
+  --d-bg: #c8232f; --d-fg: #ffffff; --d-t: #8e1616;
+  --d-wash: rgba(200, 35, 47, .12); --d-bd: rgba(200, 35, 47, .38);
+  --ok: #0b4f23; --ok-dot: #16a34a;
+  --fold: #8a5800;
+  --scrim: rgba(15, 23, 42, .24);
+  --skel: rgba(15, 23, 42, .07); --skel-hi: rgba(15, 23, 42, .14);
+  --mark: rgba(250, 204, 21, .45);
+}
+
+/* One class for every glass surface */
+.glass {
+  background: var(--g-sheen), var(--g-tint);
+  -webkit-backdrop-filter: var(--g-filter);
+  backdrop-filter: var(--g-filter);
+  border: 1px solid var(--g-border);
+  box-shadow: var(--g-hi), var(--g-shadow);
+  color: var(--t1);
+  font-family: var(--font);
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  body[data-glass="dark"] .glass, body:not([data-glass]) .glass { background: #1b2230; }
+  body[data-glass="light"] .glass { background: #f4f6fa; }
+}
+
+/* Shared states */
+.g-hover { transition: background-color var(--t-hover); }
+.g-hover:hover { background-color: var(--hover); }
+.g-hover:active { background-color: var(--press); }
+.g-focus:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.g-field:focus { border-color: var(--ring); box-shadow: 0 0 0 3px var(--ring-wash); outline: none; }
+
+@keyframes g-pop { from { opacity: 0; transform: translateY(-6px) scale(.98); } to { opacity: 1; transform: none; } }
+@keyframes g-up { from { transform: translateY(100%); } to { transform: none; } }
+@keyframes g-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes g-drain { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+@keyframes g-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .glass, .glass * { animation-duration: .01ms !important; transition-duration: .01ms !important; }
+}
