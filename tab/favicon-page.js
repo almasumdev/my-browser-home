@@ -101,3 +101,28 @@ function openSavedItemInNewTab(kind, itemId, url) {
     return false;
   });
 }
+
+// Opens a saved item in an existing tab, for the side panel (it has no page of its
+// own to navigate). Never touches window.location: if the service worker cannot do
+// it, the fallback is chrome.tabs.update on the same tab after the safe-URL check.
+function openSavedItemInTab(tabId, kind, itemId, url) {
+  if (typeof tabId !== "number" || !itemId || !url) return Promise.resolve(false);
+  if (typeof isSafeNavigationUrl !== "function" || !isSafeNavigationUrl(url)) return Promise.resolve(false);
+  var fallbackUrl = normalizeFaviconUrl(url);
+  if (!fallbackUrl || !isSafeNavigationUrl(fallbackUrl)) return Promise.resolve(false);
+  return sendSavedItemFaviconMessage({
+    type: "ITEM_FAVICON_OPEN_IN_TAB",
+    tabId: tabId,
+    kind: normalizeSavedItemKind(kind),
+    itemId: String(itemId),
+    url: fallbackUrl
+  }).then(function (response) {
+    if (response && response.ok) return true;
+    if (typeof chrome === "undefined" || !chrome.tabs || typeof chrome.tabs.update !== "function") return false;
+    return new Promise(function (resolve) {
+      chrome.tabs.update(tabId, { url: fallbackUrl }, function () {
+        resolve(!chrome.runtime.lastError);
+      });
+    });
+  });
+}

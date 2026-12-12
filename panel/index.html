@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>My Chrome Tab</title>
+
+    <link rel="preload" href="../fonts/InterVariable.woff2" as="font" type="font/woff2" crossorigin>
+
+    <link rel="stylesheet" href="../tab/styles/tokens.css" />
+    <link rel="stylesheet" href="../tab/styles/glass.css" />
+    <link rel="stylesheet" href="panel.css" />
+</head>
+
+<body data-glass="dark">
+    <!-- Full-bleed copy of the current background, blurred, with a veil over it -->
+    <div id="panel-backdrop" aria-hidden="true"></div>
+    <div id="panel-veil" aria-hidden="true"></div>
+
+    <main id="panel-root" class="panel">
+        <div class="panel-tabs glass" role="tablist" aria-label="Side panel sections">
+            <button type="button" role="tab" id="panel-tab-bookmarks" class="panel-tab" data-tab="bookmarks" aria-controls="panel-bookmarks" aria-selected="false" tabindex="-1">Bookmarks</button>
+            <button type="button" role="tab" id="panel-tab-backgrounds" class="panel-tab" data-tab="backgrounds" aria-controls="panel-backgrounds" aria-selected="false" tabindex="-1">Backgrounds</button>
+            <button type="button" role="tab" id="panel-tab-accounts" class="panel-tab" data-tab="accounts" aria-controls="panel-accounts" aria-selected="false" tabindex="-1">Accounts</button>
+        </div>
+
+        <div class="panel-pages">
+            <!-- Filled by panel-bookmarks.js -->
+            <section id="panel-bookmarks" class="panel-pane" role="tabpanel" aria-labelledby="panel-tab-bookmarks" tabindex="-1" hidden></section>
+            <!-- Filled by panel-backgrounds.js -->
+            <section id="panel-backgrounds" class="panel-pane" role="tabpanel" aria-labelledby="panel-tab-backgrounds" tabindex="-1" hidden></section>
+            <!-- Filled by panel-accounts.js -->
+            <section id="panel-accounts" class="panel-pane" role="tabpanel" aria-labelledby="panel-tab-accounts" tabindex="-1" hidden></section>
+        </div>
+    </main>
+
+    <!-- Popups, menus and sheets mount here -->
+    <div id="glass-layer"></div>
+
+    <!-- Scripts. panel.js is last: it starts the page once the others are defined. -->
+    <script src="../tab/runtime.js"></script>
+    <script src="../tab/sync.js"></script>
+    <script src="../tab/sync-auth.js"></script>
+    <script src="../tab/sync-merge.js"></script>
+    <script src="../tab/sync-runtime.js"></script>
+    <script src="../tab/storage.js"></script>
+    <script src="../tab/sync-defer.js"></script>
+    <script src="../tab/utils.js"></script>
+    <script src="../tab/favicon-core.js"></script>
+    <script src="../tab/favicon-capture.js"></script>
+    <script src="../tab/favicon-page.js"></script>
+    <script src="../tab/glass/icons.js"></script>
+    <script src="../tab/glass/glass-ui.js"></script>
+    <script src="../tab/bookmarks-store.js"></script>
+    <script src="../tab/shortcuts-store.js"></script>
+    <script src="../tab/accounts-core.js"></script>
+    <script src="../tab/theme-core.js"></script>
+    <script src="panel-backgrounds.js"></script>
+    <script src="panel.js"></script>
+</body>
+
+</html>

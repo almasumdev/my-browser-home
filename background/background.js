@@ -159,36 +159,71 @@ chrome.tabs.onRemoved.addListener(function (tabId) {
 
 var CLIENT_ID = "692720523871-cd6v5ba5ancrjj92iljqhhcr7vrbl8sn.apps.googleusercontent.com";
 
+// Opens the side panel when the toolbar button is pressed. Older Chrome has no
+// chrome.sidePanel, so every call is guarded.
+if (typeof chrome.sidePanel !== 'undefined' && chrome.sidePanel && typeof chrome.sidePanel.setPanelBehavior === 'function') {
+    try {
+        var panelBehavior = chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true });
+        if (panelBehavior && typeof panelBehavior.catch === 'function') panelBehavior.catch(function () {});
+    } catch (e) {}
+}
+
+// Sent by the side panel only (see isPanelSender). The panel names the tab to navigate.
+var ITEM_FAVICON_OPEN_IN_TAB_MESSAGE = "ITEM_FAVICON_OPEN_IN_TAB";
+
+// True only for a message that comes from the extension's own side panel page:
+// it has no tab, and its url is inside panel/.
+function isPanelSender(sender) {
+    if (!sender || sender.tab) return false;
+    if (typeof sender.url !== 'string') return false;
+    return sender.url.indexOf(chrome.runtime.getURL('panel/')) === 0;
+}
+
+// Navigates an existing tab to a saved item and binds that tab to the item so its
+// favicon can be refreshed. tabId must be a number. Always answers through sendResponse.
+function openSavedItemInExistingTab(tabId, request, sendResponse) {
+    var targetUrl = normalizeFaviconUrl(request.url || '');
+    if (!isSafeNavigationUrl(targetUrl)) targetUrl = '';
+    var targetKind = normalizeSavedItemKind(request.kind);
+    if (typeof tabId !== 'number' || !request.itemId || !targetKind || !targetUrl) {
+        sendResponse({ ok: false });
+        return true;
+    }
+
+    if (/^https?:/i.test(targetUrl)) {
+        rememberFaviconTabBinding(tabId, {
+            itemId: request.itemId,
+            kind: targetKind,
+            effectiveUrl: targetUrl
+        });
+    }
+
+    chrome.tabs.update(tabId, { url: targetUrl }, function () {
+        if (chrome.runtime.lastError) {
+            clearFaviconTabBinding(tabId);
+            sendResponse({ ok: false, error: chrome.runtime.lastError.message });
+            return;
+        }
+        sendResponse({ ok: true });
+    });
+    return true;
+}
+
 chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
     if (!sender || sender.id !== chrome.runtime.id) return;
     if (!request) return;
     if (request.type === ITEM_FAVICON_OPEN_CURRENT_TAB_MESSAGE) {
-        var currentUrl = normalizeFaviconUrl(request.url || '');
-        if (!isSafeNavigationUrl(currentUrl)) currentUrl = '';
-        var currentKind = normalizeSavedItemKind(request.kind);
         var currentTabId = sender && sender.tab && typeof sender.tab.id === 'number' ? sender.tab.id : null;
-        if (currentTabId === null || !request.itemId || !currentKind || !currentUrl) {
+        return openSavedItemInExistingTab(currentTabId, request, sendResponse);
+    }
+    if (request.type === ITEM_FAVICON_OPEN_IN_TAB_MESSAGE) {
+        // Only the side panel may name the tab to navigate. A message from a page
+        // (sender.tab is set) or from any other extension page is refused.
+        if (!isPanelSender(sender) || typeof request.tabId !== 'number') {
             sendResponse({ ok: false });
             return true;
         }
-
-        if (/^https?:/i.test(currentUrl)) {
-            rememberFaviconTabBinding(currentTabId, {
-                itemId: request.itemId,
-                kind: currentKind,
-                effectiveUrl: currentUrl
-            });
-        }
-
-        chrome.tabs.update(currentTabId, { url: currentUrl }, function () {
-            if (chrome.runtime.lastError) {
-                clearFaviconTabBinding(currentTabId);
-                sendResponse({ ok: false, error: chrome.runtime.lastError.message });
-                return;
-            }
-            sendResponse({ ok: true });
-        });
-        return true;
+        return openSavedItemInExistingTab(request.tabId, request, sendResponse);
     }
     if (request.type === ITEM_FAVICON_OPEN_NEW_TAB_MESSAGE) {
         var nextUrl = normalizeFaviconUrl(request.url || '');

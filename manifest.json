@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "My Chrome Tab",
-  "version": "2.0.2",
+  "version": "2.1.0",
   "description": "A customizable new tab page for Chrome",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArK7iIkcQ9CeZ2gSKFnnGiAGOCGZjqlxH0LnpUUXOOftfHsN8fjpap1EzTv0rS+LCcYcMET4vxvpbfgb45oQsY2QU4cJID1IWo64P0GRH9gDhoDwShUu3HpVZgo0v9EejFtyynrmA3z/cobVCRH3eMdGlKuCq6gokSzB9ziN360DIZsmtJdskUQ6Zc3TPUDhsEWWXZgjXKuELfsSemrLhbMUsZpHEv4PaOAArTD52cKuJns84JiaLL//m+CrOjASRfmJLtfp2jc8B+xMHQwCncnMVgokQIaYuBX3Lky1TPTJYYi0ZsoNJYi3JIivxRrsLukLRhgiz8O33lMVaDJNIiwIDAQAB",
   "chrome_url_overrides": {
@@ -11,11 +11,30 @@
     "storage",
     "favicon",
     "webNavigation",
-    "identity"
+    "identity",
+    "sidePanel"
   ],
   "host_permissions": [
     "<all_urls>"
   ],
+  "action": {
+    "default_title": "My Chrome Tab",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png"
+    }
+  },
+  "side_panel": {
+    "default_path": "panel/index.html"
+  },
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Alt+B"
+      },
+      "description": "Open the side panel"
+    }
+  },
   "icons": {
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",
@@ -25,6 +44,6 @@
     "service_worker": "./background/background.js"
   },
   "content_security_policy": {
-    "extension_pages": "style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com; script-src 'self'; img-src 'self' data: blob:; object-src 'self'"
+    "extension_pages": "style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data: blob:; font-src 'self'; object-src 'self'"
   }
 }

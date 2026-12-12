@@ -1,0 +1,124 @@
+/*
+ * Side panel (320 to 600 wide). Loads after tokens.css and glass.css.
+ * The panel is its own page, so it draws the current photo behind everything.
+ */
+
+html, body { height: 100%; }
+body {
+  margin: 0; min-width: 320px; overflow: hidden;
+  background: linear-gradient(135deg, #0f172a, #1e293b);
+  color: var(--t1); font-family: var(--font);
+  -webkit-font-smoothing: antialiased;
+  --veil: rgba(8, 12, 20, .38);
+}
+body[data-glass="light"] { --veil: rgba(244, 247, 251, .42); }
+[hidden] { display: none !important; }
+.panel, .panel * { box-sizing: border-box; }
+
+/* ===== Backdrop ===== */
+#panel-backdrop {
+  position: fixed; inset: -60px; z-index: -2; pointer-events: none;
+  background-size: cover; background-position: center; background-repeat: no-repeat;
+  filter: blur(40px) saturate(1.3);
+  opacity: 0; transition: opacity .3s;
+}
+#panel-backdrop.has-image { opacity: 1; }
+#panel-veil { position: fixed; inset: 0; z-index: -1; pointer-events: none; background: var(--veil); }
+
+/* ===== Shell ===== */
+.panel {
+  position: relative; display: flex; flex-direction: column; gap: 8px;
+  height: 100vh; padding: 12px; overflow: hidden;
+}
+.panel-pages { position: relative; flex: 1 1 auto; min-height: 0; container-type: inline-size; }
+.panel-pane {
+  height: 100%; overflow-y: auto; overscroll-behavior: contain;
+  scrollbar-width: thin; scrollbar-color: var(--line) transparent;
+}
+.panel-pane:focus { outline: none; }
+.panel-sr {
+  position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden;
+  clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+
+/* Toasts sit 12px inside the panel, and may wrap on a narrow panel */
+.panel .g-toast--inline { left: 12px; right: 12px; bottom: 12px; }
+.panel .g-toast-text { white-space: normal; overflow: visible; text-overflow: clip; }
+
+/* ===== Tab bar ===== */
+.panel-tabs {
+  flex: none; display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px;
+  padding: 4px; border-radius: var(--r-menu);
+}
+.panel-tab {
+  height: 36px; min-width: 0; padding: 0 6px; border: 0; border-radius: 12px;
+  background: transparent; color: var(--t2); cursor: pointer;
+  font: 600 13.5px/20px var(--font); white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis;
+  transition: background-color var(--t-hover), color var(--t-hover);
+}
+.panel-tab:hover { background: var(--hover); color: var(--t1); }
+.panel-tab[aria-selected="true"] { background: var(--g-solid); color: var(--t1); box-shadow: 0 1px 2px rgba(0, 0, 0, .18); }
+.panel-tab:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+@media (max-width: 359px) { .panel-tab { font-size: 12.5px; } }
+
+/* ===== Backgrounds tab ===== */
+#panel-backgrounds { display: flex; flex-direction: column; gap: 8px; }
+.bg-skeleton { display: flex; flex-direction: column; gap: 8px; }
+.bg-card { flex: none; padding: 8px; border-radius: var(--r-pop); }
+
+.bg-preview-media {
+  position: relative; width: 100%; aspect-ratio: 16 / 9; max-height: 280px; overflow: hidden;
+  border-radius: 14px; background: linear-gradient(135deg, #0f172a, #1e293b);
+}
+.bg-preview-img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.bg-pill {
+  position: absolute; top: 8px; left: 8px; display: inline-flex; align-items: center; gap: 6px;
+  height: 24px; padding: 0 10px; border-radius: 999px;
+  background: rgba(10, 14, 22, .72); color: #fff; font: 600 12.5px/16px var(--font);
+}
+.bg-pill-dot { width: 7px; height: 7px; border-radius: 50%; background: #4ade80; }
+.bg-preview-text { padding: 10px 6px 6px; }
+.bg-preview-name { margin: 0 0 2px; font: 600 15px/22px var(--font); letter-spacing: -.01em; color: var(--t1); }
+
+.bg-grid-card { padding: 12px 10px 10px; }
+.bg-card-title { margin: 0 0 8px; padding: 0 4px; font: 600 12px/16px var(--font); letter-spacing: .02em; color: var(--t2); }
+
+.bg-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+@container (min-width: 356px) { .bg-grid { grid-template-columns: repeat(3, 1fr); } }
+@container (min-width: 536px) { .bg-grid { grid-template-columns: repeat(4, 1fr); } }
+
+.bg-tile {
+  position: relative; display: block; width: 100%; aspect-ratio: 16 / 10; padding: 0; overflow: hidden;
+  border: 0; border-radius: 10px; background: #1b2230; color: #fff; cursor: pointer; text-align: left;
+  transition: box-shadow var(--t-hover), filter var(--t-hover);
+}
+.bg-tile:hover { filter: brightness(1.08); }
+.bg-tile::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(to top, rgba(0, 0, 0, .66), rgba(0, 0, 0, 0) 58%);
+}
+.bg-tile-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.bg-tile-name {
+  position: absolute; left: 8px; right: 8px; bottom: 6px; z-index: 1; overflow: hidden;
+  font: 600 12.5px/16px var(--font); text-overflow: ellipsis; white-space: nowrap;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, .55);
+}
+.bg-tile.is-current { box-shadow: 0 0 0 2px var(--g-solid), 0 0 0 4px var(--t1); }
+.bg-tile-check, .bg-tile-loading { display: none; }
+.bg-tile.is-current .bg-tile-check {
+  position: absolute; top: 6px; right: 6px; z-index: 1; display: inline-flex; align-items: center; justify-content: center;
+  width: 22px; height: 22px; border-radius: 50%; background: var(--t1); color: var(--g-solid);
+}
+.bg-tile.is-loading { cursor: progress; }
+.bg-tile.is-loading .bg-tile-img { filter: brightness(.6); }
+.bg-tile.is-loading .bg-tile-loading {
+  position: absolute; left: 50%; top: 50%; z-index: 1; display: inline-flex; align-items: center; gap: 6px;
+  height: 28px; padding: 0 12px; transform: translate(-50%, -50%); border-radius: 999px;
+  background: rgba(10, 14, 22, .78); color: #fff; font: 600 12.5px/16px var(--font); white-space: nowrap;
+}
+
+/* Skeletons */
+.bg-skel-media { width: 100%; aspect-ratio: 16 / 9; max-height: 280px; border-radius: 14px; }
+.bg-skel-line { width: 55%; height: 18px; margin: 14px 6px 10px; }
+.bg-skel-tile { aspect-ratio: 16 / 10; border-radius: 10px; }
