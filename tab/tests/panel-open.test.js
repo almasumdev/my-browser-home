@@ -58,7 +58,7 @@ function createContext(options) {
     chrome,
     importScripts(...paths) {
       for (const relativePath of paths) {
-        const filePath = relativePath.replace(/^\.\.\/tab\//, 'tab/');
+        const filePath = relativePath.replace(/^\.\.\//, '');
         vm.runInContext(fs.readFileSync(filePath, 'utf8'), context);
       }
     }

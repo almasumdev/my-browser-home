@@ -33,6 +33,12 @@
         "mac": "MacCtrl+Shift+B"
       },
       "description": "Open the side panel"
+    },
+    "toggle-page-bar": {
+      "suggested_key": {
+        "default": "Alt+Shift+M"
+      },
+      "description": "Show the bookmarks bar on web pages"
     }
   },
   "icons": {

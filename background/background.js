@@ -1,4 +1,4 @@
-importScripts('../tab/utils.js');
+importScripts('../tab/utils.js', '../tab/sync-auth.js', '../tab/bookmarks-store.js', '../tab/favicon-core.js', '../tab/page-bar-model.js', '../content/page-bar-core.js', '../background/page-bar.js');
 
 var CLIENT_ID = "692720523871-cd6v5ba5ancrjj92iljqhhcr7vrbl8sn.apps.googleusercontent.com";
 
@@ -61,6 +61,8 @@ function openSavedItemInExistingTab(tabId, request, sendResponse) {
 chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
     if (!sender || sender.id !== chrome.runtime.id) return;
     if (!request) return;
+    // The bar on web pages (content script). background/page-bar.js checks the sender and answers.
+    if (isPageBarMessageType(request.type)) return handlePageBarMessage(request, sender, sendResponse);
     if (request.type === ITEM_FAVICON_OPEN_CURRENT_TAB_MESSAGE) {
         if (!isExtensionPageSender(sender)) {
             sendResponse({ ok: false });
