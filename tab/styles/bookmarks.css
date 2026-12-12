@@ -32,8 +32,7 @@
 /* ===== List ===== */
 .bv-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 0 8px 8px; }
 .bv-list-inner { display: flex; flex-direction: column; gap: 0; }
-.bv-list .g-section-label { padding: 12px 8px 4px; }
-.bv-list .g-section-label:first-child { padding-top: 4px; }
+.bv-list .g-section-label { padding: 12px 8px 6px; }
 
 /* ===== Rows ===== */
 .bv-row { padding: 0; gap: 0; cursor: pointer; }
