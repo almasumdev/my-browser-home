@@ -2,9 +2,10 @@
  * What the bar on web pages gets to see of the bookmarks. Service worker only.
  * Needs utils.js, sync-auth.js, bookmarks-store.js and favicon-core.js loaded first.
  *
- * raw is { bookmarks, folders, localLinks }, as stored. The model has ids, names, hosts and letter
- * icons only. It never has a url, localUrl, orderKey or updatedAt: the content script runs inside
- * web pages and opening is done by the service worker from an id.
+ * raw is { bookmarks, folders, localLinks }, as stored. The model has ids, names and letter icons
+ * only. It never has a url, host, localUrl, orderKey or updatedAt: the content script runs inside
+ * web pages (a host would show where a private or intranet bookmark points) and opening is done by
+ * the service worker from an id.
  */
 
 var PAGE_BAR_MAX_BOOKMARKS = 5000;
@@ -74,14 +75,12 @@ function buildPageBarModel(raw) {
     var url = pageBarSafeUrl(item, localLinks);
     if (!url) continue;
     seenBookmarks[id] = true;
-    var host = getFullDomain(url);
-    var name = pageBarName(item.name) || host;
+    var name = pageBarName(item.name) || getFullDomain(url);
     var folderRef = pageBarId({ id: item.folderId }) || null;
     bookmarks.push({
       id: id,
       name: name,
       folderId: folderRef,
-      host: host,
       fallback: buildLetterFavicon(url, name, "square")
     });
     counted.push({ id: id, folderId: folderRef });
@@ -95,12 +94,21 @@ function buildPageBarModel(raw) {
 }
 
 // The link of one bookmark by id, or "" when it does not exist or is not safe.
+// Reads the same sorted order as buildPageBarModel, so when two bookmarks share an id the one the bar
+// shows (the first sorted one with a safe link) is the one that opens.
 function resolvePageBarBookmarkUrl(id, raw) {
   if (typeof id !== "string" || !id || !raw) return "";
   var localLinks = normalizeLocalLinkMap(raw.localLinks);
-  var list = pageBarList(raw.bookmarks);
+  var all = pageBarList(raw.bookmarks);
+  var matches = [];
+  for (var m = 0; m < all.length; m++) {
+    if (all[m] && typeof all[m] === "object" && pageBarId(all[m]) === id) matches.push(all[m]);
+  }
+  // Sorting only the matches gives the same order as sorting everything.
+  var list = pageBarSorted(matches);
   for (var i = 0; i < list.length; i++) {
-    if (list[i] && pageBarId(list[i]) === id) return pageBarSafeUrl(list[i], localLinks);
+    var url = pageBarSafeUrl(list[i], localLinks);
+    if (url) return url;
   }
   return "";
 }

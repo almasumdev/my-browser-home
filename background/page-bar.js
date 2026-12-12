@@ -22,6 +22,9 @@ var PAGE_BAR_RASTER_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp
 var PAGE_BAR_MAX_IDS = 100;
 var PAGE_BAR_MAX_ID_LENGTH = 100;
 var PAGE_BAR_WEB_URL_PATTERNS = ["http://*/*", "https://*/*"];
+var PAGE_BAR_OPEN_LIMIT = 120;          // tab opens one page may ask for ...
+var PAGE_BAR_OPEN_WINDOW_MS = 10000;    // ... in this time
+var PAGE_BAR_OPEN_LOG_MAX_TABS = 200;
 
 // ===== Senders =====
 
@@ -433,6 +436,21 @@ function pageBarOnStorageChanged(changes, area) {
 }
 
 // ===== Opening =====
+// A page that talks to the bar cannot make the browser open tabs without end: per tab, at most
+// PAGE_BAR_OPEN_LIMIT opens in PAGE_BAR_OPEN_WINDOW_MS. count is how many tabs this request opens.
+var pageBarOpenLog = new Map();
+
+function pageBarAllowOpen(tabId, count) {
+    var now = Date.now();
+    var list = (pageBarOpenLog.get(tabId) || []).filter(function (t) { return now - t < PAGE_BAR_OPEN_WINDOW_MS; });
+    if (list.length + count > PAGE_BAR_OPEN_LIMIT) return false;
+    for (var i = 0; i < count; i++) list.push(now);
+    pageBarOpenLog.delete(tabId);
+    pageBarOpenLog.set(tabId, list);
+    if (pageBarOpenLog.size > PAGE_BAR_OPEN_LOG_MAX_TABS) pageBarOpenLog.delete(pageBarOpenLog.keys().next().value);
+    return true;
+}
+
 function pageBarOpenTab(sender, url, where, index, done) {
     var tab = sender.tab;
     function finish() {
@@ -530,6 +548,11 @@ function handlePageBarMessage(request, sender, sendResponse) {
     }
 
     if (type === PAGE_BAR_HIDE_SITE) {
+        // The hide list is stored on disk. A site visited in Incognito must not end up in it.
+        if (sender.tab.incognito) {
+            reply({ ok: false, reason: "incognito" });
+            return true;
+        }
         var site = getFullDomain(sender.url);
         if (!site) {
             refuse();
@@ -563,7 +586,9 @@ function handlePageBarMessage(request, sender, sendResponse) {
                     siteHidden: pbIsSiteHidden(state.settings, getFullDomain(sender.url)),
                     zoom: zoom
                 };
-                if (enabled) answer.model = pageBarModelOf(state);
+                // lite: the page only wants the mode, the site state and the zoom. The model comes with
+                // the next request, when the bar is about to show.
+                if (enabled && request.lite !== true) answer.model = pageBarModelOf(state);
                 reply(answer);
             });
         }).catch(fail);
@@ -621,6 +646,10 @@ function handlePageBarMessage(request, sender, sendResponse) {
                 refuse();
                 return;
             }
+            if (!pageBarAllowOpen(sender.tab.id, 1)) {
+                refuse();
+                return;
+            }
             pageBarOpenTab(sender, url, where, pageBarNextIndex(sender), function (ok) {
                 if (ok) reply({ ok: true });
                 else fail();
@@ -641,6 +670,14 @@ function handlePageBarMessage(request, sender, sendResponse) {
                 return;
             }
             var urls = pageBarFolderOpenList(folderId, state.raw);
+            var openable = 0;
+            for (var u = 0; u < urls.length && u < PAGE_BAR_MAX_OPEN_ALL; u++) {
+                if (isSafeNavigationUrl(urls[u])) openable++;
+            }
+            if (openable > 0 && !pageBarAllowOpen(sender.tab.id, openable)) {
+                refuse();
+                return;
+            }
             var first = pageBarNextIndex(sender);
             var created = 0;
             var issued = 0;

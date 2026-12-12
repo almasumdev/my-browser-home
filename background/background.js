@@ -11,14 +11,24 @@ if (typeof chrome.sidePanel !== 'undefined' && chrome.sidePanel && typeof chrome
     } catch (e) {}
 }
 
-// Only the extension's own pages (new tab page, side panel) may read storage.local. Keeps content
-// scripts, which run inside web pages, out of it. Older Chrome has no setAccessLevel.
-try {
-    if (chrome.storage && chrome.storage.local && typeof chrome.storage.local.setAccessLevel === 'function') {
-        var accessLevel = chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
-        if (accessLevel && typeof accessLevel.catch === 'function') accessLevel.catch(function () {});
+// Only the extension's own pages (new tab page, side panel) may read storage.local and storage.sync.
+// Keeps content scripts, which run inside web pages, out of them. Older Chrome has no setAccessLevel.
+// Old sync keys are left as they are: only who may read them changes.
+['local', 'sync'].forEach(function (areaName) {
+    try {
+        var area = chrome.storage && chrome.storage[areaName];
+        if (area && typeof area.setAccessLevel === 'function') {
+            var accessLevel = area.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
+            if (accessLevel && typeof accessLevel.catch === 'function') {
+                accessLevel.catch(function (error) {
+                    console.warn('storage.' + areaName + '.setAccessLevel failed', error);
+                });
+            }
+        }
+    } catch (e) {
+        console.warn('storage.' + areaName + '.setAccessLevel threw', e);
     }
-} catch (e) {}
+});
 
 // ITEM_FAVICON_OPEN_IN_TAB is sent by the side panel only (see isPanelSender). The panel names the tab to navigate.
 
@@ -32,9 +42,10 @@ function isPanelSender(sender) {
 
 // True only for a message from one of the extension's own pages (new tab page, side panel).
 // A content script has the extension's id too, but its origin and url are the web page's.
+// When the browser gives an origin, the origin decides. The url is only used when there is none.
 function isExtensionPageSender(sender) {
     if (!sender || sender.id !== chrome.runtime.id) return false;
-    if (sender.origin === 'chrome-extension://' + chrome.runtime.id) return true;
+    if (typeof sender.origin === 'string') return sender.origin === 'chrome-extension://' + chrome.runtime.id;
     return typeof sender.url === 'string' && sender.url.indexOf(chrome.runtime.getURL('')) === 0;
 }
 

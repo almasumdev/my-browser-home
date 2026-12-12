@@ -5,7 +5,8 @@
  *
  * pbCreateMenus(ctx) returns the menu controller. content/page-bar.js owns the bar, the model and
  * the icons and hands them in through ctx. Nothing here runs at load time. Text is always set with
- * textContent, never as html.
+ * textContent, never as html (bookmark and folder names go through pbLabel, as data-t). Every click
+ * handler asks ctx.guard() first: it is false when the page hid or moved the bar's host.
  */
 
 var PB_MENU_PAGE = 120;       // items drawn per chunk, so a folder with thousands of bookmarks opens fast
@@ -17,6 +18,20 @@ function pbEl(tag, cls, text) {
   var node = document.createElement(tag);
   if (cls) node.className = cls;
   if (text !== undefined && text !== null) node.textContent = text;
+  return node;
+}
+
+// pbLabel(cls, text): a label that holds no text node. The text sits in data-t and the stylesheet draws it
+// as generated content (.pb-label::before and the like), so window.find() and selections on the page
+// cannot see a bookmark or folder name. Direction is decided here, because dir="auto" has no text to
+// look at: it follows the first letter, like dir="auto" does.
+function pbLabel(cls, text) {
+  var node = document.createElement("span");
+  node.className = cls;
+  var value = text === undefined || text === null ? "" : String(text);
+  node.setAttribute("data-t", value);
+  var first = value.match(/\p{L}/u);
+  node.dir = first && /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/.test(first[0]) ? "rtl" : "ltr";
   return node;
 }
 
@@ -171,14 +186,13 @@ function pbCreateMenus(ctx) {
         back.appendChild(pbIcon("chevron-left", 18));
         back.addEventListener("mousedown", pbPreventDown);
         back.addEventListener("click", function (e) {
-          if (!e.isTrusted) return;
+          if (!e.isTrusted || !ctx.guard()) return;
           goBack(menu);
         });
         head.appendChild(back);
       }
-      var title = pbEl("span", "pb-menu-title", folder.name);
+      var title = pbLabel("pb-menu-title", folder.name);
       title.title = folder.name;
-      title.dir = "auto";
       head.appendChild(title);
       var total = Math.min(Number(folder.count) || 0, PB_OPEN_ALL_MAX);
       if (total > 0) {
@@ -189,7 +203,7 @@ function pbCreateMenus(ctx) {
         openAll.appendChild(pbEl("span", "", "Open all " + total));
         openAll.addEventListener("mousedown", pbPreventDown);
         openAll.addEventListener("click", function (e) {
-          if (!e.isTrusted) return;
+          if (!e.isTrusted || !ctx.guard()) return;
           close(hasFocus());
           ctx.openFolder(folder.id);
         });
@@ -251,17 +265,16 @@ function pbCreateMenus(ctx) {
     item.setAttribute("role", "menuitem");
     item.dataset.folderId = folder.id;
     item.appendChild(pbIcon("folder", 18, "pb-mico pb-mfold"));
-    var label = pbEl("span", "pb-mlabel", folder.name);
-    label.dir = "auto";
-    item.appendChild(label);
+    item.setAttribute("aria-label", folder.name);
+    item.appendChild(pbLabel("pb-mlabel", folder.name));
     item.appendChild(pbIcon("chevron-right", 16, "pb-mchev"));
     item.addEventListener("mousedown", pbPreventDown);
     item.addEventListener("click", function (e) {
-      if (!e.isTrusted) return;
+      if (!e.isTrusted || !ctx.guard()) return;
       navigate(menu, folder.id);
     });
     item.addEventListener("auxclick", function (e) {
-      if (!e.isTrusted || e.button !== 1) return;
+      if (!e.isTrusted || e.button !== 1 || !ctx.guard()) return;
       e.preventDefault();
       close(hasFocus());
       ctx.openFolder(folder.id);
@@ -275,22 +288,21 @@ function pbCreateMenus(ctx) {
     item.tabIndex = -1;
     item.setAttribute("role", "menuitem");
     item.dataset.bmId = bm.id;
-    item.title = bm.name + "\n" + bm.host;
+    item.title = bm.name;
+    item.setAttribute("aria-label", bm.name);
     item.appendChild(ctx.makeFav(bm, "pb-mfav", false));
-    var label = pbEl("span", "pb-mlabel", bm.name);
-    label.dir = "auto";
-    item.appendChild(label);
+    item.appendChild(pbLabel("pb-mlabel", bm.name));
     item.addEventListener("mousedown", pbPreventDown);
     function opened(e) {
       var where = ctx.openBookmark(bm.id, e);
       if (where === "current") close(hasFocus());
     }
     item.addEventListener("click", function (e) {
-      if (!e.isTrusted) return;
+      if (!e.isTrusted || !ctx.guard()) return;
       opened(e);
     });
     item.addEventListener("auxclick", function (e) {
-      if (!e.isTrusted || e.button !== 1) return;
+      if (!e.isTrusted || e.button !== 1 || !ctx.guard()) return;
       e.preventDefault();
       opened(e);
     });
@@ -307,7 +319,7 @@ function pbCreateMenus(ctx) {
     item.appendChild(label);
     item.addEventListener("mousedown", pbPreventDown);
     item.addEventListener("click", function (e) {
-      if (!e.isTrusted) return;
+      if (!e.isTrusted || !ctx.guard()) return;
       close(hasFocus());
       option.onSelect();
     });

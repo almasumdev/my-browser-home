@@ -2,19 +2,29 @@
  * Styles of the bar on web pages. One constructable stylesheet, adopted by the closed shadow root.
  * Mirrors tab/styles/tokens.css and bar.css. Change both together.
  *
- * Everything is prefixed pb- (classes) and --pb- (tokens), and the tokens live on .pb-wrap, so nothing
- * here can reach the page and nothing of the page can reach in. The host has "all: initial" inline,
- * so no page style is inherited. Only direction is set again below (all does not reset it).
+ * Everything is prefixed pb- (classes) and --pb- (tokens), so nothing here can reach the page. The page
+ * can still style the host element itself (it is a plain div in the page's own tree), so :host and
+ * .pb-wrap below reset it with !important rules: the shadow tree wins over the page for !important.
+ * The same declarations are also set inline on the host as a fallback (HOST_STYLE in page-bar.js).
+ * The tokens are set on .pb-wrap and every element under it, so a page that registers a --pb-*
+ * property with @property and inherits: false cannot restyle the bar. Only --pb-vw and --pb-vh stay
+ * on .pb-wrap (the script sets them inline there). Direction is set again because all does not reset it.
  * No work at load time.
  */
 
 var PAGE_BAR_CSS = `
+:host {
+  all: initial !important;
+  position: fixed !important; top: 0 !important; left: 0 !important;
+  width: 0 !important; height: 0 !important; margin: 0 !important; padding: 0 !important;
+  border: 0 !important; overflow: visible !important; background: transparent !important;
+  pointer-events: none !important; display: block !important; z-index: 2147483647 !important;
+  -webkit-user-modify: read-only !important;
+}
 .pb-wrap, .pb-wrap * { box-sizing: border-box; }
-.pb-wrap {
+.pb-wrap, .pb-wrap * {
   /* dark glass (the default) */
-  --pb-font: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
-  --pb-vw: 100vw;
-  --pb-vh: 100vh;
+  --pb-font: system-ui, sans-serif;
   --pb-tint: rgba(22, 27, 38, .78);
   --pb-sheen: linear-gradient(180deg, rgba(255,255,255,.07), rgba(255,255,255,0) 44%);
   --pb-filter: blur(24px) saturate(160%);
@@ -35,12 +45,18 @@ var PAGE_BAR_CSS = `
   --pb-q-bg: rgba(255, 255, 255, .12);
   --pb-q-bd: rgba(255, 255, 255, .16);
   --pb-ease: cubic-bezier(.2, .8, .2, 1);
-
+}
+.pb-wrap {
+  all: initial; display: block; box-sizing: border-box;
+  -webkit-user-modify: read-only !important;
+  user-select: none !important; -webkit-user-select: none !important;
+  --pb-vw: 100vw;
+  --pb-vh: 100vh;
   position: fixed; top: 0; left: 0; width: 0; height: 0; overflow: visible; pointer-events: none;
   direction: ltr; text-align: left; text-transform: none; letter-spacing: normal; word-spacing: normal;
   font: 400 14px/20px var(--pb-font); color: var(--pb-t1);
 }
-.pb-wrap[data-theme="light"] {
+.pb-wrap[data-theme="light"], .pb-wrap[data-theme="light"] * {
   --pb-tint: rgba(250, 251, 253, .84);
   --pb-sheen: linear-gradient(180deg, rgba(255,255,255,.45), rgba(255,255,255,0) 44%);
   --pb-border: rgba(255, 255, 255, .75);
@@ -108,6 +124,9 @@ var PAGE_BAR_CSS = `
 .pb-chip:active { background: var(--pb-press); }
 .pb-chip[aria-expanded="true"] { background: var(--pb-sel); box-shadow: inset 0 0 0 1px var(--pb-line); }
 .pb-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* Bookmark and folder names are drawn as generated content, not as text nodes, so a page cannot
+   find them with window.find() or read them from a selection. See pbLabel in page-bar-menu.js. */
+.pb-label[data-t]::before, .pb-mlabel[data-t]::before, .pb-menu-title[data-t]::before { content: attr(data-t); }
 .pb-glyph { flex: none; color: var(--pb-fold); }
 .pb-chev { flex: none; color: var(--pb-t2); }
 .pb-chip svg, .pb-chip img { pointer-events: none; }

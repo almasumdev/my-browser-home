@@ -11,6 +11,7 @@ function createContext() {
   const createdUrls = [];
   const updated = [];
   const accessLevels = [];
+  const syncAccessLevels = [];
   const authFlows = [];
 
   const context = {
@@ -32,6 +33,12 @@ function createContext() {
         local: {
           setAccessLevel(info) {
             accessLevels.push(info.accessLevel);
+            return Promise.resolve();
+          }
+        },
+        sync: {
+          setAccessLevel(info) {
+            syncAccessLevels.push(info.accessLevel);
             return Promise.resolve();
           }
         }
@@ -76,7 +83,7 @@ function createContext() {
   vm.createContext(context);
   vm.runInContext(fs.readFileSync('background/background.js', 'utf8'), context);
 
-  return { context, listeners, createdUrls, updated, accessLevels, authFlows };
+  return { context, listeners, createdUrls, updated, accessLevels, syncAccessLevels, authFlows };
 }
 
 // The new tab page: it has a tab and an extension url.
@@ -95,6 +102,7 @@ function ask(test, request, sender) {
   const test = createContext();
   const listener = test.listeners.runtimeMessage[0];
   assert('storage.local is limited to trusted contexts at startup', test.accessLevels.length === 1 && test.accessLevels[0] === 'TRUSTED_CONTEXTS');
+  assert('storage.sync is limited to trusted contexts at startup', test.syncAccessLevels.length === 1 && test.syncAccessLevels[0] === 'TRUSTED_CONTEXTS');
   assert('the service worker registers one message listener', !!listener && test.listeners.runtimeMessage.length === 1);
 
   const openResponse = await new Promise(function (resolve) {
@@ -145,10 +153,23 @@ function ask(test, request, sender) {
   // The origin alone is enough (a sender url can be missing), and the real pages still work.
   let signedIn = await ask(test, { type: 'GET_AUTH_TOKEN', interactive: true }, { id: 'test', origin: 'chrome-extension://test' });
   assert('an extension origin may sign in', signedIn && signedIn.idToken === 'abc' && test.authFlows.length === 1);
+  // When the browser gives an origin, it decides: a wrong origin is refused even if the url looks right.
+  const flowsBeforeOrigin = test.authFlows.length;
+  refused = await ask(test, { type: 'GET_AUTH_TOKEN', interactive: true }, { id: 'test', origin: 'https://x.com', url: 'chrome-extension://test/tab/index.html' });
+  assert('a wrong origin is refused even when the url looks like the extension', refused && refused.error === 'Not allowed' && test.authFlows.length === flowsBeforeOrigin);
+  refused = await ask(test, Object.assign({ type: test.context.ITEM_FAVICON_OPEN_NEW_TAB_MESSAGE }, itemRequest), { id: 'test', tab: { id: 3 }, origin: 'https://x.com', url: 'chrome-extension://test/tab/index.html' });
+  assert('a wrong origin cannot open a saved item either', refused && refused.ok === false && test.createdUrls.length === sharedBefore);
+  refused = await ask(test, { type: 'GET_AUTH_TOKEN', interactive: true }, { id: 'test', origin: 'null', url: 'chrome-extension://test/tab/index.html' });
+  assert('an opaque origin is refused too', refused && refused.error === 'Not allowed' && test.authFlows.length === flowsBeforeOrigin);
+  // With no origin the url decides.
+  signedIn = await ask(test, { type: 'GET_AUTH_TOKEN', interactive: true }, { id: 'test', url: 'chrome-extension://test/tab/index.html' });
+  assert('with no origin the extension url is enough', signedIn && signedIn.idToken === 'abc' && test.authFlows.length === flowsBeforeOrigin + 1);
+  refused = await ask(test, { type: 'GET_AUTH_TOKEN', interactive: true }, { id: 'test', url: 'https://x.com/chrome-extension://test/' });
+  assert('with no origin a web url is still refused', refused && refused.error === 'Not allowed' && test.authFlows.length === flowsBeforeOrigin + 1);
   signedIn = await ask(test, { type: 'GET_AUTH_TOKEN', interactive: true }, PAGE_SENDER);
-  assert('the new tab page may sign in', signedIn && signedIn.idToken === 'abc' && test.authFlows.length === 2);
+  assert('the new tab page may sign in', signedIn && signedIn.idToken === 'abc' && test.authFlows.length === 3);
   signedIn = await ask(test, { type: 'GET_AUTH_TOKEN', interactive: true }, { id: 'test', url: 'chrome-extension://test/panel/index.html' });
-  assert('the side panel may sign in', signedIn && signedIn.idToken === 'abc' && test.authFlows.length === 3);
+  assert('the side panel may sign in', signedIn && signedIn.idToken === 'abc' && test.authFlows.length === 4);
   const cleared = await ask(test, { type: 'CLEAR_AUTH_TOKEN' }, PAGE_SENDER);
   assert('the new tab page may clear the sign-in', cleared && cleared.done === true);
   const current = await ask(test, Object.assign({ type: test.context.ITEM_FAVICON_OPEN_CURRENT_TAB_MESSAGE }, itemRequest), PAGE_SENDER);

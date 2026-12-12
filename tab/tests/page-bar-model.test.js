@@ -44,8 +44,7 @@ assert('folders come out in bar order', same(model.folders.map(f => f.id), ['f1'
 assert('bookmarks come out in bar order and an unsafe one is dropped', same(model.bookmarks.map(b => b.id), ['b1', 'b4', 'b5', 'b6', 'b2', 'b3']));
 assert('the model does not change the stored arrays', raw.bookmarks[0].id === 'b3' && raw.folders[0].id === 'f2');
 assert('names are trimmed', model.bookmarks[0].name === 'First');
-assert('hosts have no www.', model.bookmarks[0].host === 'first.example');
-assert('a local link override decides the host', model.bookmarks.filter(b => b.id === 'b2')[0].host === 'local.example');
+assert('a bookmark has only id, name, folderId and fallback', model.bookmarks.every(b => same(Object.keys(b).sort(), ['fallback', 'folderId', 'id', 'name'])));
 assert('a folder counts its bookmarks and subfolders', model.folders[0].count === 2 && model.folders[1].count === 1 && model.folders[2].count === 1);
 assert('folders keep their parent', model.folders[1].parentId === 'f1' && model.folders[0].parentId === null);
 assert('a bookmark keeps its folder', model.bookmarks[1].folderId === 'f1' && model.bookmarks[0].folderId === null);
@@ -59,6 +58,8 @@ function keysOf(value, found) {
 }
 const allKeys = keysOf(model, []);
 assert('the model has no url key', allKeys.indexOf('url') === -1 && allKeys.indexOf('localUrl') === -1);
+assert('the model has no host key', allKeys.indexOf('host') === -1);
+assert('no host appears in the model, not even from a local link', text.indexOf('first.example') === -1 && text.indexOf('local.example') === -1 && text.indexOf('news.example') === -1);
 assert('the model has no orderKey or updatedAt', allKeys.indexOf('orderKey') === -1 && allKeys.indexOf('updatedAt') === -1);
 assert('the model never holds a full link', text.indexOf('https://') === -1 && text.indexOf('/override') === -1 && text.indexOf('x=1') === -1);
 assert('javascript: never reaches the model', text.indexOf('javascript') === -1 && text.indexOf('alert') === -1);
@@ -84,6 +85,12 @@ assert('a bookmark url is found by id', context.resolvePageBarBookmarkUrl('b1', 
 assert('the local link wins and keeps its hash', context.resolvePageBarBookmarkUrl('b2', raw) === 'https://local.example/override');
 assert('an unknown id gives an empty string', context.resolvePageBarBookmarkUrl('nope', raw) === '');
 assert('an unsafe link gives an empty string', context.resolvePageBarBookmarkUrl('bad', raw) === '');
+// Two bookmarks with the same id: the bar shows the first sorted one with a safe link, and that is the one that opens.
+const dupRaw = { bookmarks: [bm('d', 'Later', 'https://later.example/', null, 9000), bm('d', 'Earlier', 'https://earlier.example/', null, 1000), bm('d', 'Unsafe', 'javascript:alert(1)', null, 10)] };
+const dupModel = context.buildPageBarModel(dupRaw);
+assert('a repeated id shows the first sorted safe bookmark', dupModel.bookmarks.length === 1 && dupModel.bookmarks[0].name === 'Earlier');
+assert('a repeated id opens the bookmark the bar shows, not the first one stored', context.resolvePageBarBookmarkUrl('d', dupRaw) === 'https://earlier.example/');
+assert('resolving a repeated id does not reorder the stored list', dupRaw.bookmarks[0].name === 'Later');
 assert('an id that is not a string gives an empty string', context.resolvePageBarBookmarkUrl(7, raw) === '' && context.resolvePageBarBookmarkUrl('', raw) === '');
 assert('a folder opens its bookmarks first, then subfolders', same(context.pageBarFolderOpenList('f1', raw), ['https://news.example/', 'https://deep.example/']));
 assert('an unknown folder opens nothing', same(context.pageBarFolderOpenList('nope', raw), []));

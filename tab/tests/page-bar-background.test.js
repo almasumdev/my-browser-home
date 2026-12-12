@@ -30,7 +30,7 @@ function folder(id, name, parentId, orderKey) {
 function createContext() {
   const log = {
     updated: [], created: [], windows: [], sent: [], panelOpen: [], fetched: [], queries: [], sessionSet: [],
-    panelOpenedSync: false
+    panelOpenedSync: false, accessLevels: []
   };
   const listeners = { runtimeMessage: [], storageChanged: [], tabsUpdated: [], zoom: [], command: [] };
   const local = {
@@ -62,7 +62,7 @@ function createContext() {
   const chrome = {
     storage: {
       local: {
-        setAccessLevel() { return Promise.resolve(); },
+        setAccessLevel(info) { log.accessLevels.push('local:' + info.accessLevel); return Promise.resolve(); },
         get(keys, cb) {
           const list = typeof keys === 'string' ? [keys] : keys;
           const out = {};
@@ -78,6 +78,9 @@ function createContext() {
           if (typeof cb === 'function') cb();
           listeners.storageChanged.forEach(function (fn) { fn(changes, 'local'); });
         }
+      },
+      sync: {
+        setAccessLevel(info) { log.accessLevels.push('sync:' + info.accessLevel); return Promise.resolve(); }
       },
       session: {
         get(key, cb) { const out = {}; if (key in session) out[key] = session[key]; cb(out); },
@@ -202,8 +205,14 @@ function keysOf(value, found) {
   assert('the bad link is not in the model', !res.model.bookmarks.some(b => b.id === 'bad'));
   const modelText = JSON.stringify(res);
   assert('the model has no url keys', !keysOf(res, []).some(k => /url|orderKey|updatedAt/i.test(k)));
-  assert('the model has no link at all', !/first\.example\/a|second\.example\/b|local\.example\/override|third\.example\/c|news\.example\//.test(modelText.replace(/"host":"[^"]*"/g, '')));
-  assert('a local override decides the host in the model', res.model.bookmarks.filter(b => b.id === 'b2')[0].host === 'local.example');
+  assert('the model has no link at all', !/first\.example|second\.example|local\.example|third\.example|news\.example/.test(modelText));
+  assert('the model has no host key', !keysOf(res, []).some(k => k === 'host'));
+  const lite = await ask(test, { type: 'PAGE_BAR_GET_MODEL', lite: true }, sender());
+  assert('GET_MODEL lite gives the mode, site, state and zoom, and no model', lite.ok === true && lite.mode === 'auto' && lite.site === 'example.org' &&
+    lite.siteHidden === false && lite.zoom === 1.25 && !('model' in lite));
+  const notLite = await ask(test, { type: 'PAGE_BAR_GET_MODEL', lite: 'yes' }, sender());
+  assert('only lite true skips the model', notLite.ok === true && !!notLite.model);
+  assert('storage.local and storage.sync are limited to trusted contexts', same(test.log.accessLevels, ['local:TRUSTED_CONTEXTS', 'sync:TRUSTED_CONTEXTS']));
   test.setZoom(7);
   res = await ask(test, { type: 'PAGE_BAR_GET_MODEL' }, sender());
   assert('an odd zoom becomes 1', res.zoom === 1);
@@ -265,6 +274,41 @@ function keysOf(value, found) {
   assert('window opens a new window, not incognito', same(test.log.windows, [{ url: 'https://www.first.example/a?x=1#top', incognito: false }]));
   await ask(test, { type: 'PAGE_BAR_OPEN', id: 'b1', where: 'window' }, sender({ tab: { id: 3, index: 4, windowId: 9, incognito: true } }));
   assert('an incognito tab opens an incognito window', test.log.windows[1].incognito === true);
+
+  // ----- Limit on opens -----
+  {
+    const lim = createContext();
+    const tabA = sender({ tab: { id: 31, index: 1, windowId: 9 } });
+    const tabB = sender({ tab: { id: 32, index: 1, windowId: 9 } });
+    let okCount = 0;
+    for (let i = 0; i < 120; i++) {
+      const answer = await ask(lim, { type: 'PAGE_BAR_OPEN', id: 'b1', where: 'new-bg' }, tabA);
+      if (answer.ok === true) okCount++;
+    }
+    assert('120 opens in 10 seconds from one tab are allowed', okCount === 120 && lim.log.created.length === 120);
+    res = await ask(lim, { type: 'PAGE_BAR_OPEN', id: 'b1', where: 'new-bg' }, tabA);
+    assert('the 121st open in 10 seconds is refused and opens nothing', res.ok === false && lim.log.created.length === 120);
+    res = await ask(lim, { type: 'PAGE_BAR_OPEN_FOLDER', id: 'f1' }, tabA);
+    assert('OPEN_FOLDER from a tab at the limit is refused', res.ok === false && lim.log.created.length === 120);
+    res = await ask(lim, { type: 'PAGE_BAR_OPEN', id: 'b1', where: 'new-bg' }, tabB);
+    assert('another tab has its own limit', res.ok === true && lim.log.created.length === 121);
+    const realNow = lim.context.Date.now;
+    const later = realNow() + 10001;
+    lim.context.Date = Object.assign(function () {}, lim.context.Date, { now() { return later; } });
+    res = await ask(lim, { type: 'PAGE_BAR_OPEN', id: 'b1', where: 'new-bg' }, tabA);
+    assert('after 10 seconds the tab may open again', res.ok === true && lim.log.created.length === 122);
+    // OPEN_FOLDER counts one for each link: 2 links with room for 118 more.
+    const fol = createContext();
+    for (let i = 0; i < 119; i++) await ask(fol, { type: 'PAGE_BAR_OPEN', id: 'b1', where: 'new-bg' }, tabA);
+    res = await ask(fol, { type: 'PAGE_BAR_OPEN_FOLDER', id: 'f1' }, tabA);
+    assert('OPEN_FOLDER counts every link it opens (2 links past 119 is over 120)', res.ok === false && fol.log.created.length === 119);
+    await ask(fol, { type: 'PAGE_BAR_OPEN_FOLDER', id: 'f1' }, tabB);
+    assert('OPEN_FOLDER inside the limit still opens its links', fol.log.created.length === 121);
+    // The log is capped, so a page cannot grow it with many tab ids.
+    const cap = createContext();
+    for (let i = 0; i < 250; i++) await ask(cap, { type: 'PAGE_BAR_OPEN', id: 'b1', where: 'current' }, sender({ tab: { id: 1000 + i, index: 0, windowId: 9 } }));
+    assert('the open log holds at most 200 tabs', cap.context.pageBarOpenLog.size === 200 && !cap.context.pageBarOpenLog.has(1000) && cap.context.pageBarOpenLog.has(1249));
+  }
 
   // ----- OPEN_FOLDER -----
   const createdBefore = test.log.created.length;
@@ -343,6 +387,13 @@ function keysOf(value, found) {
   assert('a slow icon is left out after the wait', res.ok === true && same(res.icons, {}));
 
   // ----- Settings: hide on a site, turn off -----
+  test = createContext();
+  const incognitoTab = sender({ tab: { id: 3, index: 4, windowId: 9, incognito: true } });
+  res = await ask(test, { type: 'PAGE_BAR_HIDE_SITE' }, incognitoTab);
+  assert('HIDE_SITE from an Incognito tab is refused with a reason', res.ok === false && res.reason === 'incognito');
+  assert('nothing about an Incognito site is stored', !('pageBarSettingsV1' in test.local));
+  res = await ask(test, { type: 'PAGE_BAR_TURN_OFF' }, incognitoTab);
+  assert('TURN_OFF still works from an Incognito tab (it stores no site)', res.ok === true && test.local.pageBarSettingsV1.mode === 'off');
   test = createContext();
   res = await ask(test, { type: 'PAGE_BAR_HIDE_SITE', site: 'evil.example', url: 'https://evil.example/' }, sender());
   assert('HIDE_SITE stores the host of the sender without www.', res.ok === true && res.site === 'example.org' &&

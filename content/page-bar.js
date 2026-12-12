@@ -3,12 +3,20 @@
  * Loaded after tab/glass/icons.js, tab/bar-fit.js, content/page-bar-core.js, content/page-bar-css.js
  * and content/page-bar-menu.js. See docs/design/PAGE-BAR-PLAN.md.
  *
- * The bar lives in a closed shadow root on a popover host (<mct-page-bar>), an overlay that never pushes
- * the page. It never reads chrome.storage and never sees a bookmark url: the service worker sends ids,
- * names, hosts and icons, and opens a bookmark from its id.
+ * The bar lives in a closed shadow root on a popover host (a plain <div>, not a custom element: a page
+ * can define a custom element name first and read its shadow root through attachInternals()). It is an
+ * overlay that never pushes the page. It never reads chrome.storage and never sees a bookmark url or
+ * host: the service worker sends ids, names and icons, and opens a bookmark from its id.
+ *
+ * The closed shadow root is not a confidentiality boundary on its own. The page owns the host element,
+ * so the bar also resets the host style (:host rules and inline), draws names as generated content
+ * (no text nodes to find), stops events at the shadow root, and ignores clicks when the host was hidden
+ * or moved (guard). See docs/design/PAGE-BAR-PLAN.md.
  *
  * At document_start only the key guard and the pointer listeners are registered. The bar itself is
- * built after the page is idle, and in "Top edge" mode only when it is first shown.
+ * built after the page is idle, and in "Top edge" mode only when it is first shown. In "Top edge" mode
+ * the page first gets only the mode and zoom (a lite answer) and the bookmarks come when the bar is
+ * about to show.
  */
 (function () {
   "use strict";
@@ -17,11 +25,12 @@
   if (window.__mctPageBarLoaded) return;
   window.__mctPageBarLoaded = true;
 
-  var HOST_TAG = "mct-page-bar";
+  var HOST_TAG = "div";
   var HOST_STYLE = [
     ["all", "initial"], ["position", "fixed"], ["top", "0"], ["left", "0"], ["width", "0"], ["height", "0"],
     ["margin", "0"], ["padding", "0"], ["border", "0"], ["overflow", "visible"], ["background", "transparent"],
-    ["pointer-events", "none"], ["display", "block"], ["z-index", "2147483647"]
+    ["pointer-events", "none"], ["display", "block"], ["z-index", "2147483647"],
+    ["-webkit-user-modify", "read-only"]
   ];
 
   var EDGE_PX = 3;            // pointer this close to the top edge reveals the bar
@@ -40,7 +49,9 @@
   var ALIVE_MS = 2000;
   var STOPPED_EVENTS = [
     "click", "dblclick", "auxclick", "mousedown", "mouseup", "pointerdown", "pointerup",
-    "contextmenu", "wheel", "focusin", "focusout", "touchstart", "touchend"
+    "contextmenu", "wheel", "focusin", "focusout", "touchstart", "touchend",
+    "animationstart", "animationend", "animationcancel",
+    "transitionrun", "transitionstart", "transitionend", "transitioncancel"
   ];
 
   // ===== State =====
@@ -52,6 +63,9 @@
   var zoom = 1;
   var ez = 1;                 // 1 / page zoom: the bar's own zoom, so it keeps its size
   var model = null;
+  var needModel = false;      // the full model is wanted (always mode, or the bar is about to show)
+  var fullPending = 0;        // full model requests that have not been answered
+  var revealWanted = null;    // { focus }: a reveal that waits for the model
   var dirty = false;          // something changed while the tab was in the background
   var visible = false;
   var built = false;
@@ -166,6 +180,7 @@
     host = shadow = wrap = bar = itemsEl = panelBtn = optsBtn = menus = toastBox = null;
     prevFocus = null;
     model = null;
+    revealWanted = null;
     favsById.clear();
     pendingFavs = [];
     chipCache = [];
@@ -226,7 +241,6 @@
       out.bookmarks.push({
         id: b.id, name: cleanText(b.name, 200),
         folderId: typeof b.folderId === "string" && b.folderId ? b.folderId : null,
-        host: cleanText(b.host, 253),
         fallback: cleanText(b.fallback, 4000)
       });
     }
@@ -365,7 +379,7 @@
   }
 
   function letterOf(bm) {
-    var m = (bm.host + bm.name).match(/[\p{L}\p{N}]/u);
+    var m = bm.name.match(/[\p{L}\p{N}]/u);
     return m ? m[0].toUpperCase() : "?";
   }
 
@@ -526,7 +540,7 @@
     panelBtn.appendChild(pbIcon("bookmark", 18));
     panelBtn.addEventListener("mousedown", pbPreventDown);
     panelBtn.addEventListener("click", function (e) {
-      if (!e.isTrusted) return;
+      if (!e.isTrusted || !guard()) return;
       if (menus) menus.close(false);
       openPanel();
     });
@@ -543,13 +557,15 @@
     var openOptions = function (byKeyboard) {
       if (menus.isOpen() && menus.trigger() === optsBtn) { menus.close(false); return; }
       var items = [];
-      if (siteName) items.push({ label: "Hide on " + siteName, onSelect: hideSite });
+      // Nothing is stored about a site visited in Incognito, so there is no "Hide on" there.
+      var incognito = !!(chrome.extension && chrome.extension.inIncognitoContext);
+      if (siteName && !incognito) items.push({ label: "Hide on " + siteName, onSelect: hideSite });
       items.push({ label: "Turn off on all sites", onSelect: turnOff });
       menus.openOptions(optsBtn, items, byKeyboard);
     };
     openers.set(optsBtn, openOptions);
     optsBtn.addEventListener("click", function (e) {
-      if (!e.isTrusted) return;
+      if (!e.isTrusted || !guard()) return;
       openOptions(e.detail === 0);
     });
 
@@ -560,7 +576,10 @@
     wrap.appendChild(bar);
     shadow.appendChild(wrap);
 
-    // Nothing that happens inside the bar reaches the page's own listeners.
+    // Stops bubbling at the shadow root, so the page's listeners on the host and above it, in the bubble
+    // phase, do not see what happens inside the bar. Capture listeners on window or document still see
+    // these events (retargeted to the host), and the page can fake them, so every handler checks
+    // isTrusted and guard(), and nothing secret is ever put in an event.
     for (var s = 0; s < STOPPED_EVENTS.length; s++) {
       shadow.addEventListener(STOPPED_EVENTS[s], stopEvent);
     }
@@ -580,6 +599,7 @@
       folderChip: folderChipFor,
       makeFav: makeFav,
       flushFavs: flushFavs,
+      guard: guard,
       openBookmark: openBookmark,
       openFolder: openFolder,
       onState: onMenuState
@@ -591,14 +611,31 @@
     e.stopPropagation();
   }
 
+  // The host sits directly under <html> and is open as a popover. A page that moved it or called
+  // hidePopover() gets it put back here.
   function mountHost() {
     var root = document.documentElement;
     if (!root || !host) return false;
-    if (!host.isConnected) {
-      root.appendChild(host);
-      try { if (!host.matches(":popover-open")) host.showPopover(); } catch (e) {}
-    }
+    if (host.parentNode !== root) root.appendChild(host);
+    try { if (!host.matches(":popover-open")) host.showPopover(); } catch (e) {}
     return host.isConnected;
+  }
+
+  function hostIntact() {
+    try {
+      return !!host && host.parentNode === document.documentElement && host.matches(":popover-open");
+    } catch (e) {
+      return false;
+    }
+  }
+
+  // Called first in every click handler. When the page hid or moved the host, the click is ignored
+  // (a click on a bar that is not really the top layer could be a trick) and the host is put back.
+  function guard() {
+    if (dead) return false;
+    if (hostIntact()) return true;
+    mountHost();
+    return false;
   }
 
   // The top layer shows the most recently opened element last, so open it again before each reveal.
@@ -660,9 +697,7 @@
     chip.setAttribute("aria-haspopup", "menu");
     chip.setAttribute("aria-expanded", "false");
     chip.appendChild(pbIcon("folder", 18, "pb-glyph"));
-    var label = pbEl("span", "pb-label", folder.name);
-    label.dir = "auto";
-    chip.appendChild(label);
+    chip.appendChild(pbLabel("pb-label", folder.name));
     chip.appendChild(pbIcon("chevron-down", 14, "pb-chev"));
     chip.addEventListener("mousedown", pbPreventDown);
     var openMenu = function (byKeyboard) {
@@ -671,12 +706,12 @@
     };
     openers.set(chip, openMenu);
     chip.addEventListener("click", function (e) {
-      if (!e.isTrusted) return;
+      if (!e.isTrusted || !guard()) return;
       e.preventDefault();
       openMenu(e.detail === 0);
     });
     chip.addEventListener("auxclick", function (e) {
-      if (!e.isTrusted || e.button !== 1) return;
+      if (!e.isTrusted || e.button !== 1 || !guard()) return;
       e.preventDefault();
       menus.close(false);
       openFolder(folder.id);
@@ -688,20 +723,18 @@
     var chip = pbEl("button", "pb-chip pb-bm");
     chip.type = "button";
     chip.tabIndex = -1;
-    chip.title = bm.name + "\n" + bm.host;
+    chip.title = bm.name;
     chip.setAttribute("aria-label", bm.name);
     chip.dataset.bmId = bm.id;
     chip.appendChild(makeFav(bm, "pb-fav", true));
-    var label = pbEl("span", "pb-label", bm.name);
-    label.dir = "auto";
-    chip.appendChild(label);
+    chip.appendChild(pbLabel("pb-label", bm.name));
     chip.addEventListener("mousedown", pbPreventDown);
     chip.addEventListener("click", function (e) {
-      if (!e.isTrusted) return;
+      if (!e.isTrusted || !guard()) return;
       openBookmark(bm.id, e);
     });
     chip.addEventListener("auxclick", function (e) {
-      if (!e.isTrusted || e.button !== 1) return;
+      if (!e.isTrusted || e.button !== 1 || !guard()) return;
       e.preventDefault();
       openBookmark(bm.id, e);
     });
@@ -723,7 +756,7 @@
     };
     openers.set(chip, openMenu);
     chip.addEventListener("click", function (e) {
-      if (!e.isTrusted) return;
+      if (!e.isTrusted || !guard()) return;
       e.preventDefault();
       openMenu(e.detail === 0);
     });
@@ -738,7 +771,7 @@
     add.tabIndex = -1;
     add.addEventListener("mousedown", pbPreventDown);
     add.addEventListener("click", function (e) {
-      if (!e.isTrusted) return;
+      if (!e.isTrusted || !guard()) return;
       openPanel();
     });
     box.appendChild(add);
@@ -909,6 +942,11 @@
     if (dead || !armed) return false;
     if (!alive()) { teardown(); return false; }
     if (!canShow()) return false;
+    if (!model) {
+      // A lite answer came first: the bookmarks are fetched now, and the reveal goes on when they are here.
+      wantModel(focus);
+      return false;
+    }
     if (!ensureBuilt()) return false;
     promote();
     pickTheme();
@@ -963,6 +1001,7 @@
 
   function disarm() {
     armed = false;
+    revealWanted = null;
     cancelDwell();
     cancelHide();
     if (visible || host) hide(false);
@@ -1066,7 +1105,10 @@
         focusTool(items[items.length - 1]);
         return true;
       case "ArrowDown":
-        if (openers.has(active)) { openers.get(active)(true); return true; }
+        if (openers.has(active)) {
+          if (guard()) openers.get(active)(true);
+          return true;
+        }
         return false;
       case "Escape":
         escapeBar();
@@ -1111,6 +1153,8 @@
         siteHidden = true;
         showToast("Hidden on " + name + ". Turn it back on in the side panel.");
         disarm();
+      } else if (res && res.reason === "incognito") {
+        showToast("Not saved in Incognito windows.");
       } else {
         showToast("Could not hide the bar. Try again.");
       }
@@ -1131,7 +1175,8 @@
   }
 
   // ===== Loading =====
-  function applyAnswer(res) {
+  // lite: the answer was asked for without the model.
+  function applyAnswer(res, lite) {
     var nextMode = res && PAGE_BAR_MODES.indexOf(res.mode) !== -1 ? res.mode : "auto";
     mode = nextMode;
     siteName = typeof res.site === "string" ? res.site.slice(0, 253) : "";
@@ -1139,9 +1184,27 @@
     var z = Number(res.zoom);
     zoom = isFinite(z) && z >= 0.25 && z <= 5 ? z : 1;
     ez = 1 / zoom;
-    if (mode === "off" || siteHidden || !res.model) {
+    if (mode === "off" || siteHidden) {
       model = null;
+      needModel = false;
       disarm();
+      return;
+    }
+    if (!res.model) {
+      if (!lite) {
+        model = null;
+        needModel = false;
+        disarm();
+        return;
+      }
+      // Lite answer: the bar may show, the bookmarks are not here yet. "Always" wants them now, the
+      // top edge mode when the bar is first shown.
+      armed = true;
+      applyZoom();
+      if (mode === "always") {
+        needModel = true;
+        load(true);
+      }
       return;
     }
     // Icons already known stay; they are asked for again so a changed bookmark gets its new icon.
@@ -1153,22 +1216,40 @@
     applyZoom();
     if (built) rebuildPending = true;
     if (visible || (built && mode === "always")) {
-      if (!canShow()) { hide(false); return; }
+      if (!canShow()) { revealWanted = null; hide(false); return; }
       ensureBuilt();
     }
     if (mode === "always") queueSync();
+    if (revealWanted) {
+      var wanted = revealWanted;
+      revealWanted = null;
+      if (wanted.focus || (lastY !== null && inZone(lastY))) reveal(wanted.focus);
+    }
   }
 
+  // Asks for the full model because a reveal needs it. One request at a time.
+  function wantModel(focus) {
+    revealWanted = { focus: !!focus };
+    needModel = true;
+    if (!fullPending) load(true);
+  }
+
+  // Until the bar is about to show, only the mode, the site state and the zoom are asked for (lite).
+  // After that every load brings the model.
   function load(retry) {
     var seq = ++loadSeq;
+    var lite = !needModel;
+    if (!lite) fullPending++;
     dirty = false;
-    return send({ type: PAGE_BAR_GET_MODEL }).then(function (res) {
+    return send({ type: PAGE_BAR_GET_MODEL, lite: lite }).then(function (res) {
+      if (!lite) fullPending--;
       if (dead || seq !== loadSeq) return;
       if (!res || res.ok !== true) {
         if (retry) setTimeout(function () { if (!dead) load(false); }, 1000);
+        else revealWanted = null;
         return;
       }
-      applyAnswer(res);
+      applyAnswer(res, lite);
     });
   }
 
