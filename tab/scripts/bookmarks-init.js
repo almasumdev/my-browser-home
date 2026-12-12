@@ -1,110 +1,13 @@
-function wireDropdownDragReorder(item, type, idx) {
-    var dragCounter = 0;
-    item.addEventListener("dragstart", function (e) {
-        e.dataTransfer.effectAllowed = "move";
-        e.dataTransfer.setData("text/plain", "dl:" + type + ":" + idx);
-        currentDragType = type;
-        item.classList.add("dragging");
-    });
-    item.addEventListener("dragend", function () {
-        item.classList.remove("dragging");
-        currentDragType = null;
-        var all = document.querySelectorAll("#bookmark-dropdown-list .bm-folder-item, #bookmark-dropdown-list .bookmark-dropdown-item");
-        for (var i = 0; i < all.length; i++) {
-            all[i].classList.remove("drag-over");
-            all[i]._dragCounter = 0;
-        }
-    });
-    item.addEventListener("dragover", function (e) {
-        e.preventDefault();
-        e.dataTransfer.dropEffect = "move";
-        if (currentDragType === type && !item.classList.contains("dragging")) {
-            item.classList.add("drag-over");
-        }
-    });
-    item.addEventListener("dragenter", function (e) {
-        e.preventDefault();
-        if (currentDragType !== type) return;
-        item._dragCounter = (item._dragCounter || 0) + 1;
-        if (!item.classList.contains("dragging")) item.classList.add("drag-over");
-    });
-    item.addEventListener("dragleave", function () {
-        item._dragCounter = (item._dragCounter || 0) - 1;
-        if (item._dragCounter <= 0) item.classList.remove("drag-over");
-    });
-    item.addEventListener("drop", async function (e) {
-        e.preventDefault();
-        e.stopPropagation();
-        item._dragCounter = 0;
-        item.classList.remove("drag-over");
-        var data = e.dataTransfer.getData("text/plain").split(":");
-        if (data[0] !== "dl") return;
-        var fromType = data[1];
-        var fromIdx = parseInt(data[2], 10);
-        if (isNaN(fromIdx) || fromType !== type) return;
-
-        if (type === "folder") {
-            await reorderLevelFolders(fromIdx, idx);
-        } else {
-            await reorderLevelBookmarks(fromIdx, idx);
-        }
-        renderBookmarkBar();
-        renderBookmarkList();
-    });
-}
-
-async function reorderLevelFolders(fromIdx, toIdx) {
-    var allFolders = await getFolders();
-    var parentId = getCurrentParentId();
-    if (typeof reorderScopedItems === "function") {
-        reorderScopedItems(allFolders, "parentId", parentId, fromIdx, toIdx, "swap");
-        normalizeScopedItems(allFolders, "parentId", parentId);
-    }
-    await setFolders(allFolders);
-}
-
-async function reorderLevelBookmarks(fromIdx, toIdx) {
-    var all = await getBookmarks();
-    var parentId = getCurrentParentId();
-    if (typeof reorderScopedItems === "function") {
-        reorderScopedItems(all, "folderId", parentId, fromIdx, toIdx, "swap");
-        normalizeScopedItems(all, "folderId", parentId);
-    }
-    await setBookmarks(all);
-}
-
-// === Mouse wheel → horizontal scroll on bar ===
-bookmarkBarItems.addEventListener("wheel", function (e) {
-    if (e.deltaY !== 0) {
-        e.preventDefault();
-        bookmarkBarItems.scrollLeft += e.deltaY;
-    }
-}, { passive: false });
-
 // === Live favicon refresh: try to upgrade icons from cached real favicons ===
+// Every bookmark favicon on the page (bar, menus, popup, panel rows) carries
+// data-bm-id, data-favicon-kind="bookmark" and data-bm-url.
+var BOOKMARK_FAVICON_SELECTOR = 'img[data-favicon-kind="bookmark"][data-bm-id]';
+
 function refreshAllFaviconsFromCache() {
-    // Top bar
-    var barItems = bookmarkBarItems.querySelectorAll(".bm-bar-bookmark");
-    for (var i = 0; i < barItems.length; i++) {
-        var url = barItems[i].dataset.bmUrl;
-        var img = barItems[i].querySelector(".bm-favicon");
-        var bookmarkId = barItems[i].dataset.bmId;
-        if (url && img) refreshFaviconFromCache(img, url, bookmarkId ? bmFaviconCb(bookmarkId) : null);
-    }
-    // Dialog dropdown (if open)
-    var dlItems = document.querySelectorAll("#bookmark-dropdown-list .bm-dl-favicon");
-    for (var j = 0; j < dlItems.length; j++) {
-        if (dlItems[j].dataset.bmUrl) {
-            refreshFaviconFromCache(dlItems[j], dlItems[j].dataset.bmUrl, dlItems[j].dataset.bmId ? bmFaviconCb(dlItems[j].dataset.bmId) : null);
-        }
-    }
-    // Submenu (if open)
-    var subItems = document.querySelectorAll("#bm-bar-submenu .bm-submenu-bookmark");
-    for (var k = 0; k < subItems.length; k++) {
-        var subImg = subItems[k].querySelector("img");
-        if (subImg && subItems[k].href) {
-            refreshFaviconFromCache(subImg, subItems[k].href, subItems[k].dataset.bmId ? bmFaviconCb(subItems[k].dataset.bmId) : null);
-        }
+    var imgs = document.querySelectorAll(BOOKMARK_FAVICON_SELECTOR);
+    for (var i = 0; i < imgs.length; i++) {
+        var url = imgs[i].dataset.bmUrl;
+        if (url) refreshFaviconFromCache(imgs[i], url);
     }
 }
 
@@ -118,48 +21,18 @@ async function refreshRenderedBookmarkIcons() {
         if (bookmarks[i] && bookmarks[i].id) byId[bookmarks[i].id] = bookmarks[i];
     }
 
-    var barItems = bookmarkBarItems.querySelectorAll(".bm-bar-bookmark");
-    for (var j = 0; j < barItems.length; j++) {
-        var bookmarkId = barItems[j].dataset.bmId || "";
-        var bookmark = byId[bookmarkId];
+    var imgs = document.querySelectorAll(BOOKMARK_FAVICON_SELECTOR);
+    for (var j = 0; j < imgs.length; j++) {
+        var bookmark = byId[imgs[j].dataset.bmId || ""];
         if (!bookmark) continue;
 
         var url = typeof getResolvedItemUrl === "function"
             ? getResolvedItemUrl(bookmark, localLinks)
             : bookmark.url;
-        var img = barItems[j].querySelector(".bm-favicon");
-        if (!img || !url) continue;
+        if (!url) continue;
 
-        barItems[j].dataset.bmUrl = url;
-        setFaviconWithFallback(img, url, bookmark.favicon);
-    }
-
-    var dropdownIcons = document.querySelectorAll("#bookmark-dropdown-list .bm-dl-favicon");
-    for (var k = 0; k < dropdownIcons.length; k++) {
-        var dropdownBookmark = byId[dropdownIcons[k].dataset.bmId || ""];
-        if (!dropdownBookmark) continue;
-
-        var dropdownUrl = typeof getResolvedItemUrl === "function"
-            ? getResolvedItemUrl(dropdownBookmark, localLinks)
-            : dropdownBookmark.url;
-        if (!dropdownUrl) continue;
-
-        dropdownIcons[k].dataset.bmUrl = dropdownUrl;
-        setFaviconWithFallback(dropdownIcons[k], dropdownUrl, dropdownBookmark.favicon);
-    }
-
-    var submenuItems = document.querySelectorAll("#bm-bar-submenu .bm-submenu-bookmark");
-    for (var m = 0; m < submenuItems.length; m++) {
-        var submenuBookmark = byId[submenuItems[m].dataset.bmId || ""];
-        if (!submenuBookmark) continue;
-
-        var submenuUrl = typeof getResolvedItemUrl === "function"
-            ? getResolvedItemUrl(submenuBookmark, localLinks)
-            : submenuBookmark.url;
-        var submenuImg = submenuItems[m].querySelector("img");
-        if (!submenuImg || !submenuUrl) continue;
-
-        setFaviconWithFallback(submenuImg, submenuUrl, submenuBookmark.favicon);
+        imgs[j].dataset.bmUrl = url;
+        setFaviconWithFallback(imgs[j], url);
     }
 }
 
@@ -183,7 +56,7 @@ chrome.storage.onChanged.addListener(function (changes, areaName) {
     if (typeof BOOKMARK_LOCAL_LINKS_STORAGE_KEY !== "undefined" && changes[BOOKMARK_LOCAL_LINKS_STORAGE_KEY]) {
         (async function () {
             await renderBookmarkBar();
-            if (bookmarkDropdown.classList.contains("open")) renderBookmarkDropdown();
+            if (typeof refreshBookmarkPopup === "function") refreshBookmarkPopup();
             refreshAllFaviconsFromCache();
             await backfillBookmarkFaviconsFromCache();
         })();
@@ -193,8 +66,24 @@ chrome.storage.onChanged.addListener(function (changes, areaName) {
     refreshAllFaviconsFromCache();
 });
 
+// === Fit: recalculate when the window or the bar changes size, and when fonts arrive ===
+var _barFitTimer = null;
+function scheduleBookmarkBarFit() {
+    clearTimeout(_barFitTimer);
+    _barFitTimer = setTimeout(function () { layoutBookmarkBar(false); }, 100);
+}
+
+window.addEventListener("resize", scheduleBookmarkBarFit);
+// The sync and account buttons fill in after load and change how much room the chips have.
+if (typeof ResizeObserver === "function") {
+    var barItemsEl = getBarItemsEl();
+    if (barItemsEl) new ResizeObserver(scheduleBookmarkBarFit).observe(barItemsEl);
+}
+if (document.fonts && document.fonts.ready) {
+    document.fonts.ready.then(function () { layoutBookmarkBar(true); });
+}
+
 // === Init ===
-document.body.classList.add("bookmark-bar-visible");
 window.addEventListener("syncdataloaded", async function (event) {
     var detail = event && event.detail ? event.detail : null;
     if (detail && Array.isArray(detail.structuralKeys)) {
@@ -205,6 +94,7 @@ window.addEventListener("syncdataloaded", async function (event) {
 
     await repairBookmarkHierarchy();
     await renderBookmarkBar();
+    if (typeof refreshBookmarkPopup === "function") refreshBookmarkPopup();
     refreshAllFaviconsFromCache();
     await backfillBookmarkFaviconsFromCache();
 });

@@ -68,67 +68,118 @@ async function openFolderBookmarksInNewTabs(folderId, localLinks) {
     return openBookmarksInNewTabs(allBm, resolvedLocalLinks);
 }
 
-// === Context menus ===
-function showFolderContextMenu(e, folder) {
-    removeContextMenu();
-    var menu = document.createElement("div");
-    menu.className = "bm-context-menu";
-    menu.id = "bm-context-menu";
-    menu.innerHTML = '<div class="bm-context-item" data-action="openall">Open all bookmarks</div>';
-
-    menu.style.position = "fixed";
-    menu.style.top = e.clientY + "px";
-    menu.style.left = e.clientX + "px";
-    document.body.appendChild(menu);
-
-    menu.querySelector('[data-action="openall"]').onclick = async function () {
-        var localLinks = await getBookmarkLocalLinks();
-        await openFolderBookmarksInNewTabs(folder.id, localLinks);
-        removeContextMenu();
-    };
-
-    setTimeout(function () {
-        document.addEventListener("click", removeContextMenu, { once: true });
-    }, 50);
+// === Lazy element lookups (no DOM access when this file loads) ===
+function getBarItemsEl() {
+    return document.getElementById("bookmark-bar-items");
 }
 
-function showBookmarkContextMenu(e, bm) {
-    removeContextMenu();
-    var menu = document.createElement("div");
-    menu.className = "bm-context-menu";
-    menu.id = "bm-context-menu";
-    menu.innerHTML =
-        '<div class="bm-context-item" data-action="edit">Edit</div>' +
-        '<div class="bm-context-item" data-action="delete">Delete</div>';
-
-    menu.style.position = "fixed";
-    menu.style.top = e.clientY + "px";
-    menu.style.left = e.clientX + "px";
-    document.body.appendChild(menu);
-
-    menu.querySelector('[data-action="edit"]').onclick = async function () {
-        editingBookmarkId = bm.id;
-        showAddForms = true;
-        removeContextMenu();
-        renderBookmarkDropdown();
-        bookmarkDropdown.classList.add("open");
-    };
-
-    menu.querySelector('[data-action="delete"]').onclick = async function () {
-        await deleteBookmarkById(bm.id);
-        removeContextMenu();
-        await renderBookmarkBar();
-        if (bookmarkDropdown.classList.contains("open")) renderBookmarkDropdown();
-    };
-
-    setTimeout(function () {
-        document.addEventListener("click", removeContextMenu, { once: true });
-    }, 50);
+function getBookmarkBtnEl() {
+    return document.getElementById("bookmark-btn");
 }
 
-function removeContextMenu() {
-    var menu = document.getElementById("bm-context-menu");
-    if (menu) menu.remove();
+// === Delete with Undo ===
+// Shows the page toast for a soft delete. The toast hands the handle's undo to us so that
+// undo() resolving false ("already committed" or "deleted on another computer") is shown
+// as a message instead of being treated as a success.
+function showBarUndoToast(handle, text, afterChange) {
+    var wrapped = {
+        commit: function () { return handle.commit(); },
+        isDone: function () { return typeof handle.isDone === "function" && handle.isDone(); },
+        undo: async function () {
+            var ok = false;
+            try {
+                ok = (await handle.undo()) !== false;
+            } catch (err) {
+                ok = false;
+            }
+            if (ok) {
+                if (typeof afterChange === "function") await afterChange();
+            } else {
+                gToast({ text: "Couldn't undo. It was already removed.", icon: "trash" });
+            }
+            return ok;
+        }
+    };
+    return gToast({ text: text, icon: "trash", handle: wrapped });
+}
+
+async function refreshBarAndPopup() {
+    await renderBookmarkBar();
+    if (typeof refreshBookmarkPopup === "function") refreshBookmarkPopup();
+}
+
+async function deleteBookmarkWithUndo(bm) {
+    var handle = null;
+    try {
+        handle = await softDeleteBookmark(bm.id);
+    } catch (err) {
+        handle = null;
+    }
+    await refreshBarAndPopup();
+    // null: it was already gone, nothing to undo.
+    if (!handle) return;
+    showBarUndoToast(handle, "Deleted " + (handle.label || bm.name), refreshBarAndPopup);
+}
+
+// === Right-click menus (gMenu, 240 wide, under the chip) ===
+function restoreBarChipAfterMenu(chip) {
+    if (!chip) return;
+    if (chip.hasAttribute("aria-haspopup")) chip.setAttribute("aria-expanded", "false");
+    else chip.removeAttribute("aria-expanded");
+}
+
+function showFolderContextMenu(chip, folder, allFolders, allBookmarks, localLinks) {
+    var count = typeof countFolderBookmarks === "function"
+        ? countFolderBookmarks(folder.id, allFolders, allBookmarks)
+        : 0;
+    var label = count === 0
+        ? "No bookmarks to open"
+        : (count === 1 ? "Open 1 in a new tab" : "Open all " + count + " in new tabs");
+    gMenu({
+        trigger: chip,
+        anchorRect: chip.getBoundingClientRect(),
+        width: 240,
+        items: [{
+            icon: "external-link",
+            label: label,
+            onSelect: function () {
+                if (count > 0) openFolderBookmarksSnapshotInNewTabs(folder.id, allFolders, allBookmarks, localLinks);
+            }
+        }],
+        onClose: function () { restoreBarChipAfterMenu(chip); }
+    });
+}
+
+function showBookmarkContextMenu(chip, bm, localLinks) {
+    gMenu({
+        trigger: chip,
+        anchorRect: chip.getBoundingClientRect(),
+        width: 240,
+        items: [
+            {
+                icon: "external-link",
+                label: "Open in new tab",
+                onSelect: function () { openBookmarkInNewTab(bm, localLinks); }
+            },
+            {
+                icon: "pencil",
+                label: "Edit",
+                onSelect: function () {
+                    if (typeof openBookmarkPopup === "function") {
+                        openBookmarkPopup({ mode: "edit", id: bm.id, trigger: getBookmarkBtnEl() });
+                    }
+                }
+            },
+            {
+                icon: "trash-2",
+                label: "Delete",
+                danger: true,
+                separatorBefore: true,
+                onSelect: function () { deleteBookmarkWithUndo(bm); }
+            }
+        ],
+        onClose: function () { restoreBarChipAfterMenu(chip); }
+    });
 }
 
 // === Bar drag reorder ===
@@ -148,12 +199,12 @@ function hideDragIndicator() {
     if (dragIndicator) dragIndicator.style.display = "none";
 }
 
+// The 3 x 24 line sits on the edge of the target chip, centred on its height.
 function showDragIndicator(rect, atStart) {
     var ind = getDragIndicator();
     ind.style.display = "block";
     ind.style.position = "fixed";
-    ind.style.top = rect.top + "px";
-    ind.style.height = rect.height + "px";
+    ind.style.top = (rect.top + (rect.height - 24) / 2) + "px";
     if (atStart) {
         ind.style.left = (rect.left - 2) + "px";
     } else {
@@ -161,23 +212,32 @@ function showDragIndicator(rect, atStart) {
     }
 }
 
-function wireBarDragReorder(item, type, idx) {
-    var dragCounter = 0;
+function clearBarDragMarks(item) {
+    item.classList.remove("drag-over", "drag-insert-before", "drag-insert-after");
+}
 
+function wireBarDragReorder(item, type, idx) {
     item.addEventListener("dragstart", function (e) {
         e.dataTransfer.effectAllowed = "move";
         e.dataTransfer.setData("text/plain", type + ":" + idx);
         currentDragType = type;
-        item.classList.add("dragging");
+        // The lifted look goes into the drag image; the faded "in place" look is added a
+        // moment later so the image itself is not faded.
+        item.classList.add("is-lifting");
+        setTimeout(function () {
+            item.classList.remove("is-lifting");
+            item.classList.add("dragging");
+        }, 0);
     });
 
     item.addEventListener("dragend", function () {
-        item.classList.remove("dragging");
+        item.classList.remove("dragging", "is-lifting");
         currentDragType = null;
         hideDragIndicator();
-        var all = bookmarkBarItems.querySelectorAll(".bookmark-bar-item");
+        var container = getBarItemsEl();
+        var all = container ? container.querySelectorAll(".bookmark-bar-item") : [];
         for (var i = 0; i < all.length; i++) {
-            all[i].classList.remove("drag-over", "drag-insert-before", "drag-insert-after");
+            clearBarDragMarks(all[i]);
             all[i]._dragCounter = 0;
         }
     });
@@ -194,7 +254,7 @@ function wireBarDragReorder(item, type, idx) {
         var relX = e.clientX - rect.left;
         var pct = relX / rect.width;
 
-        item.classList.remove("drag-over", "drag-insert-before", "drag-insert-after");
+        clearBarDragMarks(item);
 
         if (pct < 0.25) {
             // Insert before
@@ -205,7 +265,7 @@ function wireBarDragReorder(item, type, idx) {
             item.classList.add("drag-insert-after");
             showDragIndicator(rect, false);
         } else {
-            // Swap — highlight the item
+            // Swap: highlight the item
             hideDragIndicator();
             item.classList.add("drag-over");
         }
@@ -220,7 +280,7 @@ function wireBarDragReorder(item, type, idx) {
     item.addEventListener("dragleave", function () {
         item._dragCounter = (item._dragCounter || 0) - 1;
         if (item._dragCounter <= 0) {
-            item.classList.remove("drag-over", "drag-insert-before", "drag-insert-after");
+            clearBarDragMarks(item);
             hideDragIndicator();
         }
     });
@@ -229,9 +289,9 @@ function wireBarDragReorder(item, type, idx) {
         e.preventDefault();
         e.stopPropagation();
         item._dragCounter = 0;
-        item.classList.remove("drag-over", "drag-insert-before", "drag-insert-after");
+        clearBarDragMarks(item);
         hideDragIndicator();
-        closeBarSubmenu();
+        if (typeof closeBarMenu === "function") closeBarMenu();
 
         var data = e.dataTransfer.getData("text/plain").split(":");
         var fromType = data[0];
@@ -242,12 +302,8 @@ function wireBarDragReorder(item, type, idx) {
         var relX = e.clientX - rect.left;
         var pct = relX / rect.width;
 
-        var selector = type === "folder" ? ".bm-bar-folder" : ".bm-bar-bookmark";
-        var siblings = bookmarkBarItems.querySelectorAll(selector);
-        var toIdx = 0;
-        for (var si = 0; si < siblings.length; si++) {
-            if (siblings[si] === item) { toIdx = si; break; }
-        }
+        // idx is this chip's position among the root folders (or root bookmarks).
+        var toIdx = idx;
 
         var mode = "swap";
         if (pct < 0.25) {

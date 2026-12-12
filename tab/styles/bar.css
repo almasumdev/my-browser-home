@@ -1,1 +1,98 @@
-/* Bookmarks bar, chips and bar menus. Built in piece P1. Empty stub so the page loads. */
+/* Bookmarks bar, chips, the folder and More menus, and bar drag states. Piece P1. */
+
+/* ===== Bar ===== */
+#bookmark-bar {
+  position: fixed; top: var(--bar-inset); left: var(--bar-inset); right: var(--bar-inset);
+  z-index: 40; display: flex; align-items: center; gap: 2px;
+  height: var(--bar-h); padding: 0 6px; border-radius: var(--r-bar);
+}
+
+.g-bar-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px; flex: none;
+  min-width: var(--hit); height: var(--hit); padding: 0; border: 0; border-radius: var(--r-chip);
+  background: transparent; color: var(--t1); font: 600 14px/20px var(--font); white-space: nowrap; cursor: pointer;
+  transition: background-color var(--t-hover);
+}
+.g-bar-btn:hover { background: var(--hover); }
+.g-bar-btn:active { background: var(--press); }
+.g-bar-btn[aria-expanded="true"] { background: var(--sel); box-shadow: inset 0 0 0 1px var(--line); }
+.g-bar-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+/* Room for the 26px avatar (30px at 900 and below) and the sync dot or badge: 36px, 44px at 900 and below. */
+.g-bar-btn { width: var(--hit); }
+#bookmark-btn { width: auto; }
+.g-bar-label { display: none; }
+
+.g-bar-divider { flex: none; width: 1px; height: 20px; margin: 0 4px; background: var(--line); }
+
+/* The chips live here. The divider before the sync button is drawn on this box. */
+.bookmark-bar-items {
+  display: flex; align-items: center; gap: 2px; flex: 1 1 0; min-width: 0; height: 100%;
+  margin-right: 6px; padding: 0 8px 0 4px; overflow: hidden;
+  background: linear-gradient(var(--line), var(--line)) right center / 1px 20px no-repeat;
+}
+
+/* ===== Chips ===== */
+.bar-chip {
+  display: inline-flex; align-items: center; gap: 6px; flex: none;
+  height: var(--hit); max-width: 202px; padding: 0 8px; border: 0; border-radius: var(--r-chip);
+  background: transparent; color: var(--t1); font: 500 13px/18px var(--font); white-space: nowrap;
+  cursor: pointer; user-select: none; -webkit-user-drag: element;
+  transition: background-color var(--t-hover);
+}
+.bar-chip:hover { background: var(--hover); }
+.bar-chip:active { background: var(--press); }
+.bar-chip[aria-expanded="true"] { background: var(--sel); box-shadow: inset 0 0 0 1px var(--line); }
+.bar-chip-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.bar-chip-glyph { flex: none; color: var(--fold); }
+.bar-chip-chev { flex: none; color: var(--t2); }
+.bar-chip-fav { flex: none; width: 16px; height: 16px; border-radius: 4px; -webkit-user-drag: none; }
+.bar-chip svg, .bar-chip img { pointer-events: none; }
+
+.bar-more { max-width: none; margin-left: auto; }
+.bar-sep { margin: 0 4px; }
+
+/* ===== Empty bar ===== */
+.bar-empty { display: flex; align-items: center; gap: 8px; min-width: 0; padding-left: 4px; }
+.bar-empty-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 400 13px/18px var(--font); color: var(--t2); }
+.bar-empty .g-btn { flex: none; }
+
+/* ===== Drag to reorder ===== */
+.bar-chip.is-lifting { background: var(--g-solid); box-shadow: var(--g-shadow); transform: rotate(-2deg); }
+.bar-chip.dragging { opacity: .4; }
+.bar-chip.drag-over { background: var(--hover); box-shadow: inset 0 0 0 2px var(--ring); }
+.bm-drag-indicator {
+  display: none; position: fixed; z-index: 41; width: 3px; height: 24px;
+  border-radius: 2px; background: var(--ring); pointer-events: none;
+}
+
+/* ===== Folder and More menus ===== */
+.bar-menu > .g-sep { flex: none; margin: 0 6px 4px; }
+.bar-menu-head { display: flex; align-items: center; gap: 8px; flex: none; min-height: 44px; padding: 4px 4px 4px 10px; }
+.bar-menu-title {
+  flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font: 600 14px/20px var(--font); color: var(--t1);
+}
+.bar-menu-head .g-btn { flex: none; height: 32px; padding: 0 10px; gap: 6px; }
+.bar-menu-head .g-icon-btn { margin-left: -6px; }
+.bar-menu-fav { flex: none; width: 16px; height: 16px; border-radius: 4px; }
+.bar-menu-folder-ico { color: var(--fold); }
+.bar-menu-empty { margin: 0; padding: 20px 12px 24px; text-align: center; font: 400 14px/20px var(--font); color: var(--t2); }
+.bar-menu-scroll.bar-fade {
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent);
+}
+
+/* ===== 601 to 900: icons only for bookmarks, no chevron on folders ===== */
+@media (max-width: 900px) {
+  .bm-bar-bookmark { min-width: var(--hit); justify-content: center; padding: 0 10px; }
+  .bm-bar-bookmark .bar-chip-label { display: none; }
+  .bm-bar-folder .bar-chip-chev { display: none; }
+  .bar-menu-head .g-btn { height: 36px; }
+}
+
+/* ===== 600 and below: no chips, just the Bookmarks button with its label ===== */
+@media (max-width: 600px) {
+  .bookmark-bar-items, .g-bar-divider { display: none; }
+  .g-bar-label { display: inline; }
+  #bookmark-btn { margin-right: auto; padding: 0 12px 0 10px; }
+}
