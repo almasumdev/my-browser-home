@@ -33,8 +33,10 @@
     ["-webkit-user-modify", "read-only"]
   ];
 
-  var EDGE_PX = 6;            // pointer this close to the top edge reveals the bar
-  var DWELL_MS = 120;         // ... after resting there this long
+  var REVEAL_PX = 24;         // pointer inside this top band (and not rushing) reveals the bar
+  var DWELL_MS = 200;         // ... after it has been in the band this long
+  var SPEED_MS = 100;         // the pointer's speed is measured over this window
+  var SLOW_SPEED = 0.6;       // px per ms: faster than this is a pass through the band, not a visit
   var EXIT_PX = 24;           // a pointer that leaves the page through the top from this close also reveals it
   var EXIT_MS = 150;          // ... after this long, unless it comes back down first
   var HIDE_MS = 600;          // the bar hides this long after the pointer leaves it
@@ -77,6 +79,8 @@
   var prevFocus = null;
   var lastX = null;
   var lastY = null;
+  var zoneSince = 0;          // when the pointer entered the reveal band (0: it is not in it)
+  var samples = [];           // recent pointer positions, for its speed
   var above = false;          // the pointer left the page through the top and has not come back
   var lastTool = null;
   var loadStarted = false;
@@ -90,6 +94,7 @@
   var optsBtn = null;
   var menus = null;
   var toastBox = null;
+  var peekEl = null;
 
   var dwellTimer = 0;
   var exitTimer = 0;
@@ -184,7 +189,7 @@
     if (observer) { try { observer.disconnect(); } catch (e) {} observer = null; }
     try { chrome.runtime.onMessage.removeListener(onRuntimeMessage); } catch (e) {}
     if (host) { try { host.remove(); } catch (e) {} }
-    host = shadow = wrap = bar = itemsEl = panelBtn = optsBtn = menus = toastBox = null;
+    host = shadow = wrap = bar = itemsEl = panelBtn = optsBtn = menus = toastBox = peekEl = null;
     prevFocus = null;
     model = null;
     revealWanted = null;
@@ -531,6 +536,9 @@
 
     wrap = pbEl("div", "pb-wrap");
     wrap.setAttribute("data-theme", theme);
+    peekEl = pbEl("div", "pb-peek");
+    peekEl.setAttribute("aria-hidden", "true");
+    wrap.appendChild(peekEl);
     bar = pbEl("div", "pb-bar pb-glass");
     bar.setAttribute("role", "toolbar");
     bar.setAttribute("aria-label", "Bookmarks");
@@ -669,7 +677,7 @@
   function unmountDom() {
     if (menus) menus.close(false);
     if (host) { try { host.remove(); } catch (e) {} }
-    host = shadow = wrap = bar = itemsEl = panelBtn = optsBtn = menus = toastBox = null;
+    host = shadow = wrap = bar = itemsEl = panelBtn = optsBtn = menus = toastBox = peekEl = null;
     built = false;
     chipCache = [];
     emptyEl = sepEl = moreEl = null;
@@ -1026,6 +1034,8 @@
   // ===== Pointer =====
   function cancelDwell() {
     if (dwellTimer) { clearTimeout(dwellTimer); dwellTimer = 0; }
+    zoneSince = 0;
+    setPeek(false);
   }
 
   function cancelHide() {
@@ -1036,8 +1046,64 @@
     if (exitTimer) { clearTimeout(exitTimer); exitTimer = 0; }
   }
 
+  // The bar and ZONE_PX below it keep it open.
   function inZone(y) {
-    return y <= (INSET + BAR_H) * ez + ZONE_PX;
+    return y <= (INSET + BAR_H + ZONE_PX) * ez;
+  }
+
+  function inRevealBand(y) {
+    return y <= REVEAL_PX * ez;
+  }
+
+  // Pointer speed in px per ms (in page units) over the last SPEED_MS: the path it covered in that
+  // window, counting the step that led into it. A pointer that stopped reads 0.
+  function pointerSpeed(now) {
+    var path = 0;
+    for (var i = 1; i < samples.length; i++) {
+      var a = samples[i - 1];
+      var b = samples[i];
+      if (b.t < now - SPEED_MS || b.t - a.t > SPEED_MS) continue;
+      path += Math.sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y));
+    }
+    return path / SPEED_MS;
+  }
+
+  function trackPointer(x, y, now) {
+    samples.push({ t: now, x: x, y: y });
+    while (samples.length > 1 && (now - samples[0].t > 2 * SPEED_MS || samples.length > 200)) samples.shift();
+  }
+
+  function setPeek(on) {
+    if (!wrap || !peekEl) return;
+    if (on) wrap.setAttribute("data-peek", "");
+    else wrap.removeAttribute("data-peek");
+  }
+
+  // The pointer is in the reveal band: a slim pill hints that the bar is up here.
+  function showPeek() {
+    if (visible || dead || !canShow()) return;
+    if (!host) createHost();
+    if (!mountHost() || !wrap) return;
+    pickTheme();
+    applyZoom();
+    setPeek(true);
+  }
+
+  // Reveals once the pointer has been in the band for DWELL_MS and is slow or still. While it is
+  // still rushing, a timer looks again (a pointer that stops sends no more events).
+  function checkReveal() {
+    if (dead || !armed || visible || mode !== "auto" || zoneSince === 0) return;
+    var now = performance.now();
+    var wait = DWELL_MS - (now - zoneSince);
+    if (wait <= 0 && pointerSpeed(now) < SLOW_SPEED * ez) {
+      reveal(false);
+      return;
+    }
+    if (dwellTimer) return;
+    dwellTimer = setTimeout(function () {
+      dwellTimer = 0;
+      checkReveal();
+    }, wait > 0 ? wait : SPEED_MS / 2);
   }
 
   function scheduleHide() {
@@ -1058,18 +1124,19 @@
     above = false;
     lastX = e.clientX;
     lastY = e.clientY;
+    var now = performance.now();
+    trackPointer(e.clientX, e.clientY, now);
     // Back in the page: the longer wait for a pointer up in the browser's tabs ends, the normal one starts below the bar.
     if (wasAbove) cancelHide();
     if (exitTimer && !inZone(e.clientY)) cancelExit();
     if (!visible) {
-      if (e.clientY <= EDGE_PX * ez && e.buttons === 0) {
-        if (!dwellTimer) {
-          dwellTimer = setTimeout(function () {
-            dwellTimer = 0;
-            if (!visible && lastY !== null && lastY <= EDGE_PX * ez) reveal(false);
-          }, DWELL_MS);
+      if (inRevealBand(e.clientY) && e.buttons === 0) {
+        if (!zoneSince) {
+          zoneSince = now;
+          showPeek();
         }
-      } else if (dwellTimer) {
+        checkReveal();
+      } else if (zoneSince || dwellTimer) {
         cancelDwell();
       }
       return;

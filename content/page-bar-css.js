@@ -106,6 +106,22 @@ var PAGE_BAR_CSS = `
   transition: transform .18s ease-out, opacity .18s ease-out, visibility 0s;
 }
 
+/* The hint while the pointer is in the reveal band, before the bar shows. */
+.pb-peek {
+  position: fixed; top: 4px; left: 50%; width: 120px; height: 6px; margin-left: -60px; z-index: 0;
+  border-radius: 3px; pointer-events: none; opacity: 0; visibility: hidden;
+  background: var(--pb-sheen), var(--pb-tint);
+  -webkit-backdrop-filter: var(--pb-filter); backdrop-filter: var(--pb-filter);
+  border: 1px solid var(--pb-border);
+  box-shadow: var(--pb-hi), 0 1px 3px rgba(0, 0, 0, .22);
+  transition: opacity .12s ease-out, visibility 0s linear .12s;
+}
+.pb-wrap[data-peek] .pb-peek {
+  opacity: .6; visibility: visible;
+  transition: opacity .12s ease-out, visibility 0s;
+}
+.pb-wrap[data-open] .pb-peek { opacity: 0; visibility: hidden; }
+
 .pb-items {
   display: flex; align-items: center; gap: 2px; flex: 1 1 0; min-width: 0; height: 100%;
   padding: 0 4px; overflow: hidden;
@@ -229,6 +245,7 @@ var PAGE_BAR_CSS = `
 
 @media (prefers-reduced-motion: reduce) {
   .pb-bar, .pb-wrap[data-open] .pb-bar { transition: none; }
+  .pb-peek, .pb-wrap[data-peek] .pb-peek { transition: none; }
   .pb-menu, .pb-toast, .pb-fav.pb-in, .pb-mfav.pb-in { animation: none; }
   .pb-fav.pb-loading, .pb-mfav.pb-loading { animation: none; background: var(--pb-skel-hi); }
   .pb-chip, .pb-ibtn, .pb-mi, .pb-btn { transition: none; }
