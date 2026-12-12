@@ -7,6 +7,7 @@
  * The active tab comes only from chrome.tabs.query, never from storage or a message. A click opens a bookmark in
  * the active tab through the service worker (openSavedItemInTab), Ctrl, Cmd or middle click in a new tab.
  * The tab refreshes on storage changes, on tab changes and when it becomes the shown tab.
+ * The last card, "Bar on web pages", edits the page bar settings (content/page-bar-core.js, loaded before this file).
  * panel.js loads after this file and fires 'paneltabchange'.
  */
 
@@ -35,8 +36,17 @@ var panelBm = {
   uid: 0,
   refreshTimer: null,
   tabTimer: null,
-  searchTimer: null
+  searchTimer: null,
+  pb: null,
+  pbQueue: Promise.resolve()
 };
+
+var PANEL_PB_HINTS = {
+  auto: "Point at the top of a page to show it.",
+  always: "It covers the top of the page, which can hide a site's menu.",
+  off: "The bar is off on all sites."
+};
+var PANEL_PB_LABELS = { auto: "Top edge", always: "Always", off: "Off" };
 
 document.addEventListener("paneltabchange", function (e) {
   if (!e.detail || e.detail.tab !== "bookmarks") return;
@@ -114,6 +124,8 @@ function buildPanelBookmarks() {
     get emptyText() { return panelBmEmptyText(); }
   });
 
+  pane.appendChild(panelBmBuildPageBar());
+
   panelBmWatchTabs();
   panelBmRenderPage();
 }
@@ -142,6 +154,7 @@ function panelBmUpdateMode() {
   panelBm.searchBar.hidden = editing;
   panelBm.results.hidden = !searching;
   panelBm.list.hidden = searching;
+  if (panelBm.pb) panelBm.pb.card.hidden = editing;
   // Inside a folder the browser has its own header with a plus button.
   panelBm.addBtn.hidden = !!panelBm.folderId;
   if (panelBm.clearBtn) panelBm.clearBtn.hidden = panelBm.input.value === "";
@@ -460,6 +473,168 @@ async function panelBmAdd(url, name) {
   });
   panelBmRefreshAll();
 }
+
+/* ===== Bar on web pages card ===== */
+
+function panelBmBuildPageBar() {
+  var card = gEl("section", "glass pbm-card pbm-pagebar");
+  card.setAttribute("aria-label", "Bar on web pages");
+  card.appendChild(gEl("h2", "g-title", "Bar on web pages"));
+
+  var group = gEl("div", "bv-seg");
+  group.setAttribute("role", "radiogroup");
+  group.setAttribute("aria-label", "Show the bar");
+  var hint = gEl("p", "g-hint pbm-pb-hint");
+  hint.id = "pbm-pb-hint";
+  group.setAttribute("aria-describedby", hint.id);
+
+  var radios = [];
+  PAGE_BAR_MODES.forEach(function (mode, i) {
+    var b = gEl("button", "bv-seg-btn", PANEL_PB_LABELS[mode]);
+    b.type = "button";
+    b.setAttribute("role", "radio");
+    b.addEventListener("click", function () { panelBmPbChoose(mode); });
+    b.addEventListener("keydown", function (e) {
+      var step = 0;
+      if (e.key === "ArrowRight" || e.key === "ArrowDown") step = 1;
+      else if (e.key === "ArrowLeft" || e.key === "ArrowUp") step = -1;
+      else if (e.key !== "Home" && e.key !== "End") return;
+      e.preventDefault();
+      e.stopPropagation();
+      var next = e.key === "Home" ? 0
+        : e.key === "End" ? radios.length - 1
+        : (i + step + radios.length) % radios.length;
+      radios[next].focus();
+      panelBmPbChoose(PAGE_BAR_MODES[next]);
+    });
+    radios.push(b);
+    group.appendChild(b);
+  });
+  card.appendChild(group);
+  card.appendChild(hint);
+
+  var sites = gEl("div", "pbm-pb-sites");
+  var label = gEl("p", "g-section-label pbm-pb-label", "Hidden on these sites");
+  label.id = "pbm-pb-sites-label";
+  var list = gEl("ul", "pbm-pb-list");
+  list.setAttribute("aria-labelledby", label.id);
+  sites.appendChild(label);
+  sites.appendChild(list);
+  sites.hidden = true;
+  card.appendChild(sites);
+
+  panelBm.pb = { card: card, radios: radios, hint: hint, sites: sites, list: list, settings: pbSanitizeSettings(null) };
+  panelBmPbLoad();
+  return card;
+}
+
+function panelBmPbRead() {
+  return new Promise(function (resolve) {
+    try {
+      chrome.storage.local.get(PAGE_BAR_SETTINGS_KEY, function (res) {
+        void chrome.runtime.lastError;
+        resolve(pbSanitizeSettings(res ? res[PAGE_BAR_SETTINGS_KEY] : null));
+      });
+    } catch (e) {
+      resolve(pbSanitizeSettings(null));
+    }
+  });
+}
+
+function panelBmPbWrite(settings) {
+  return new Promise(function (resolve, reject) {
+    var data = {};
+    data[PAGE_BAR_SETTINGS_KEY] = pbSanitizeSettings(settings);
+    try {
+      chrome.storage.local.set(data, function () {
+        if (chrome.runtime.lastError) reject(new Error(chrome.runtime.lastError.message));
+        else resolve();
+      });
+    } catch (e) {
+      reject(e);
+    }
+  });
+}
+
+async function panelBmPbLoad() {
+  var settings = await panelBmPbRead();
+  panelBmPbRender(settings);
+}
+
+// Reads fresh, changes it, writes it back. One write at a time, so quick clicks never overwrite each other.
+function panelBmPbUpdate(change) {
+  panelBm.pbQueue = panelBm.pbQueue.then(async function () {
+    try {
+      var settings = await panelBmPbRead();
+      change(settings);
+      settings = pbSanitizeSettings(settings);
+      await panelBmPbWrite(settings);
+      panelBmPbRender(settings);
+    } catch (e) {
+      gToast({ text: "Couldn't save. Try again.", container: panelToastContainer() });
+      panelBmPbLoad();
+    }
+  });
+  return panelBm.pbQueue;
+}
+
+function panelBmPbChoose(mode) {
+  if (PAGE_BAR_MODES.indexOf(mode) === -1) return;
+  if (panelBm.pb) panelBmPbRender({ mode: mode, hiddenSites: panelBm.pb.settings.hiddenSites });
+  panelBmPbUpdate(function (s) { s.mode = mode; });
+}
+
+function panelBmPbShow(site) {
+  var wanted = pbNormalizeSite(site);
+  panelBmPbUpdate(function (s) {
+    s.hiddenSites = s.hiddenSites.filter(function (h) { return h !== wanted; });
+  });
+}
+
+function panelBmPbRender(settings) {
+  var pb = panelBm.pb;
+  if (!pb) return;
+  settings = pbSanitizeSettings(settings);
+  pb.settings = settings;
+
+  PAGE_BAR_MODES.forEach(function (mode, i) {
+    var on = mode === settings.mode;
+    pb.radios[i].setAttribute("aria-checked", on ? "true" : "false");
+    pb.radios[i].tabIndex = on ? 0 : -1;
+  });
+  pb.hint.textContent = PANEL_PB_HINTS[settings.mode];
+
+  var key = settings.hiddenSites.join("\n");
+  if (pb.sitesKey === key) return;
+  pb.sitesKey = key;
+  var hadFocus = pb.list.contains(document.activeElement);
+  var focusedAt = hadFocus ? Array.prototype.indexOf.call(pb.list.children, document.activeElement.closest("li")) : -1;
+
+  pb.list.replaceChildren();
+  settings.hiddenSites.forEach(function (site) {
+    var row = gEl("li", "pbm-pb-site");
+    var host = gEl("span", "pbm-pb-host", site);
+    host.title = site;
+    row.appendChild(host);
+    var show = gButton({ kind: "quiet", label: "Show", small: true, ariaLabel: "Show the bar on " + site });
+    show.classList.add("pbm-pb-show");
+    show.addEventListener("click", function () { panelBmPbShow(site); });
+    row.appendChild(show);
+    pb.list.appendChild(row);
+  });
+  pb.sites.hidden = settings.hiddenSites.length === 0;
+
+  if (hadFocus) {
+    var rows = pb.list.children;
+    var target = rows.length ? rows[Math.min(Math.max(focusedAt, 0), rows.length - 1)].querySelector("button") : pb.radios[PAGE_BAR_MODES.indexOf(settings.mode)];
+    if (target) target.focus();
+  }
+}
+
+chrome.storage.onChanged.addListener(function (changes, areaName) {
+  if (areaName !== "local" || !panelBm.pb || !changes[PAGE_BAR_SETTINGS_KEY]) return;
+  panelBmPbRender(changes[PAGE_BAR_SETTINGS_KEY].newValue);
+});
 
 /* ===== Opening ===== */
 

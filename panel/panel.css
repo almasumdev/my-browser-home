@@ -120,6 +120,19 @@ body[data-glass="light"] { --veil: rgba(244, 247, 251, .42); }
 .pbm-results .g-section-label { flex: none; padding: 14px 16px 4px; }
 .pbm-results-list { flex: 1 1 auto; min-height: 0; padding: 0 8px 8px; }
 
+/* Bar on web pages */
+.pbm-pagebar { display: flex; flex-direction: column; gap: 10px; padding: 14px 12px 12px; }
+.pbm-pagebar .g-title { padding: 0 4px; }
+.pbm-pagebar .bv-seg-btn { min-width: 0; padding: 0 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pbm-pagebar .bv-seg-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+.pbm-pb-hint { padding: 0 4px; }
+.pbm-pb-sites { display: flex; flex-direction: column; gap: 2px; margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--line); }
+.pbm-pb-label { padding: 8px 4px 4px; }
+.pbm-pb-list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
+.pbm-pb-site { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 0 0 4px; }
+.pbm-pb-host { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 500 13.5px/20px var(--font); color: var(--t1); }
+.pbm-pb-show { flex: none; }
+
 /* Accounts */
 .pacc-card { display: flex; flex-direction: column; overflow: hidden; border-radius: var(--r-pop); }
 
