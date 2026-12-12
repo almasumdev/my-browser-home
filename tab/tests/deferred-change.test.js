@@ -28,8 +28,6 @@ function createContext() {
     let uuidCounter = 0;
     const windowListeners = {};
     const documentListeners = {};
-    const removedFaviconIds = [];
-    const capturedFavicons = [];
     const remoteWrites = [];
     const remoteCollections = { shortcuts: [], bookmarks: [], bookmarkFolders: [] };
 
@@ -97,14 +95,11 @@ function createContext() {
         'tab/sync-runtime.js',
         'tab/sync-defer.js',
         'tab/utils.js',
-        'tab/favicon-core.js',
         'tab/bookmarks-store.js',
         'tab/shortcuts-store.js'
     ].forEach(function (filePath) {
         vm.runInContext(fs.readFileSync(filePath, 'utf8'), context);
     });
-    context.removeSavedItemFaviconRecord = async function (id) { removedFaviconIds.push(id); return true; };
-    context.captureSavedItemFavicon = async function (ref) { capturedFavicons.push(ref.itemId); return null; };
 
     context.fbGet = async function (path) {
         if (path === 'users/u1/meta/sync') return { schemaVersion: 2 };
@@ -130,8 +125,6 @@ function createContext() {
         windowListeners: windowListeners,
         documentListeners: documentListeners,
         document: document,
-        removedFaviconIds: removedFaviconIds,
-        capturedFavicons: capturedFavicons,
         remoteWrites: remoteWrites,
         remoteCollections: remoteCollections,
         tombstones: function (collection) {
@@ -191,7 +184,6 @@ function orderIds(items, scopeField, scope) {
     assert('commit writes the tombstone', typeof del.tombstones('bookmarks').b === 'number');
     assert('commit writes the dirty flag', del.dirtyKeys().join(',') === 'bookmarks');
     assert('commit re-filters an id a merge brought back', orderIds(del.chromeLocal.bookmarks, 'folderId', null) === 'a,c');
-    assert('commit clears the favicon record', del.removedFaviconIds.indexOf('b') !== -1);
     assert('commit marks the handle done', delHandle.isDone() === true);
     assert('commit queues an autoSync', del.activeTimeoutDelays().indexOf(10000) !== -1);
     const tombstoneTime = del.tombstones('bookmarks').b;
@@ -289,13 +281,11 @@ function orderIds(items, scopeField, scope) {
     assert('addBookmark writes locally and returns {id, handle}', add.chromeLocal.bookmarks.length === 1 && add.chromeLocal.bookmarks[0].id === added.id && !!added.handle);
     assert('addBookmark does not mark dirty before commit', add.dirtyKeys().length === 0 && Object.keys(add.tombstones('bookmarks')).length === 0);
     assert('addBookmark sets the local link now', (add.localLinks('_bookmarkLocalLinks'))[added.id] === 'http://localhost:3000/');
-    await flush();
-    assert('addBookmark starts the favicon capture now', add.capturedFavicons.indexOf(added.id) !== -1);
     await added.handle.undo();
     assert('undo of an add removes it', add.chromeLocal.bookmarks.length === 0);
     assert('undo of an add writes a tombstone', typeof add.tombstones('bookmarks')[added.id] === 'number');
     assert('undo of an add marks dirty', add.dirtyKeys().join(',') === 'bookmarks');
-    assert('undo of an add clears the local link and favicon', !(add.localLinks('_bookmarkLocalLinks'))[added.id] && add.removedFaviconIds.indexOf(added.id) !== -1);
+    assert('undo of an add clears the local link', !(add.localLinks('_bookmarkLocalLinks'))[added.id]);
 
     const addKeep = createContext();
     const kept = await addKeep.context.addBookmark({ url: 'https://kept.test/', name: 'Kept' });

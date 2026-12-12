@@ -1,7 +1,7 @@
 // Bookmarks and folders data layer. No DOM access and no UI state in this file,
 // so the new tab page and the side panel can both load it.
 // Needs: sync.js, sync-auth.js, sync-merge.js, sync-runtime.js, storage.js,
-// sync-defer.js, utils.js and the favicon files loaded first.
+// sync-defer.js and utils.js loaded first.
 
 // === Storage ===
 async function getBookmarks() {
@@ -269,42 +269,6 @@ async function getAllBookmarksInFolder(folderId) {
     return result;
 }
 
-// === Favicon ===
-async function fetchBookmarkFaviconOnSave(bookmarkId) {
-    if (!bookmarkId || typeof captureSavedItemFavicon !== "function") return;
-
-    var all = await getBookmarks();
-    if (!Array.isArray(all)) return;
-    var localLinks = await getBookmarkLocalLinks();
-
-    var bookmark = null;
-    for (var i = 0; i < all.length; i++) {
-        if (all[i] && all[i].id === bookmarkId) {
-            bookmark = all[i];
-            break;
-        }
-    }
-    if (!bookmark) return;
-
-    var effectiveUrl = typeof getResolvedItemUrl === "function"
-        ? getResolvedItemUrl(bookmark, localLinks)
-        : bookmark.url;
-    if (!effectiveUrl) return;
-
-    await captureSavedItemFavicon({
-        itemId: bookmark.id,
-        kind: "bookmark",
-        effectiveUrl: effectiveUrl
-    }, {
-        sourceType: "save-probe",
-        forceRefresh: true
-    });
-}
-
-function bmFaviconCb(bookmarkId) {
-    return function () { return bookmarkId; };
-}
-
 // === Reading helpers ===
 
 // One level of the tree, each list sorted by order. parentId null or undefined
@@ -406,7 +370,6 @@ async function addBookmark(opts) {
     all.push(created);
     await setBookmarksLocalOnly(all);
     if (localUrl) await setBookmarkLocalLink(created.id, localUrl);
-    fetchBookmarkFaviconOnSave(created.id).catch(function () {});
 
     var id = created.id;
     var handle = beginDeferredSyncChange({
@@ -426,7 +389,6 @@ async function addBookmark(opts) {
                 queueSyncAfterUndo(["bookmarks"]);
             }
             await clearBookmarkLocalLink(id);
-            if (typeof removeSavedItemFaviconRecord === "function") await removeSavedItemFaviconRecord(id);
             return !deletedElsewhere;
         }
     });
@@ -520,13 +482,9 @@ async function updateBookmark(bookmarkId, fields) {
     var parentId = fields.folderId !== undefined ? (fields.folderId || null) : (existing.folderId || null);
     var now = Date.now();
     var oldParentId = existing.folderId || null;
-    var previousEffectiveUrl = currentLocalUrl || existing.url;
-    var nextEffectiveUrl = localUrl || url;
     existing.name = name;
     existing.url = url;
     existing.updatedAt = now;
-    var shouldFetchFavicon = previousEffectiveUrl !== nextEffectiveUrl
-        || (typeof hasRenderableSavedItemFavicon === "function" && !hasRenderableSavedItemFavicon(existing.id, nextEffectiveUrl));
     if ((existing.folderId || null) !== parentId) {
         existing.folderId = parentId;
         existing.orderKey = getNextScopedOrderKey(all, "folderId", parentId);
@@ -535,7 +493,6 @@ async function updateBookmark(bookmarkId, fields) {
 
     await setBookmarks(all);
     if (fields.localUrl !== undefined) await setBookmarkLocalLink(existing.id, localUrl);
-    if (shouldFetchFavicon) await fetchBookmarkFaviconOnSave(existing.id);
     return true;
 }
 
@@ -580,7 +537,6 @@ async function softDeleteBookmark(bookmarkId) {
                 }
             }
             await clearBookmarkLocalLink(bookmarkId);
-            if (typeof removeSavedItemFaviconRecord === "function") await removeSavedItemFaviconRecord(bookmarkId);
         },
         revert: async function () {
             var current = await getBookmarksCached();

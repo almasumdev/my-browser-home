@@ -83,11 +83,6 @@ async function renderBookmarkBar(options) {
     _barVersion++;
     _barChips = buildBarChips();
     layoutBookmarkBar(true);
-
-    // Upgrade bar favicons from the cache (and persist for sync)
-    setTimeout(function () {
-        if (typeof refreshAllFaviconsFromCache === "function") refreshAllFaviconsFromCache();
-    }, 100);
 }
 
 function buildBarChips() {
@@ -190,7 +185,7 @@ function buildBarBookmarkChip(bm, idx) {
     favicon.dataset.bmId = bm.id;
     favicon.dataset.faviconKind = "bookmark";
     favicon.dataset.bmUrl = url;
-    setFaviconWithFallback(favicon, url);
+    setFaviconWithFallback(favicon, url, { name: bm.name });
 
     chip.appendChild(favicon);
     chip.appendChild(gEl("span", "bar-chip-label", bm.name));
@@ -548,7 +543,7 @@ function buildBarMenuBookmarkItem(bm) {
     favicon.dataset.bmId = bm.id;
     favicon.dataset.faviconKind = "bookmark";
     favicon.dataset.bmUrl = url;
-    setFaviconWithFallback(favicon, url);
+    setFaviconWithFallback(favicon, url, { name: bm.name });
     item.appendChild(favicon);
     item.appendChild(gEl("span", "g-menu-label", bm.name));
     item.title = bm.name;

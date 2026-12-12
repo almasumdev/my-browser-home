@@ -1,15 +1,7 @@
-// === Live favicon refresh: try to upgrade icons from cached real favicons ===
+// === Favicon update when a link changes ===
 // Every bookmark favicon on the page (bar, menus, popup, panel rows) carries
 // data-bm-id, data-favicon-kind="bookmark" and data-bm-url.
 var BOOKMARK_FAVICON_SELECTOR = 'img[data-favicon-kind="bookmark"][data-bm-id]';
-
-function refreshAllFaviconsFromCache() {
-    var imgs = document.querySelectorAll(BOOKMARK_FAVICON_SELECTOR);
-    for (var i = 0; i < imgs.length; i++) {
-        var url = imgs[i].dataset.bmUrl;
-        if (url) refreshFaviconFromCache(imgs[i], url);
-    }
-}
 
 async function refreshRenderedBookmarkIcons() {
     var bookmarks = await getBookmarksCached();
@@ -32,7 +24,7 @@ async function refreshRenderedBookmarkIcons() {
         if (!url) continue;
 
         imgs[j].dataset.bmUrl = url;
-        setFaviconWithFallback(imgs[j], url);
+        setFaviconWithFallback(imgs[j], url, { name: bookmark.name });
     }
 }
 
@@ -43,12 +35,6 @@ window.addEventListener("syncitemmetaupdated", async function (event) {
     }
 
     await refreshRenderedBookmarkIcons();
-    refreshAllFaviconsFromCache();
-    await backfillBookmarkFaviconsFromCache();
-});
-
-window.addEventListener(ITEM_FAVICON_CHANGED_EVENT, function () {
-    refreshAllFaviconsFromCache();
 });
 
 chrome.storage.onChanged.addListener(function (changes, areaName) {
@@ -57,13 +43,8 @@ chrome.storage.onChanged.addListener(function (changes, areaName) {
         (async function () {
             await renderBookmarkBar();
             if (typeof refreshBookmarkPopup === "function") refreshBookmarkPopup();
-            refreshAllFaviconsFromCache();
-            await backfillBookmarkFaviconsFromCache();
         })();
-        return;
     }
-    if (!changes[ITEM_FAVICON_STORE_STORAGE_KEY]) return;
-    refreshAllFaviconsFromCache();
 });
 
 // === Fit: recalculate when the window or the bar changes size, and when fonts arrive ===
@@ -95,17 +76,12 @@ window.addEventListener("syncdataloaded", async function (event) {
     await repairBookmarkHierarchy();
     await renderBookmarkBar();
     if (typeof refreshBookmarkPopup === "function") refreshBookmarkPopup();
-    refreshAllFaviconsFromCache();
-    await backfillBookmarkFaviconsFromCache();
 });
 
 (async function initBookmarks() {
     await renderBookmarkBar({ useCachedData: true });
-    refreshAllFaviconsFromCache();
 
     if (typeof waitForSyncReady === "function") await waitForSyncReady();
     await repairBookmarkHierarchy();
     await renderBookmarkBar();
-    refreshAllFaviconsFromCache();
-    await backfillBookmarkFaviconsFromCache();
 })();

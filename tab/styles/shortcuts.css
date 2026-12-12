@@ -90,6 +90,12 @@
     display: block;
 }
 
+/* The letter avatar is a filled circle, so it gets the room the 48px tile has. */
+.shortcut-icon.fav-letter {
+    width: 24px;
+    height: 24px;
+}
+
 .shortcut-label {
     font-size: 0.85rem;
     word-break: break-word;

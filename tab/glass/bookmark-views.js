@@ -3,7 +3,7 @@
  * Shared by the bookmarks popup (scripts/bookmarks-dropdown.js) and the side panel (panel/panel-bookmarks.js),
  * so nothing here depends on the new tab page: no top-level DOM access, no #ids, no bar code.
  *
- * Needs: glass/icons.js, glass/glass-ui.js, bookmarks-store.js, sync-defer.js, utils.js, favicon-core.js and
+ * Needs: glass/icons.js, glass/glass-ui.js, bookmarks-store.js, sync-defer.js, utils.js, favicon.js and
  * favicon-page.js loaded first.
  *
  *   createBookmarkBrowser(container, {host:'popup'|'panel', rootHeader, toastContainer, onOpen(bm,{newTab,url}),
@@ -267,7 +267,7 @@ function createBookmarkRow(bm, opts) {
   img.dataset.bmId = bm.id;
   img.dataset.faviconKind = 'bookmark';
   img.dataset.bmUrl = url;
-  if (typeof setFaviconWithFallback === 'function') setFaviconWithFallback(img, url);
+  if (typeof setFaviconWithFallback === 'function') setFaviconWithFallback(img, url, { name: bm.name });
   ico.appendChild(img);
   var text = gEl('span', 'bv-text');
   var name = gEl('span', 'bv-name');

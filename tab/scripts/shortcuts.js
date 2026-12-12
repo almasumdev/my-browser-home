@@ -47,7 +47,6 @@ function wrapShortcutUndoHandle(handle) {
       var ok = false;
       try { ok = (await handle.undo()) === true; } catch (e) { ok = false; }
       await renderShortcuts();
-      refreshShortcutFavicons();
       if (!ok) gToast({ text: SHORTCUT_MSG_NO_UNDO });
       return ok;
     }
@@ -57,7 +56,6 @@ function wrapShortcutUndoHandle(handle) {
 async function deleteShortcutWithUndo(shortcut) {
   var handle = await softDeleteShortcut(shortcut.id);
   await renderShortcuts();
-  refreshShortcutFavicons();
   if (!handle) return;
   gToast({
     text: "Deleted " + (handle.label || shortcut.name),
@@ -100,7 +98,7 @@ async function renderShortcuts() {
     img.draggable = false;
     img.dataset.shortcutId = shortcut.id;
     img.dataset.faviconKind = "shortcut";
-    setFaviconWithFallback(img, effectiveUrl || shortcut.url, shortcut.favicon);
+    setFaviconWithFallback(img, effectiveUrl || shortcut.url, { name: shortcut.name, shape: "circle" });
     iconWrap.appendChild(img);
 
     const label = document.createElement("div");
@@ -224,7 +222,6 @@ async function renderShortcuts() {
       await setShortcuts(all);
       // Re-render so indices captured in closures stay consistent with state
       await renderShortcuts();
-      refreshShortcutFavicons();
     });
 
     div.appendChild(link);
@@ -269,7 +266,6 @@ function addAddShortcutButton() {
       if (typeof assignSyncPositions === "function") assignSyncPositions(all);
       await setShortcuts(all);
       await renderShortcuts();
-      refreshShortcutFavicons();
     }
   });
 
@@ -522,7 +518,6 @@ shortcutForm.addEventListener("submit", async function (e) {
 
   closeShortcutDialogNow();
   await renderShortcuts();
-  refreshShortcutFavicons();
   if (!result) {
     // Edited a shortcut that was deleted on another computer meanwhile
     gToast({ text: "That shortcut was already removed." });

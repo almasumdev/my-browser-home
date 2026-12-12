@@ -38,9 +38,6 @@ var ACV_SERVICES = [
   { key: "cloud", title: "Cloud", targetUrl: "https://console.cloud.google.com/" }
 ];
 
-/* Fallback avatar colours. All give white text at least 4.5:1. */
-var ACV_AVATAR_COLORS = ["#1d4ed8", "#0f766e", "#7e22ce", "#b45309", "#be185d", "#4d7c0f", "#0369a1"];
-
 var _acvScan = null;
 var _acvLastStatus = null;
 
@@ -90,9 +87,7 @@ function acvInitials(name, email) {
 }
 
 function acvColorFor(key) {
-  var h = 0;
-  for (var i = 0; i < key.length; i++) h = (h * 31 + key.charCodeAt(i)) >>> 0;
-  return ACV_AVATAR_COLORS[h % ACV_AVATAR_COLORS.length];
+  return stableColorFor(key);
 }
 
 /* The size comes from the --av variable on the element or a parent (36px in the list). */
@@ -121,11 +116,6 @@ function gAccountAvatar(account) {
 
 /* ===== Pieces ===== */
 
-function acvServiceIconSrc(svc) {
-  if (ACV_SERVICE_ICON_OVERRIDES[svc.key]) return ACV_SERVICE_ICON_OVERRIDES[svc.key];
-  return "/_favicon/?pageUrl=" + encodeURIComponent(svc.targetUrl) + "&size=32";
-}
-
 function acvServiceLink(account, svc, onPlainClick) {
   var prefix = "https://accounts.google.com/AccountChooser?Email=" + encodeURIComponent(account.email) + "&continue=";
   var href = prefix + svc.targetUrl;
@@ -146,10 +136,14 @@ function acvServiceLink(account, svc, onPlainClick) {
   img.loading = "lazy";
   img.decoding = "async";
   img.draggable = false;
-  img.addEventListener("error", function () {
-    tile.replaceChildren(gEl("span", "acv-ico-letter", svc.title.charAt(0)));
-  });
-  img.src = acvServiceIconSrc(svc);
+  if (ACV_SERVICE_ICON_OVERRIDES[svc.key]) {
+    img.addEventListener("error", function () {
+      tile.replaceChildren(gEl("span", "acv-ico-letter", svc.title.charAt(0)));
+    });
+    img.src = ACV_SERVICE_ICON_OVERRIDES[svc.key];
+  } else {
+    setFaviconWithFallback(img, svc.targetUrl, { name: svc.title });
+  }
   tile.appendChild(img);
   a.appendChild(tile);
   a.appendChild(gEl("span", "acv-label", svc.title));

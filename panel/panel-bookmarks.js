@@ -306,13 +306,12 @@ function panelBmPageSkeleton() {
   return row;
 }
 
-function panelBmFavicon(url) {
+function panelBmFavicon(url, title) {
   var wrap = gEl("span", "pbm-fav");
   var img = document.createElement("img");
   img.alt = "";
   img.draggable = false;
-  img.addEventListener("error", function () { wrap.replaceChildren(gIcon("link", 18)); });
-  img.src = "/_favicon/?pageUrl=" + encodeURIComponent(url) + "&size=32";
+  setFaviconWithFallback(img, url, { name: title });
   wrap.appendChild(img);
   return wrap;
 }
@@ -343,7 +342,7 @@ function panelBmShowPage(info, saved) {
   var card = panelBm.page;
   card.replaceChildren();
   var row = gEl("div", "pbm-page-row");
-  row.appendChild(panelBmFavicon(info.url));
+  row.appendChild(panelBmFavicon(info.url, info.title));
   var text = gEl("div", "pbm-page-text");
   text.appendChild(gEl("p", "pbm-page-title", info.title));
   text.appendChild(gEl("p", "pbm-page-sub", info.host));
@@ -528,10 +527,3 @@ document.addEventListener("visibilitychange", function () {
   if (!document.hidden && panelBm.built && panelBmVisible()) panelBmRenderPage();
 });
 
-// Saved icons arrive after the rows were drawn (the favicon store changed).
-if (typeof ITEM_FAVICON_CHANGED_EVENT !== "undefined") {
-  window.addEventListener(ITEM_FAVICON_CHANGED_EVENT, function () {
-    var imgs = document.querySelectorAll('#panel-bookmarks img[data-favicon-kind="bookmark"][data-bm-id]');
-    for (var i = 0; i < imgs.length; i++) setFaviconWithFallback(imgs[i], imgs[i].dataset.bmUrl);
-  });
-}

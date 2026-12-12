@@ -1,6 +1,6 @@
 // Shortcuts data layer. No DOM access and no UI state in this file.
 // Needs: sync.js, sync-auth.js, sync-merge.js, sync-runtime.js, storage.js,
-// sync-defer.js, utils.js and the favicon files loaded first.
+// sync-defer.js and utils.js loaded first.
 
 async function getShortcuts() {
   return await syncGet("shortcuts") || [];
@@ -35,37 +35,6 @@ async function clearShortcutLocalLink(shortcutId) {
   await updateLocalLinkValue("shortcuts", shortcutId, "");
 }
 
-async function fetchShortcutFaviconOnSave(shortcutId) {
-  if (!shortcutId || typeof captureSavedItemFavicon !== "function") return;
-
-  var all = await getShortcuts();
-  if (!Array.isArray(all)) return;
-  var localLinks = await getShortcutLocalLinks();
-
-  var shortcut = null;
-  for (var i = 0; i < all.length; i++) {
-    if (all[i] && all[i].id === shortcutId) {
-      shortcut = all[i];
-      break;
-    }
-  }
-  if (!shortcut) return;
-
-  var effectiveUrl = typeof getResolvedItemUrl === "function"
-    ? getResolvedItemUrl(shortcut, localLinks)
-    : shortcut.url;
-  if (!effectiveUrl) return;
-
-  await captureSavedItemFavicon({
-    itemId: shortcut.id,
-    kind: "shortcut",
-    effectiveUrl: effectiveUrl
-  }, {
-    sourceType: "save-probe",
-    forceRefresh: true
-  });
-}
-
 function cloneShortcutStoreValue(value) {
   return value === undefined ? value : JSON.parse(JSON.stringify(value));
 }
@@ -90,7 +59,6 @@ async function saveShortcut(opts) {
   }
 
   var shortcuts = await getShortcuts();
-  var localLinks = await getShortcutLocalLinks();
   if (!Array.isArray(shortcuts)) shortcuts = [];
   shortcuts = shortcuts.filter(function (s) { return s && s.url; });
 
@@ -104,20 +72,13 @@ async function saveShortcut(opts) {
     }
     if (!existingShortcut) return null;
 
-    var currentLocalUrl = typeof getLocalLinkValue === "function" ? getLocalLinkValue(localLinks, existingShortcut.id) : "";
-    var nextLocalUrl = opts.localUrl === undefined ? currentLocalUrl : localUrl;
-    var previousEffectiveUrl = currentLocalUrl || existingShortcut.url;
-    var nextEffectiveUrl = nextLocalUrl || url;
     existingShortcut.name = name;
     existingShortcut.url = url;
     existingShortcut.updatedAt = Date.now();
-    var shouldFetchFavicon = previousEffectiveUrl !== nextEffectiveUrl
-      || (typeof hasRenderableSavedItemFavicon === "function" && !hasRenderableSavedItemFavicon(existingShortcut.id, nextEffectiveUrl));
 
     if (typeof assignSyncPositions === "function") assignSyncPositions(shortcuts);
     await setShortcuts(shortcuts);
     if (opts.localUrl !== undefined) await setShortcutLocalLink(existingShortcut.id, localUrl);
-    if (shouldFetchFavicon) await fetchShortcutFaviconOnSave(existingShortcut.id);
     return { id: existingShortcut.id, created: false, handle: null };
   }
 
@@ -140,7 +101,6 @@ async function saveShortcut(opts) {
 
   await setShortcutsLocalOnly(shortcuts);
   if (localUrl) await setShortcutLocalLink(createdShortcut.id, localUrl);
-  fetchShortcutFaviconOnSave(createdShortcut.id).catch(function () {});
 
   var id = createdShortcut.id;
   var handle = beginDeferredSyncChange({
@@ -160,7 +120,6 @@ async function saveShortcut(opts) {
         queueSyncAfterUndo(["shortcuts"]);
       }
       await clearShortcutLocalLink(id);
-      if (typeof removeSavedItemFaviconRecord === "function") await removeSavedItemFaviconRecord(id);
       return !deletedElsewhere;
     }
   });
@@ -205,7 +164,6 @@ async function softDeleteShortcut(shortcutId) {
         }
       }
       await clearShortcutLocalLink(shortcutId);
-      if (typeof removeSavedItemFaviconRecord === "function") await removeSavedItemFaviconRecord(shortcutId);
     },
     revert: async function () {
       var current = await getShortcuts();

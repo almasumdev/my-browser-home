@@ -1,17 +1,3 @@
-async function backfillShortcutFaviconsFromCache() {
-  if (typeof captureMissingSavedItemFavicons !== "function") return false;
-  return (await captureMissingSavedItemFavicons("shortcut")) > 0;
-}
-
-function refreshShortcutFavicons() {
-  var items = shortcutList.querySelectorAll(".shortcut-item a");
-  for (var i = 0; i < items.length; i++) {
-    var img = items[i].querySelector(".shortcut-icon");
-    var href = items[i].getAttribute("href");
-    if (img && href) refreshFaviconFromCache(img, href);
-  }
-}
-
 async function refreshRenderedShortcutIcons() {
   var shortcuts = await getShortcuts();
   if (!Array.isArray(shortcuts)) return;
@@ -34,14 +20,11 @@ async function refreshRenderedShortcutIcons() {
     var effectiveUrl = typeof getResolvedItemUrl === "function"
       ? getResolvedItemUrl(shortcut, localLinks)
       : shortcut.url;
-    setFaviconWithFallback(img, effectiveUrl || shortcut.url);
+    setFaviconWithFallback(img, effectiveUrl || shortcut.url, { name: shortcut.name, shape: "circle" });
   }
 }
 
-renderShortcuts().then(async function () {
-  refreshShortcutFavicons();
-  await backfillShortcutFaviconsFromCache();
-});
+renderShortcuts();
 
 window.addEventListener("syncdataloaded", async function (event) {
   var detail = event && event.detail ? event.detail : null;
@@ -50,8 +33,6 @@ window.addEventListener("syncdataloaded", async function (event) {
   }
 
   await renderShortcuts();
-  refreshShortcutFavicons();
-  await backfillShortcutFaviconsFromCache();
 });
 
 window.addEventListener("syncitemmetaupdated", async function (event) {
@@ -61,19 +42,11 @@ window.addEventListener("syncitemmetaupdated", async function (event) {
   }
 
   await refreshRenderedShortcutIcons();
-  await backfillShortcutFaviconsFromCache();
-});
-
-window.addEventListener(ITEM_FAVICON_CHANGED_EVENT, function () {
-  refreshShortcutFavicons();
 });
 
 chrome.storage.onChanged.addListener(function (changes, areaName) {
   if (areaName !== "local") return;
   if (typeof SHORTCUT_LOCAL_LINKS_STORAGE_KEY !== "undefined" && changes[SHORTCUT_LOCAL_LINKS_STORAGE_KEY]) {
-    renderShortcuts().then(async function () {
-      refreshShortcutFavicons();
-      await backfillShortcutFaviconsFromCache();
-    });
+    renderShortcuts();
   }
 });

@@ -35,8 +35,43 @@ function getFullDomain(url) {
   }
 }
 
-function getFaviconUrl(url) {
-  return Promise.resolve(getFaviconUrlSync(url));
+// Messages the pages send to the service worker (background/background.js).
+var ITEM_FAVICON_OPEN_CURRENT_TAB_MESSAGE = "ITEM_FAVICON_OPEN_CURRENT_TAB";
+var ITEM_FAVICON_OPEN_NEW_TAB_MESSAGE = "ITEM_FAVICON_OPEN_NEW_TAB";
+var ITEM_FAVICON_OPEN_IN_TAB_MESSAGE = "ITEM_FAVICON_OPEN_IN_TAB";
+
+function normalizeFaviconUrl(url) {
+  try {
+    var parsed = new URL(String(url));
+    parsed.hash = "";
+    return parsed.href;
+  } catch (e) {
+    return "";
+  }
+}
+
+function getFaviconUrlOrigin(url) {
+  try {
+    return new URL(String(url)).origin;
+  } catch (e) {
+    return "";
+  }
+}
+
+function normalizeSavedItemKind(kind) {
+  if (kind === "shortcut" || kind === "shortcuts") return "shortcut";
+  if (kind === "bookmark" || kind === "bookmarks") return "bookmark";
+  return "";
+}
+
+// Same key always gives the same colour. All colours give white text at least 4.5:1.
+var STABLE_COLORS = ["#1d4ed8", "#0f766e", "#7e22ce", "#b45309", "#be185d", "#4d7c0f", "#0369a1"];
+
+function stableColorFor(key) {
+  key = String(key || "");
+  var h = 0;
+  for (var i = 0; i < key.length; i++) h = (h * 31 + key.charCodeAt(i)) >>> 0;
+  return STABLE_COLORS[h % STABLE_COLORS.length];
 }
 
 function isSafeNavigationUrl(url) {

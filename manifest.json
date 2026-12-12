@@ -10,7 +10,6 @@
   "permissions": [
     "storage",
     "favicon",
-    "webNavigation",
     "identity",
     "sidePanel"
   ],

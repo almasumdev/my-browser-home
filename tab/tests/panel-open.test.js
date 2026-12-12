@@ -36,7 +36,6 @@ function createContext(options) {
       },
       get(tabId, cb) { if (typeof cb === 'function') cb({ id: tabId, url: 'https://almasum.dev/' }); }
     },
-    webNavigation: { onCompleted: { addListener() {} } },
     runtime: {
       lastError: null,
       id: 'test',
@@ -107,7 +106,7 @@ async function testPageHelper() {
     }
   };
   vm.createContext(context);
-  for (const file of ['tab/utils.js', 'tab/favicon-core.js', 'tab/favicon-page.js']) {
+  for (const file of ['tab/utils.js', 'tab/favicon-page.js']) {
     vm.runInContext(fs.readFileSync(file, 'utf8'), context);
   }
 
@@ -137,7 +136,6 @@ async function testPageHelper() {
 
   let response = await send(test, openRequest(), PANEL_SENDER);
   assert('a panel sender with a tabId updates that tab', response && response.ok === true && test.updates.length === 1 && test.updates[0].tabId === 7 && test.updates[0].url === 'https://almasum.dev/');
-  assert('the tab is bound to the saved item for favicon capture', test.context.getFaviconTabBinding(7).itemId === 'b1');
 
   test.updates.length = 0;
   response = await send(test, openRequest(), Object.assign({ tab: { id: 3 } }, PANEL_SENDER));
