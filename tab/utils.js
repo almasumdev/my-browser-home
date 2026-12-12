@@ -40,7 +40,7 @@ function getFaviconUrl(url) {
 }
 
 function isSafeNavigationUrl(url) {
-  try { var p = new URL(String(url)).protocol; return p === "http:" || p === "https:" || p === "chrome:" || p === "file:"; } catch (e) { return false; }
+  try { var p = new URL(String(url)).protocol; return p === "http:" || p === "https:" || p === "chrome:" || p === "file:" || p === "chrome-extension:" || p === "edge:" || p === "brave:" || p === "about:"; } catch (e) { return false; }
 }
 
 function reportHandledIssue(code, message, meta) {

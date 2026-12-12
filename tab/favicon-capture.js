@@ -150,7 +150,6 @@ async function captureSavedItemFaviconInternal(ref, options) {
     var dataUrl = await fetchFaviconSourceAsDataUrl(source.url, { forceRefresh: forceRefresh });
     if (dataUrl) {
       return setSavedItemFaviconRecord(Object.assign({}, basePatch, {
-        iconSourceUrl: source.url,
         iconDataUrl: dataUrl,
         sourceType: source.mode === "observed" ? (basePatch.sourceType || "tab-visit") : (basePatch.sourceType || "save-probe"),
         status: "ready",

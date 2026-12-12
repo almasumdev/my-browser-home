@@ -17,6 +17,10 @@ const context = {
     Array,
     Object,
     String,
+    URL,
+    isSafeNavigationUrl(url) {
+        try { var p = new URL(String(url)).protocol; return p === 'http:' || p === 'https:'; } catch (err) { return false; }
+    },
     getResolvedItemUrl(item, links) {
         return (links && links[item.id]) || item.url || '';
     },

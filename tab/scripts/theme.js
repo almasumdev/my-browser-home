@@ -324,7 +324,7 @@ function renderThemeOptions() {
 document.addEventListener("DOMContentLoaded", async function () {
   await preloadCache();
   var saved = await syncGet("customBg");
-  if (saved) {
+  if (saved && getThemeByUrl(saved)) {
     await applyTheme(saved);
   } else {
     document.body.classList.add("dark-text");

@@ -8,15 +8,6 @@ var faviconTabBindingsByTabId = {};
 var pendingTabFaviconCaptureTimersByTabId = {};
 var FAVICON_PENDING_BINDING_TTL_MS = 20000;
 
-function isSafeNavigationUrl(url) {
-    try {
-        var protocol = new URL(String(url)).protocol;
-        return protocol === 'http:' || protocol === 'https:' || protocol === 'chrome:' || protocol === 'file:';
-    } catch (e) {
-        return false;
-    }
-}
-
 function rememberFaviconTabBinding(tabId, ref) {
     if (typeof tabId !== 'number' || !ref || !ref.itemId) return;
     faviconTabBindingsByTabId[tabId] = {
@@ -181,11 +172,13 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
             return true;
         }
 
-        rememberFaviconTabBinding(currentTabId, {
-            itemId: request.itemId,
-            kind: currentKind,
-            effectiveUrl: currentUrl
-        });
+        if (/^https?:/i.test(currentUrl)) {
+            rememberFaviconTabBinding(currentTabId, {
+                itemId: request.itemId,
+                kind: currentKind,
+                effectiveUrl: currentUrl
+            });
+        }
 
         chrome.tabs.update(currentTabId, { url: currentUrl }, function () {
             if (chrome.runtime.lastError) {
@@ -211,11 +204,13 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
                 sendResponse({ ok: false, error: chrome.runtime.lastError ? chrome.runtime.lastError.message : 'Unable to open tab' });
                 return;
             }
-            rememberFaviconTabBinding(tab.id, {
-                itemId: request.itemId,
-                kind: nextKind,
-                effectiveUrl: nextUrl
-            });
+            if (/^https?:/i.test(nextUrl)) {
+                rememberFaviconTabBinding(tab.id, {
+                    itemId: request.itemId,
+                    kind: nextKind,
+                    effectiveUrl: nextUrl
+                });
+            }
             sendResponse({ ok: true, tabId: tab.id });
         });
         return true;
