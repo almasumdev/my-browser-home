@@ -240,6 +240,7 @@ function renderAccountsView(container, opts) {
   head.appendChild(titles);
   head.appendChild(actions);
   var body = gEl("div", "acv-body g-scroll");
+  body.tabIndex = -1; /* a click in the list makes PageUp, PageDown and the arrows scroll it */
   root.appendChild(head);
   root.appendChild(body);
   container.appendChild(root);

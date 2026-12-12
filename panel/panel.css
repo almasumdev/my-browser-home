@@ -31,8 +31,12 @@ body[data-glass="light"] { --veil: rgba(244, 247, 251, .42); }
   height: 100vh; padding: 12px; overflow: hidden;
 }
 .panel-pages { position: relative; flex: 1 1 auto; min-height: 0; container-type: inline-size; }
+/* The pane reaches 12px past the page area at the sides and bottom and 8px at the top (the gap under the
+   tab bar), and pads itself back in. Its scroll box then has room for the card shadows, so they are not cut
+   off at the pane edge. The shell still clips at the window edge. */
 .panel-pane {
-  height: 100%; overflow-y: auto; overscroll-behavior: contain;
+  height: calc(100% + 20px); margin: -8px -12px -12px; padding: 8px 12px 12px;
+  overflow-y: auto; overscroll-behavior: contain;
   scrollbar-width: thin; scrollbar-color: var(--line) transparent;
 }
 .panel-pane:focus { outline: none; }
@@ -134,7 +138,9 @@ body[data-glass="light"] { --veil: rgba(244, 247, 251, .42); }
 .pbm-pb-show { flex: none; }
 
 /* Accounts */
-.pacc-card { display: flex; flex-direction: column; overflow: hidden; border-radius: var(--r-pop); }
+/* The card never grows past the pane. The list inside it scrolls (header stays), and the card clips only
+   its own contents, so its shadow is drawn outside. */
+.pacc-card { display: flex; flex-direction: column; max-height: 100%; overflow: hidden; border-radius: var(--r-pop); }
 
 /* ===== Backgrounds tab ===== */
 #panel-backgrounds { display: flex; flex-direction: column; gap: 8px; }
