@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "My Chrome Tab",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "A customizable new tab page for Chrome",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArK7iIkcQ9CeZ2gSKFnnGiAGOCGZjqlxH0LnpUUXOOftfHsN8fjpap1EzTv0rS+LCcYcMET4vxvpbfgb45oQsY2QU4cJID1IWo64P0GRH9gDhoDwShUu3HpVZgo0v9EejFtyynrmA3z/cobVCRH3eMdGlKuCq6gokSzB9ziN360DIZsmtJdskUQ6Zc3TPUDhsEWWXZgjXKuELfsSemrLhbMUsZpHEv4PaOAArTD52cKuJns84JiaLL//m+CrOjASRfmJLtfp2jc8B+xMHQwCncnMVgokQIaYuBX3Lky1TPTJYYi0ZsoNJYi3JIivxRrsLukLRhgiz8O33lMVaDJNIiwIDAQAB",
   "chrome_url_overrides": {
@@ -41,6 +41,26 @@
       "description": "Show the bookmarks bar on web pages"
     }
   },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "exclude_matches": [
+        "https://chromewebstore.google.com/*",
+        "https://chrome.google.com/webstore/*"
+      ],
+      "js": [
+        "tab/glass/icons.js",
+        "tab/bar-fit.js",
+        "content/page-bar-core.js",
+        "content/page-bar-css.js",
+        "content/page-bar-menu.js",
+        "content/page-bar.js"
+      ],
+      "all_frames": false,
+      "match_about_blank": false,
+      "run_at": "document_start"
+    }
+  ],
   "icons": {
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",
