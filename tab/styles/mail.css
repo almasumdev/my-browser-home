@@ -1,234 +1,118 @@
-.mail-corner {
-    position: fixed;
-    top: calc(42px + 0.5rem);
-    right: 1.25rem;
-    z-index: 100;
+/* Google accounts: the account button avatar and the accounts view (glass/accounts-view.js).
+   The view is shared by the new tab popup and the side panel, so it only uses tokens and its own classes. */
+
+/* ===== Avatar (round picture or initials) ===== */
+.acv-av {
+  --av: 36px;
+  flex: none; display: inline-flex; align-items: center; justify-content: center;
+  width: var(--av); height: var(--av); border-radius: 50%; overflow: hidden;
+  background: var(--av-bg, #1d4ed8); color: #fff;
+  font-family: var(--font); font-weight: 600; font-size: calc(var(--av) * .36); line-height: 1;
+  box-shadow: 0 0 0 1px var(--line); user-select: none;
+}
+.acv-av img { display: block; width: 100%; height: 100%; object-fit: cover; -webkit-user-drag: none; }
+
+/* In the bar: 26px, 30px at 900 and below */
+#account-btn .acv-av { --av: 26px; }
+@media (max-width: 900px) { #account-btn .acv-av { --av: 30px; } }
+
+/* ===== Popup shell. The view fills it; the list scrolls, the header stays. ===== */
+.acv-pop { display: flex; flex-direction: column; overflow: hidden; }
+
+.acv {
+  container: acv / inline-size;
+  display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; width: 100%;
+  color: var(--t1); font-family: var(--font);
+}
+.acv :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+
+/* ===== Header ===== */
+.acv-head { flex: none; display: flex; align-items: flex-start; gap: 12px; padding: 16px 16px 12px; }
+.acv-titles { flex: 1 1 auto; min-width: 0; }
+.acv-titles .g-sub { min-height: 18px; }
+.acv-actions { flex: none; display: flex; gap: 8px; }
+.acv-actions .g-icon-btn[aria-disabled="true"] { cursor: default; }
+
+.acv-body { padding: 0 8px 8px; }
+
+/* ===== Account rows ===== */
+.acv-list { list-style: none; margin: 0; padding: 0; }
+.acv-row, .acv-skel-row {
+  position: relative; padding: 12px 8px 10px; border-radius: var(--r-row);
+}
+.acv-row + .acv-row, .acv-skel-row + .acv-skel-row {
+  background-image: linear-gradient(var(--line), var(--line));
+  background-size: calc(100% - 16px) 1px; background-position: center top; background-repeat: no-repeat;
+}
+.acv-row { cursor: grab; transition: background-color var(--t-hover); }
+.acv-row:active { cursor: grabbing; }
+.acv-row:hover { background-color: var(--hover); }
+
+.acv-top { display: flex; align-items: center; gap: 12px; }
+.acv-info { flex: 1 1 auto; min-width: 0; }
+.acv-name, .acv-email { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.acv-name { font: 600 14px/20px var(--font); color: var(--t1); }
+.acv-email { font: 400 13px/18px var(--font); color: var(--t2); }
+.acv-grip { flex: none; display: inline-flex; color: var(--t2); opacity: 0; transition: opacity var(--t-hover); }
+.acv-row:hover .acv-grip, .acv-row:focus-within .acv-grip { opacity: 1; }
+@media (hover: none) { .acv-grip { display: none; } }
+
+/* Drag to reorder: lifted row and a 3px insertion line */
+.acv-row.acv-dragging { opacity: .5; }
+.acv-row.acv-over-top::before, .acv-row.acv-over-bottom::after {
+  content: ""; position: absolute; left: 8px; right: 8px; height: 3px; border-radius: 2px; background: var(--ring);
+}
+.acv-row.acv-over-top::before { top: -2px; }
+.acv-row.acv-over-bottom::after { bottom: -2px; }
+
+/* ===== Services: seven columns, tile plus label ===== */
+.acv-svcs { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 2px; margin-top: 10px; }
+.acv-svc {
+  display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 2px 0;
+  border-radius: var(--r-chip); color: var(--t2); text-decoration: none; -webkit-user-drag: none;
+}
+.acv-tile {
+  display: flex; align-items: center; justify-content: center;
+  width: 100%; max-width: 34px; aspect-ratio: 1; border-radius: var(--r-chip);
+  background: var(--q-bg); box-shadow: inset 0 0 0 1px var(--q-bd);
+  transition: box-shadow var(--t-hover);
+}
+a.acv-svc:hover .acv-tile { box-shadow: inset 0 0 0 1px var(--q-bd), inset 0 0 0 999px var(--hover); }
+a.acv-svc:active .acv-tile { box-shadow: inset 0 0 0 1px var(--q-bd), inset 0 0 0 999px var(--press); }
+a.acv-svc:hover .acv-label { color: var(--t1); }
+.acv-ico { display: block; width: 18px; height: 18px; object-fit: contain; border-radius: 4px; -webkit-user-drag: none; }
+.acv-ico-letter { font: 600 14px/1 var(--font); color: var(--t1); }
+.acv-label { font: 500 11.5px/14px var(--font); white-space: nowrap; }
+
+@media (max-width: 900px) { .acv-tile { max-width: 40px; } }
+/* Narrow hosts (the side panel at 320): tiles only. The tooltip and aria-label keep the names. The popup's
+   content box is 358 wide, so 340 keeps the labels there. */
+@container acv (max-width: 340px) {
+  .acv-label { display: none; }
+  .acv-svc { padding: 0; }
+  .acv-svcs { margin-top: 12px; }
 }
 
-#mail-dropdown-btn {
-    position: relative;
-}
+/* ===== Looking, none found, error ===== */
+.acv-status { display: flex; align-items: center; gap: 10px; padding: 0 8px 8px; font: 400 13px/18px var(--font); color: var(--t2); }
+.acv-status .g-ico { flex: none; }
 
-.mail-dropdown {
-    position: absolute;
-    top: calc(100% + 0.75rem);
-    right: 0;
-    width: 360px;
-    max-height: 440px;
-    background: #1e293b;
-    border-radius: 14px;
-    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
-    z-index: 1001;
-    display: none;
-    overflow: hidden;
-    animation: mailFadeIn 0.2s ease-out;
-}
+.acv-skel-av { width: 36px; height: 36px; border-radius: 50%; flex: none; }
+.acv-skel-bar { height: 12px; border-radius: 6px; }
+.acv-skel-bar--a { width: 45%; margin: 2px 0 6px; }
+.acv-skel-bar--b { width: 70%; }
+.acv-skel-tile { width: 100%; max-width: 34px; aspect-ratio: 1; border-radius: var(--r-chip); }
+.acv-skel-label { width: 70%; height: 8px; margin: 3px 0; border-radius: 4px; }
+.acv-skel-label.acv-label { display: block; }
 
-@keyframes mailFadeIn {
-    from {
-        opacity: 0;
-        transform: translateY(-8px) scale(0.97);
-    }
-    to {
-        opacity: 1;
-        transform: translateY(0) scale(1);
-    }
+.acv-panel { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 28px 24px 32px; text-align: center; }
+.acv-panel-ico {
+  display: flex; align-items: center; justify-content: center; width: 48px; height: 48px; margin-bottom: 8px;
+  border-radius: 50%; background: var(--sel); color: var(--t1);
 }
+.acv-panel-ico--err { background: var(--d-wash); color: var(--d-t); box-shadow: inset 0 0 0 1px var(--d-bd); }
+.acv-panel-text { margin: 0; max-width: 300px; font: 400 14px/20px var(--font); color: var(--t2); }
+.acv-panel-btns { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 10px; }
 
-.mail-dropdown.open {
-    display: block;
-}
-
-.mail-dropdown-header {
-    padding: 0.85rem 1rem;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-}
-
-.mail-dropdown-header h4 {
-    margin: 0;
-    font-size: 0.85rem;
-    font-weight: 600;
-    color: rgba(255, 255, 255, 0.55);
-    text-transform: uppercase;
-    letter-spacing: 0.6px;
-}
-
-.mail-dropdown-header .mail-add-account {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    padding: 0.3rem;
-    border-radius: 6px;
-    background: none;
-    border: none;
-    color: rgba(255, 255, 255, 0.5);
-    cursor: pointer;
-    transition: background 0.15s, color 0.15s;
-}
-
-.mail-dropdown-header .mail-add-account:hover {
-    background: rgba(255, 255, 255, 0.08);
-    color: white;
-}
-
-.mail-dropdown-header .add-account-icon {
-    width: 24px;
-    height: 24px;
-    border-radius: 50%;
-    border: 1.5px dashed rgba(255, 255, 255, 0.25);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-size: 0.65rem;
-    flex-shrink: 0;
-}
-
-#mail-dropdown-list {
-    list-style: none;
-    padding: 0.25rem 0.65rem 0.65rem 0.65rem;
-    margin: 0;
-    overflow-y: auto;
-    max-height: 355px;
-    display: flex;
-    flex-direction: column;
-    gap: 0.65rem;
-    scrollbar-width: none;
-    -ms-overflow-style: none;
-}
-
-#mail-dropdown-list::-webkit-scrollbar {
-    display: none;
-}
-
-.mail-account-card {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-start;
-    column-gap: 0.85rem;
-    row-gap: 0.5rem;
-    padding: 0.85rem;
-    border-radius: 10px;
-    background: rgba(255, 255, 255, 0.03);
-    transition: background 0.15s, transform 0.2s ease, opacity 0.2s ease;
-    cursor: grab;
-    position: relative;
-}
-
-.mail-account-card:active {
-    cursor: grabbing;
-}
-
-.mail-account-card.dragging {
-    opacity: 0.45;
-    transform: scale(0.97);
-}
-
-.mail-account-card.drag-over-top::before,
-.mail-account-card.drag-over-bottom::after {
-    content: "";
-    position: absolute;
-    left: 6px;
-    right: 6px;
-    height: 2px;
-    background: #3b82f6;
-    border-radius: 2px;
-    box-shadow: 0 0 8px rgba(59, 130, 246, 0.6);
-}
-
-.mail-account-card.drag-over-top::before { top: -2px; }
-.mail-account-card.drag-over-bottom::after { bottom: -2px; }
-
-.mail-account-card:hover {
-    background: rgba(255, 255, 255, 0.06);
-}
-
-.account-avatar {
-    width: 44px;
-    height: 44px;
-    border-radius: 50%;
-    flex-shrink: 0;
-    border: 2px solid rgba(255, 255, 255, 0.12);
-    -webkit-user-drag: none;
-    user-select: none;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-size: 0.9rem;
-    font-weight: 700;
-    color: white;
-}
-
-.account-avatar-image {
-    object-fit: cover;
-    background: transparent;
-}
-
-.account-avatar-fallback {
-    background: linear-gradient(135deg, rgba(59, 130, 246, 0.85), rgba(29, 78, 216, 0.65));
-}
-
-.account-info {
-    flex: 1;
-    min-width: 0;
-}
-
-.account-name {
-    font-size: 0.9rem;
-    font-weight: 600;
-    color: white;
-    line-height: 1.3;
-    text-align: left;
-}
-
-.account-email {
-    font-size: 0.78rem;
-    color: rgba(255, 255, 255, 0.5);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    text-align: left;
-}
-
-.account-services {
-    display: flex;
-    flex-wrap: nowrap;
-    gap: 0.35rem;
-    width: 100%;
-    align-items: center;
-    justify-content: space-between;
-}
-
-.service-link {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 32px;
-    height: 32px;
-    padding: 0;
-    border-radius: 9px;
-    background: rgba(255, 255, 255, 0.06);
-    border: 1px solid rgba(255, 255, 255, 0.09);
-    text-decoration: none;
-    transition: background 0.15s, transform 0.15s, border-color 0.15s, box-shadow 0.15s;
-    box-sizing: border-box;
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03);
-    flex: 0 0 32px;
-}
-
-.service-link:hover {
-    background: rgba(255, 255, 255, 0.11);
-    border-color: rgba(255, 255, 255, 0.17);
-    box-shadow: 0 8px 16px rgba(0, 0, 0, 0.18);
-    transform: translateY(-1px);
-}
-
-.service-icon-image {
-    display: block;
-    width: 18px;
-    height: 18px;
-    flex-shrink: 0;
-    object-fit: contain;
-    border-radius: 4px;
-}
+.acv-note { margin: 0 0 8px; padding: 10px 12px; border-radius: var(--r-row); background: var(--sel); font: 400 13px/18px var(--font); color: var(--t1); }
+.acv-note--err { background: var(--d-wash); box-shadow: inset 0 0 0 1px var(--d-bd); }
