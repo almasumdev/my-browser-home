@@ -19,7 +19,8 @@ function createContext(options) {
     storage: {
       local: {
         get(keys, cb) { cb({}); },
-        set(obj, cb) { if (typeof cb === 'function') cb(); }
+        set(obj, cb) { if (typeof cb === 'function') cb(); },
+        setAccessLevel() { return Promise.resolve(); }
       },
       onChanged: { addListener() {} }
     },
@@ -175,7 +176,7 @@ async function testPageHelper() {
   assert('a missing item id is rejected', response && response.ok === false && test.updates.length === 0);
 
   // The existing current-tab message still works for the page it comes from.
-  response = await send(test, { type: 'ITEM_FAVICON_OPEN_CURRENT_TAB', kind: 'shortcut', itemId: 's1', url: 'https://almasum.dev/' }, { id: 'test', tab: { id: 12 } });
+  response = await send(test, { type: 'ITEM_FAVICON_OPEN_CURRENT_TAB', kind: 'shortcut', itemId: 's1', url: 'https://almasum.dev/' }, { id: 'test', tab: { id: 12 }, url: 'chrome-extension://test/tab/index.html' });
   assert('the current-tab message still navigates its own sender tab', response && response.ok === true && test.updates.length === 1 && test.updates[0].tabId === 12);
 
   test.updates.length = 0;

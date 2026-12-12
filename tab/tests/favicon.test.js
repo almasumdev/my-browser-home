@@ -175,7 +175,7 @@ function createTest(opts) {
     }
   };
   vm.createContext(context);
-  for (const file of ['tab/utils.js', 'tab/favicon.js']) {
+  for (const file of ['tab/utils.js', 'tab/favicon-core.js', 'tab/favicon.js']) {
     vm.runInContext(fs.readFileSync(file, 'utf8'), context);
   }
 

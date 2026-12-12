@@ -11,6 +11,15 @@ if (typeof chrome.sidePanel !== 'undefined' && chrome.sidePanel && typeof chrome
     } catch (e) {}
 }
 
+// Only the extension's own pages (new tab page, side panel) may read storage.local. Keeps content
+// scripts, which run inside web pages, out of it. Older Chrome has no setAccessLevel.
+try {
+    if (chrome.storage && chrome.storage.local && typeof chrome.storage.local.setAccessLevel === 'function') {
+        var accessLevel = chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
+        if (accessLevel && typeof accessLevel.catch === 'function') accessLevel.catch(function () {});
+    }
+} catch (e) {}
+
 // ITEM_FAVICON_OPEN_IN_TAB is sent by the side panel only (see isPanelSender). The panel names the tab to navigate.
 
 // True only for a message that comes from the extension's own side panel page:
@@ -19,6 +28,14 @@ function isPanelSender(sender) {
     if (!sender || sender.tab) return false;
     if (typeof sender.url !== 'string') return false;
     return sender.url.indexOf(chrome.runtime.getURL('panel/')) === 0;
+}
+
+// True only for a message from one of the extension's own pages (new tab page, side panel).
+// A content script has the extension's id too, but its origin and url are the web page's.
+function isExtensionPageSender(sender) {
+    if (!sender || sender.id !== chrome.runtime.id) return false;
+    if (sender.origin === 'chrome-extension://' + chrome.runtime.id) return true;
+    return typeof sender.url === 'string' && sender.url.indexOf(chrome.runtime.getURL('')) === 0;
 }
 
 // Navigates an existing tab to a saved item. tabId must be a number. Always answers through sendResponse.
@@ -45,6 +62,10 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
     if (!sender || sender.id !== chrome.runtime.id) return;
     if (!request) return;
     if (request.type === ITEM_FAVICON_OPEN_CURRENT_TAB_MESSAGE) {
+        if (!isExtensionPageSender(sender)) {
+            sendResponse({ ok: false });
+            return true;
+        }
         var currentTabId = sender && sender.tab && typeof sender.tab.id === 'number' ? sender.tab.id : null;
         return openSavedItemInExistingTab(currentTabId, request, sendResponse);
     }
@@ -58,6 +79,10 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
         return openSavedItemInExistingTab(request.tabId, request, sendResponse);
     }
     if (request.type === ITEM_FAVICON_OPEN_NEW_TAB_MESSAGE) {
+        if (!isExtensionPageSender(sender)) {
+            sendResponse({ ok: false });
+            return true;
+        }
         var nextUrl = normalizeFaviconUrl(request.url || '');
         if (!isSafeNavigationUrl(nextUrl)) nextUrl = '';
         var nextKind = normalizeSavedItemKind(request.kind);
@@ -76,6 +101,10 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
         return true;
     }
     if (request.type === "GET_AUTH_TOKEN") {
+        if (!isExtensionPageSender(sender)) {
+            sendResponse({ error: "Not allowed" });
+            return true;
+        }
         var interactive = request.interactive !== false;
         var prompt = request.prompt || (interactive ? "select_account" : "none");
         var redirectUri = "https://" + chrome.runtime.id + ".chromiumapp.org/";
@@ -114,6 +143,10 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
         return true;
     }
     if (request.type === "CLEAR_AUTH_TOKEN") {
+        if (!isExtensionPageSender(sender)) {
+            sendResponse({ error: "Not allowed" });
+            return true;
+        }
         sendResponse({ done: true });
         return true;
     }

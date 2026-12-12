@@ -292,28 +292,15 @@ function layoutBookmarkBar(force) {
         sepOuter = chips.sep.offsetWidth + (parseFloat(sepStyle.marginLeft) || 0) + (parseFloat(sepStyle.marginRight) || 0);
     }
 
-    var best = 0;
-    for (var k = n; k >= 0; k--) {
-        var total = 0;
-        var count = 0;
-        for (var m = 0; m < k; m++) {
-            total += widths[m];
-            count++;
-        }
-        if (folderCount > 0 && k > folderCount && chips.sep.parentNode) {
-            total += sepOuter;
-            count++;
-        }
-        if (k < n) {
-            total += moreW;
-            count++;
-        }
-        if (count > 1) total += (count - 1) * gap;
-        if (total <= avail) {
-            best = k;
-            break;
-        }
-    }
+    var best = computeBarFit({
+        widths: widths,
+        folderCount: folderCount,
+        hasSep: !!chips.sep.parentNode,
+        sepOuter: sepOuter,
+        moreW: moreW,
+        gap: gap,
+        avail: avail
+    });
 
     for (i = best; i < n; i++) all[i].remove();
     if (!(folderCount > 0 && best > folderCount)) chips.sep.remove();
