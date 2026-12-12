@@ -28,6 +28,7 @@ function createTest(opts) {
   const iconBytes = {};     // pageUrl -> array of bytes (a real icon); anything else answers the default
   let failAll = false;
   let headerType = null;    // content-type the stub answers with; null like real Chrome
+  let chromeDelay = 0;      // ms before Chrome's _favicon store answers
   const images = [];
   const tabListeners = [];
 
@@ -124,6 +125,7 @@ function createTest(opts) {
         const probe = new URL(url);
         const pageUrl = probe.searchParams.get('pageUrl');
         fetched.push(pageUrl);
+        if (chromeDelay) await new Promise(function (resolve) { setTimeout(resolve, chromeDelay); });
         if (failAll) throw new Error('network down');
         const bytes = Object.prototype.hasOwnProperty.call(iconBytes, pageUrl) ? iconBytes[pageUrl] : DEFAULT_BYTES;
         return {
@@ -185,6 +187,7 @@ function createTest(opts) {
       attrs: {},
       classList: {
         toggle(name, on) { if (on) classes.add(name); else classes.delete(name); },
+        add(name) { classes.add(name); },
         remove(name) { classes.delete(name); },
         contains(name) { return classes.has(name); }
       },
@@ -199,7 +202,8 @@ function createTest(opts) {
     context, fetched, makeImg, iconBytes, tabListeners, storageRemoved, netFetched, netSites, netStats, parsed, store, draws,
     counts: function () { return { created: created, revoked: revoked, set: storageSetCalls }; },
     failAll: function (value) { failAll = value; },
-    setHeaderType: function (value) { headerType = value; }
+    setHeaderType: function (value) { headerType = value; },
+    setChromeDelay: function (value) { chromeDelay = value; }
   };
 }
 
@@ -262,7 +266,7 @@ function isLetterSvg(src) {
   t.context.setFaviconWithFallback(img, 'https://slow.example/', { name: 'Slow' });
   img.dataset.favUrl = 'https://other.example/';
   await settle();
-  assert('a stale answer is not applied', img.src === '');
+  assert('a stale answer is not applied', img.src === t.context.FAVICON_BLANK);
 
   // 6. Letters and colours.
   t = createTest();
@@ -572,6 +576,79 @@ function isLetterSvg(src) {
   assert('offline gives no icon and no request', (await t.context.resolveFaviconSrc('https://offline.example/')) === '' && t.netFetched.length === 0);
   await t.context.flushFaviconNetCache();
   assert('offline is not stored as a failure', t.counts().set === 0 && !t.context.faviconNetCache['https://offline.example']);
+
+  // ===== Loading state (shimmer) =====
+  const sleep = function (ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); };
+
+  // 26. The loading class is on while the answer is pending and off after it. No broken image: blank GIF, empty alt.
+  t = createTest();
+  t.setChromeDelay(60);
+  t.iconBytes['https://load.example/'] = png(1, 2, 3);
+  img = t.makeImg();
+  t.context.setFaviconWithFallback(img, 'https://load.example/', { name: 'Load', shape: 'circle' });
+  assert('loading class is on while pending', img.classList.contains('fav-loading') && !img.classList.contains('fav-letter'));
+  assert('a pending image shows the blank GIF and an empty alt', img.src === t.context.FAVICON_BLANK && img.alt === '');
+  assert('the shape is exposed for the CSS', img.dataset.favShape === 'circle');
+  await sleep(250);
+  assert('loading class is off once the icon is shown', !img.classList.contains('fav-loading') && img.src.indexOf('blob:') === 0 && img.classList.contains('fav-in'));
+
+  // 27. A cached answer never shows the shimmer.
+  const cachedImg = t.makeImg();
+  t.context.setFaviconWithFallback(cachedImg, 'https://load.example/', { name: 'Load' });
+  assert('a cached answer is drawn at once without the loading class', !cachedImg.classList.contains('fav-loading') &&
+    cachedImg.src.indexOf('blob:') === 0 && !cachedImg.classList.contains('fav-in'));
+  const everLoading = [];
+  const watched = t.makeImg();
+  const origAdd = watched.classList.add;
+  watched.classList.add = function (name) { everLoading.push(name); origAdd(name); };
+  t.context.setFaviconWithFallback(watched, 'https://load.example/', { name: 'Load' });
+  assert('the loading class is never added for a cached answer', everLoading.indexOf('fav-loading') === -1);
+
+  // 28. A letter shows only after Chrome has the default and the network gave nothing.
+  t = createTest();
+  t.netStats.delay = 150;
+  img = t.makeImg();
+  t.context.setFaviconWithFallback(img, 'https://noicon.example/', { name: 'No' });
+  await sleep(100);
+  assert('Chrome default and the site still being asked keeps the shimmer', img.classList.contains('fav-loading') && !isLetterSvg(img.src) &&
+    t.netFetched.length > 0);
+  await sleep(500);
+  assert('after the network failure the letter shows and the shimmer is gone', isLetterSvg(img.src) && img.classList.contains('fav-letter') &&
+    !img.classList.contains('fav-loading'));
+
+  // 29. The one second switch to the letter is kept, and the network wait pushes it to 4 seconds in total.
+  t = createTest();
+  t.context.FAVICON_SHOW_FALLBACK_AFTER_MS = 100;
+  t.context.FAVICON_NET_WAIT_MAX_MS = 700;
+  t.netStats.delay = 500;
+  page(t, 'https://slownet.example', '<link rel="icon" href="/s.png">');
+  image(t, 'https://slownet.example/s.png', png(1, 2));
+  img = t.makeImg();
+  t.context.setFaviconWithFallback(img, 'https://slownet.example/', { name: 'Slow' });
+  await sleep(300);
+  assert('the shimmer outlasts the short timer while the site is asked', img.classList.contains('fav-loading') && !isLetterSvg(img.src));
+  await sleep(600);
+  assert('after the network wait ran out the letter shows', isLetterSvg(img.src) && !img.classList.contains('fav-loading'));
+  await sleep(1200);
+  assert('a network result that comes late is swapped in', img.src.indexOf(PNG_PREFIX) === 0 && !img.classList.contains('fav-letter'));
+
+  // 30. A slow Chrome store: the letter switch still happens at the short timer, then the icon replaces it.
+  t = createTest();
+  t.context.FAVICON_SHOW_FALLBACK_AFTER_MS = 100;
+  t.setChromeDelay(400);
+  t.iconBytes['https://slowchrome.example/'] = png(4, 4, 4);
+  img = t.makeImg();
+  t.context.setFaviconWithFallback(img, 'https://slowchrome.example/', { name: 'Chrome' });
+  await sleep(200);
+  assert('a slow Chrome store shows the letter after the switch time', isLetterSvg(img.src) && !img.classList.contains('fav-loading'));
+  await sleep(700);
+  assert('the Chrome icon replaces the letter when it arrives', img.src.indexOf('blob:') === 0 && !img.classList.contains('fav-letter'));
+
+  // 31. An image without a URL never shimmers.
+  t = createTest();
+  img = t.makeImg();
+  t.context.setFaviconWithFallback(img, '', { name: 'Zed' });
+  assert('an empty URL shows the fallback without the loading class', !img.classList.contains('fav-loading') && img.src !== '');
 
   console.log('All favicon tests passed');
 })().catch(function (error) {

@@ -208,3 +208,21 @@
   background-size: 200% 100%; animation: g-shimmer 1.6s linear infinite;
 }
 .g-spin { animation: g-spin .8s linear infinite; }
+
+/* ===== Site icons while they load (tab/favicon.js) =====
+   The image keeps the size its own class gives it, so nothing moves when the icon arrives.
+   Circle icons (shortcuts) use data-fav-shape="circle". */
+img.fav-loading {
+  border-radius: 4px;
+  object-fit: fill;
+  background: linear-gradient(100deg, var(--skel) 30%, var(--skel-hi) 50%, var(--skel) 70%);
+  background-size: 200% 100%;
+  animation: g-shimmer 1.2s ease-in-out infinite;
+}
+img.fav-loading[data-fav-shape="circle"] { border-radius: 50%; }
+@keyframes fav-in { from { opacity: 0; } to { opacity: 1; } }
+img.fav-in { animation: fav-in .18s ease-out; }
+@media (prefers-reduced-motion: reduce) {
+  img.fav-loading { animation: none; background: var(--skel-hi); }
+  img.fav-in { animation: none; }
+}

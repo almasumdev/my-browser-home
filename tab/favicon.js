@@ -16,8 +16,14 @@
  *
  *   setFaviconWithFallback(img, url, { name, shape })   shape is "circle" or "square" (default)
  *   refreshRenderedFavicons(origins)                    origins is an array of origins, or none for all
- *   resolveFaviconSrc(pageUrl)                          Promise of a blob URL (or the _favicon URL itself when the
- *                                                       fetch failed), a PNG data URL from the site itself, or ""
+ *   resolveFaviconSrc(pageUrl, hooks)                   Promise of a blob URL (or the _favicon URL itself when the
+ *                                                       fetch failed), a PNG data URL from the site itself, or "".
+ *                                                       hooks.onNetPending() is called when Chrome has nothing and
+ *                                                       the site has to be asked.
+ *
+ * While an image waits for its answer it carries the class fav-loading (a shimmer, see glass.css) and
+ * shows a blank GIF. Answers known at once never show it. When the answer is drawn after waiting, the
+ * image also gets fav-in (a short fade).
  */
 
 var FAVICON_GLOBE = "data:image/svg+xml," + encodeURIComponent(
@@ -34,6 +40,10 @@ var FAVICON_SIZE = (typeof window !== "undefined" && window.devicePixelRatio > 1
 var FAVICON_MAX_IN_FLIGHT = 6;
 var FAVICON_MAX_BYTES = 256 * 1024;
 var FAVICON_SHOW_FALLBACK_AFTER_MS = 1000;
+// When Chrome has no icon and the site is being asked, the shimmer may last this long in total.
+var FAVICON_NET_WAIT_MAX_MS = 4000;
+// Shown (invisible) while an image waits, so no broken-image mark can appear.
+var FAVICON_BLANK = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
 var FAVICON_VISIBLE_REFRESH_GAP_MS = 10000;
 var FAVICON_TAB_REFRESH_DEBOUNCE_MS = 1200;
 var FAVICON_REFERENCE_URL = "https://favicon-missing.invalid/";
@@ -43,7 +53,7 @@ var FAVICON_REFERENCE_URL = "https://favicon-missing.invalid/";
 var faviconResults = new Map();
 // Entries taken out for a refresh. A new answer with the same bytes reuses the old blob.
 var faviconStale = new Map();
-// img -> { url, name, shape, fallback, letter, shown, seq, timer }
+// img -> { url, name, shape, fallback, letter, shown, loading, seq, timer }
 var faviconStates = new WeakMap();
 var faviconDefaultPromise = null;
 var faviconRefreshChain = Promise.resolve();
@@ -206,7 +216,7 @@ function getFaviconRootUrl(normalizedUrl) {
 
 // Promise of a blob URL, a PNG data URL from the site itself, or "" when there is no icon anywhere.
 // Order: Chrome's icon for the page, Chrome's icon for the site root, the stored or fetched site icon.
-function resolveFaviconSrc(pageUrl) {
+function resolveFaviconSrc(pageUrl, hooks) {
   var normalized = normalizeFaviconUrl(pageUrl);
   if (!normalized) return Promise.resolve("");
   return resolveProbe(normalized).then(function (src) {
@@ -215,7 +225,11 @@ function resolveFaviconSrc(pageUrl) {
     return root ? resolveProbe(root) : "";
   }).then(function (src) {
     if (src) return src;
-    return resolveFaviconNetSrc(getFaviconUrlOrigin(normalized));
+    var origin = getFaviconUrlOrigin(normalized);
+    if (hooks && typeof hooks.onNetPending === "function" && getFaviconNetCachedSrc(origin) === undefined) {
+      try { hooks.onNetPending(); } catch (e) {}
+    }
+    return resolveFaviconNetSrc(origin);
   });
 }
 
@@ -788,14 +802,21 @@ function isCurrentFaviconState(img, state) {
 }
 
 // src is a blob URL or probe URL, or "" to show the fallback. The fav-letter class is on only while a letter shows.
+// This ends the loading look. An answer that comes after waiting fades in.
 function showFaviconSrc(img, state, src) {
   var value = src || state.fallback;
   var isFallback = !src;
+  var wasLoading = state.loading;
+  state.loading = false;
   if (state.shown !== value) {
     state.shown = value;
     img.src = value;
   }
-  if (img.classList) img.classList.toggle("fav-letter", isFallback && state.letter);
+  if (img.classList) {
+    img.classList.remove("fav-loading");
+    if (wasLoading) img.classList.add("fav-in");
+    img.classList.toggle("fav-letter", isFallback && state.letter);
+  }
 }
 
 // soft: keep what the image shows now until the answer arrives (used by refreshes).
@@ -813,15 +834,33 @@ function loadFaviconInto(img, state, soft) {
     return Promise.resolve();
   }
 
+  var started = Date.now();
+  var hooks = null;
   if (!soft) {
-    img.removeAttribute("src");
+    // Wait with a shimmer on a blank image (same size as the icon, no broken-image mark).
+    img.alt = "";
+    img.src = FAVICON_BLANK;
     state.shown = "";
-    if (img.classList) img.classList.remove("fav-letter");
-    state.timer = setTimeout(function () {
+    state.loading = true;
+    if (img.classList) {
+      img.classList.remove("fav-letter");
+      img.classList.remove("fav-in");
+      img.classList.add("fav-loading");
+    }
+    var giveUp = function () {
       if (state.seq === seq && isCurrentFaviconState(img, state)) showFaviconSrc(img, state, "");
-    }, FAVICON_SHOW_FALLBACK_AFTER_MS);
+    };
+    state.timer = setTimeout(giveUp, FAVICON_SHOW_FALLBACK_AFTER_MS);
+    // Chrome has no icon and the site is being asked: keep the shimmer a little longer.
+    hooks = {
+      onNetPending: function () {
+        if (state.seq !== seq || !state.loading || !isCurrentFaviconState(img, state)) return;
+        clearTimeout(state.timer);
+        state.timer = setTimeout(giveUp, Math.max(0, FAVICON_NET_WAIT_MAX_MS - (Date.now() - started)));
+      }
+    };
   }
-  return resolveFaviconSrc(state.url).then(function (src) {
+  return resolveFaviconSrc(state.url, hooks).then(function (src) {
     if (state.seq !== seq || !isCurrentFaviconState(img, state)) return;
     clearTimeout(state.timer);
     showFaviconSrc(img, state, src);
@@ -850,12 +889,14 @@ function setFaviconWithFallback(img, url, opts) {
       fallback: buildLetterFavicon(normalized || String(url || ""), name, shape),
       letter: !!faviconLetter(normalized || String(url || ""), name),
       shown: "",
+      loading: false,
       seq: 0,
       timer: null
     };
     faviconStates.set(img, state);
   }
   img.dataset.favUrl = normalized;
+  img.dataset.favShape = shape;
   img.onerror = function () {
     if (!isCurrentFaviconState(img, state) || state.shown === state.fallback) return;
     showFaviconSrc(img, state, "");
