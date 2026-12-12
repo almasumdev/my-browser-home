@@ -267,7 +267,6 @@ function wireAddForms() {
 async function renderBookmarkList() {
     var list = document.getElementById("bookmark-dropdown-list");
     if (!list) return;
-    list.innerHTML = "";
 
     var folders = await getFolders();
     if (!Array.isArray(folders)) folders = [];
@@ -288,6 +287,7 @@ async function renderBookmarkList() {
     }
     levelBookmarks.sort(compareBookmarkSyncItems);
 
+    list.innerHTML = "";
     if (levelFolders.length === 0 && levelBookmarks.length === 0) {
         var emptyEl = document.createElement("div");
         emptyEl.className = "bm-empty-dir";

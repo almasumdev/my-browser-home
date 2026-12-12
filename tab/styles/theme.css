@@ -2,9 +2,9 @@ body.dark-text {
     --text-color: #ffffff;
     --clock-text-color: #ffffff;
     --search-text-color: #ffffff;
-    --search-placeholder-text-color: rgba(255, 255, 255, 0.6);
+    --search-placeholder-text-color: rgba(255, 255, 255, 0.75);
     --shadow-color: rgba(0, 0, 0, 0.7);
-    --overlay-color: rgba(0, 0, 0, 0.3);
+    --overlay-color: rgba(0, 0, 0, 0.4);
     --hover-overlay-color: rgba(0, 0, 0, 0.5);
 }
 
@@ -12,7 +12,7 @@ body.light-text {
     --text-color: #ffffff;
     --clock-text-color: #ffffff;
     --search-text-color: #000000;
-    --search-placeholder-text-color: rgba(0, 0, 0, 0.6);
+    --search-placeholder-text-color: rgba(0, 0, 0, 0.72);
     --shadow-color: rgba(255, 255, 255, 0.6);
     --overlay-color: rgba(255, 255, 255, 0.25);
     --hover-overlay-color: rgba(255, 255, 255, 0.4);
@@ -23,6 +23,10 @@ body.light-text {
     color: var(--text-color);
     text-shadow: 1px 1px 0 rgba(0, 0, 0, 0.4);
     font-weight: 500;
+}
+
+.shortcut-label {
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.75), 0 0 1px rgba(0, 0, 0, 0.6);
 }
 
 #time,
@@ -39,7 +43,6 @@ body.light-text {
 
 .search-box {
     color: var(--search-text-color);
-    opacity: 0.75;
 }
 
 .search-box::placeholder {
@@ -71,7 +74,7 @@ body.light-text {
     position: fixed;
     bottom: 1.25rem;
     right: 1.25rem;
-    z-index: 100;
+    z-index: 99;
 }
 
 .sync-corner {

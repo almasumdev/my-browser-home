@@ -45,16 +45,38 @@ body {
   width: 100%;
   max-width: 1280px;
   margin: 0 auto;
-  padding: 1.5rem;
+  padding: 1.5rem 1.5rem 5rem;
   text-align: center;
   color: var(--color-text);
 }
 
-.container h1 {
-  font-size: 2rem;
-  margin-bottom: 1rem;
+:focus-visible {
+  outline: 2px solid #60a5fa;
+  outline-offset: 2px;
 }
 
-.container p {
-  font-size: 1rem;
+input:focus-visible {
+  outline-offset: 0;
+}
+
+@media (max-width: 480px) {
+  .container {
+    padding: 1rem 0.75rem 5rem;
+  }
+}
+
+@media (min-width: 1920px) and (min-height: 1000px) {
+  .container { zoom: 1.15; }
+}
+
+@media (min-width: 2400px) and (min-height: 1300px) {
+  .container { zoom: 1.35; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+  }
 }

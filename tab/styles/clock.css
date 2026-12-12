@@ -1,6 +1,5 @@
 /* ===== CLOCK ===== */
 .time-container {
-  min-width: 400px;
   margin-bottom: 1.5rem;
 }
 
@@ -10,17 +9,9 @@
   display: inline-block;
 }
 
-.digital-display::before {
-  content: '';
-  position: absolute;
-  top: 0; left: 0; right: 0; bottom: 0;
-  pointer-events: none;
-  animation: scanLines 2s linear infinite;
-}
-
 .time {
   font-family: 'Digital7', monospace;
-  font-size: clamp(2.8rem, 7vw, 5.5rem);
+  font-size: clamp(2.5rem, min(7vw, 11vh), 5.5rem);
   font-weight: bold;
   color: #00ff66;
   letter-spacing: 0.15em;
@@ -40,6 +31,14 @@
 @keyframes blink {
   0%, 50% { opacity: 1; }
   51%, 100% { opacity: 0.3; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .time .colon { animation: none; opacity: 1; }
+}
+
+@media (max-width: 480px) {
+  .digital-display { padding: 12px 8px; }
 }
 
 .date {

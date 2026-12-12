@@ -75,13 +75,13 @@ async function fetchShortcutFaviconOnSave(shortcutId) {
 }
 
 async function renderShortcuts() {
-  shortcutList.innerHTML = "";
   var shortcuts = await getShortcuts();
   var localLinks = await getShortcutLocalLinks();
   if (!Array.isArray(shortcuts)) shortcuts = [];
   shortcuts = shortcuts.filter(function (s) { return s && s.url; });
   if (typeof assignSyncPositions === "function") assignSyncPositions(shortcuts);
 
+  shortcutList.innerHTML = "";
   for (const [index, shortcut] of shortcuts.entries()) {
     const effectiveUrl = typeof getResolvedItemUrl === "function"
       ? getResolvedItemUrl(shortcut, localLinks)
@@ -147,7 +147,9 @@ async function renderShortcuts() {
     });
 
     const menuBtn = document.createElement("button");
+    menuBtn.type = "button";
     menuBtn.className = "shortcut-menu-btn";
+    menuBtn.setAttribute("aria-label", "Shortcut options");
     menuBtn.draggable = false;
     menuBtn.innerHTML = "⋮";
 
@@ -295,7 +297,8 @@ async function renderShortcuts() {
 }
 
 function addAddShortcutButton() {
-  const addShortcutButton = document.createElement("div");
+  const addShortcutButton = document.createElement("button");
+  addShortcutButton.type = "button";
   addShortcutButton.classList.add("shortcut-item", "add-shortcut-btn");
 
   const iconDiv = document.createElement("div");
