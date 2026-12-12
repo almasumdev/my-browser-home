@@ -2,8 +2,6 @@ const mailDropdownBtn = document.getElementById("mail-dropdown-btn");
 const mailDropdown = document.getElementById("mail-dropdown");
 const mailDropdownList = document.getElementById("mail-dropdown-list");
 const mailDropdownHeader = document.querySelector(".mail-dropdown-header");
-const MAIL_STORAGE_KEY = "mailShortcuts";
-const pendingMailImageRequests = {};
 const MAIL_SERVICE_ICON_OVERRIDES = {
     docs: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAABgCAMAAADVRocKAAAAV1BMVEUAAABAgP9DhvVBhvRChfRChfQZZ9FAivRDhfQZZ9JBhvRDhfNChfT///9ChfRChfVChfRChPNDhPRAgO9ChfRChPRAhvJChfRChfVBhfVChfVDhfRAgP9O/W5MAAAAHXRSTlMABGO73/9vGM//v2vv/9fbo4NbEOOzKNN7w/NzCOs5sLwAAAC5SURBVHgB7dS3FUJBFAPRhc8avPf0Xycxkd4ZPGgK0M2U3CfW63eDHKgkVm051hAKoxwFmDDOcQAJXRxgwiQOMCHHASAAQAscQAIAtMABIhBACxgAAgO0AAEgQEALAAACALTAASZwQAkcEAIHmJDvzIABAwYeD0wDGfhSgGfAgL/IgL/IgL/oJgO/AYgMGDBgwIABA7yZBOb5rhYSWOa7Wklgvcl3tE26Xcu4fU2Beofjic2fL+kDc1fZmn1XbYcA1AAAAABJRU5ErkJggg==",
     sheets: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAABgCAMAAADVRocKAAAAWlBMVEUAAABAv0A0p1I0qFMzqFM0qFMXgTc1qlU0qFMYgDg0qFM0p1M0qFP///+Z06k0qFM0qFM0p1M1p1Q1qFQwr1A0qVM1qFMzplM0qFM0qFM0p1I0qFMzqVJAn2C6RdwUAAAAHnRSTlMABGO73/9vGM//v2vv///X26ODWxDjsyjTe8PzcwhvOvRjAAAAv0lEQVR4Ae3TQQIBQQxE0YYUBQAA978my9lNpAWof4G3+uUTU51ur2+OUGINhuaLQWFkzhgTxuaNMaHnB2LCxA/EBHsMILIBIhsgsgEiGyCyASIbILIBIhsgsgEiGyCyASIbILIBIhsg0gC/YJUJECBAwLOBqTMB3w5Yo9n03swaCRBQD2g0AfrgUwEBOllAOAECBAgQIECAv3krsLCqlq3AyqpatwKbrVW0K+3thxbuMCiOOsfT2SIdLtfygakbsF6H8/pufmQAAAAASUVORK5CYII="
@@ -33,34 +31,6 @@ document.addEventListener("keydown", (e) => {
         closeDropdown();
     }
 });
-
-async function getMailShortcuts() {
-    return await new Promise(function (resolve) {
-        chrome.storage.local.get(MAIL_STORAGE_KEY, function (result) {
-            if (result && result[MAIL_STORAGE_KEY] !== undefined) {
-                resolve(result[MAIL_STORAGE_KEY]);
-                return;
-            }
-            try {
-                var raw = localStorage.getItem(MAIL_STORAGE_KEY);
-                resolve(raw ? JSON.parse(raw) : []);
-            } catch (e) {
-                resolve([]);
-            }
-        });
-    }) || [];
-}
-
-async function setMailShortcuts(val) {
-    await new Promise(function (resolve) {
-        var next = {};
-        next[MAIL_STORAGE_KEY] = val;
-        chrome.storage.local.set(next, function () {
-            try { localStorage.setItem(MAIL_STORAGE_KEY, JSON.stringify(val)); } catch (e) {}
-            resolve();
-        });
-    });
-}
 
 async function renderMailList() {
     const normalized = await normalizeMailShortcuts(await getMailShortcuts());
@@ -114,104 +84,6 @@ function getMailServiceDefinitions(prefix) {
             href: prefix + service.targetUrl
         };
     });
-}
-
-function isRenderableMailImageUrl(image) {
-    if (!image) return false;
-
-    if (
-        image.indexOf("data:") === 0 ||
-        image.indexOf("blob:") === 0 ||
-        image.indexOf("chrome-extension://") === 0 ||
-        image.indexOf("/") === 0
-    ) {
-        return true;
-    }
-
-    return false;
-}
-
-function isRemoteMailImageUrl(image) {
-    if (!image) return false;
-
-    try {
-        var parsed = new URL(image);
-        return parsed.protocol === "https:" && /(^|\.)googleusercontent\.com$/i.test(parsed.hostname);
-    } catch (e) {
-        return false;
-    }
-}
-
-function blobToDataUrl(blob) {
-    return new Promise(function (resolve, reject) {
-        var reader = new FileReader();
-        reader.onloadend = function () {
-            resolve(typeof reader.result === "string" ? reader.result : "");
-        };
-        reader.onerror = function () {
-            reject(new Error("Failed to read mail image blob"));
-        };
-        reader.readAsDataURL(blob);
-    });
-}
-
-function fetchMailImageDataUrl(image) {
-    if (!isRemoteMailImageUrl(image)) return Promise.resolve("");
-    if (pendingMailImageRequests[image]) return pendingMailImageRequests[image];
-
-    pendingMailImageRequests[image] = fetch(image, { cache: "force-cache" })
-        .then(function (response) {
-            if (!response.ok) throw new Error("Failed to fetch mail image");
-            return response.blob();
-        })
-        .then(blobToDataUrl)
-        .catch(function () {
-            return "";
-        })
-        .then(function (result) {
-            delete pendingMailImageRequests[image];
-            return result;
-        }, function (error) {
-            delete pendingMailImageRequests[image];
-            throw error;
-        });
-
-    return pendingMailImageRequests[image];
-}
-
-async function normalizeMailShortcut(mail) {
-    if (!mail || typeof mail !== "object") return mail;
-
-    var next = Object.assign({}, mail);
-    var image = typeof next.image === "string" ? next.image.trim() : "";
-
-    if (!image || isRenderableMailImageUrl(image)) {
-        next.image = image;
-        return { item: next, changed: image !== (mail.image || "") };
-    }
-
-    if (!isRemoteMailImageUrl(image)) {
-        next.image = "";
-        return { item: next, changed: true };
-    }
-
-    var dataUrl = await fetchMailImageDataUrl(image);
-    next.image = dataUrl || "";
-    return { item: next, changed: next.image !== image };
-}
-
-async function normalizeMailShortcuts(mails) {
-    var items = Array.isArray(mails) ? mails : [];
-    var changed = false;
-    var normalized = [];
-
-    for (var i = 0; i < items.length; i++) {
-        var result = await normalizeMailShortcut(items[i]);
-        normalized.push(result.item);
-        if (result.changed) changed = true;
-    }
-
-    return { items: normalized, changed: changed };
 }
 
 function createAccountAvatar(name, email, image) {
@@ -331,54 +203,8 @@ function wireMailDragReorder(li, idx) {
 }
 
 async function scanAccountChooserPageAndSave() {
-    try {
-        const response = await fetch("https://accounts.google.com/AccountChooser?continue=https://mail.google.com");
-        const htmlText = await response.text();
-        const parser = new DOMParser();
-        const doc = parser.parseFromString(htmlText, 'text/html');
-
-        const elements = doc.querySelectorAll('.VV3oRb.YZVTmd.SmR8');
-
-        const result = Array.from(elements).map(el => {
-            const nameEl = el.querySelector('.pGzURd');
-            const emailEl = el.querySelector('.yAlK0b');
-            const imgEl = el.querySelector('img');
-
-            if (nameEl && emailEl && imgEl) {
-                return {
-                    name: nameEl.textContent.trim(),
-                    email: emailEl.getAttribute('data-email') || emailEl.textContent.trim(),
-                    image: imgEl.getAttribute('src')
-                };
-            }
-            return null;
-        }).filter(Boolean);
-
-        if (result.length > 0) {
-            // Preserve user-reordered list: existing accounts keep their order,
-            // newly discovered ones append at the end.
-            var existing = await getMailShortcuts();
-            if (!Array.isArray(existing)) existing = [];
-            var byEmail = {};
-            for (var ri = 0; ri < result.length; ri++) byEmail[result[ri].email] = result[ri];
-            var merged = [];
-            var seen = {};
-            for (var ei = 0; ei < existing.length; ei++) {
-                var em = existing[ei] && existing[ei].email;
-                if (em && byEmail[em]) {
-                    // Refresh name/image from latest scan but keep position
-                    merged.push(byEmail[em]);
-                    seen[em] = true;
-                }
-            }
-            for (var ri2 = 0; ri2 < result.length; ri2++) {
-                if (!seen[result[ri2].email]) merged.push(result[ri2]);
-            }
-            var normalized = await normalizeMailShortcuts(merged);
-            await setMailShortcuts(normalized.items);
-            await renderMailList();
-        }
-    } catch (err) {}
+    var scan = await scanAccounts();
+    if (scan.status === "ok") await renderMailList();
 }
 
 if (mailDropdownHeader) {

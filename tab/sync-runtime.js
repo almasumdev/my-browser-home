@@ -67,6 +67,27 @@ async function buildSyncMergeState(remoteSnapshot, source) {
     };
 }
 
+// The merged tombstones plus any tombstone that was added (or made newer) in
+// storage after the merge read its snapshot. Tombstones the merge pruned for age
+// stay pruned: they are in the snapshot, so they are not added back.
+function unionTombstonesAddedSinceSnapshot(snapshotState, mergedState, currentState) {
+    var result = normalizeSyncTombstoneState(mergedState);
+    var snapshot = normalizeSyncTombstoneState(snapshotState);
+    var current = normalizeSyncTombstoneState(currentState);
+    for (var i = 0; i < SYNC_COLLECTION_KEYS.length; i++) {
+        var collectionKey = SYNC_COLLECTION_KEYS[i];
+        for (var id in current[collectionKey]) {
+            if (!current[collectionKey].hasOwnProperty(id)) continue;
+            var stamp = current[collectionKey][id];
+            var isNew = snapshot[collectionKey][id] === undefined || stamp > snapshot[collectionKey][id];
+            if (isNew && (result[collectionKey][id] === undefined || stamp > result[collectionKey][id])) {
+                result[collectionKey][id] = stamp;
+            }
+        }
+    }
+    return result;
+}
+
 async function applyMergedSyncState(mergeState, source) {
     source = source || "sync";
     var uiRefresh = buildSyncUiRefreshDetail({
@@ -117,7 +138,13 @@ async function applyMergedSyncState(mergeState, source) {
         bookmarkFolders: mergeState.mergedFolders,
         customBg: mergeState.mergedBg
     });
-    setDeletedSyncTombstones(mergeState.mergedDeletedState);
+    // Re-read the tombstones just before writing so one another page committed
+    // while this merge was running is not overwritten.
+    setDeletedSyncTombstones(unionTombstonesAddedSinceSnapshot(
+        mergeState.localDeletedState,
+        mergeState.mergedDeletedState,
+        getDeletedSyncTombstoneState()
+    ));
     logSyncEvent(source, "applied", {
         merged: mergedSummary,
         deleted: {
@@ -136,6 +163,9 @@ async function applyMergedSyncState(mergeState, source) {
 
 async function fbSaveAll() {
     if (!getSyncId()) return;
+    if (typeof commitAllDeferredSyncChanges === "function") commitAllDeferredSyncChanges();
+    var dirtySnapshotAt = Date.now();
+    setSyncIcon("syncing");
     syncId = getSyncId();
     docPath = getLegacySyncDocPath(syncId);
 
@@ -173,7 +203,7 @@ async function fbSaveAll() {
 
     if (writeOps.length === 0 && !applied.changed) {
         logSyncEvent("push", "noop", { reason: "no-item-writes" });
-        clearSyncDirty(["shortcuts", "bookmarks", "bookmarkFolders", "customBg"]);
+        clearSyncDirty(["shortcuts", "bookmarks", "bookmarkFolders", "customBg"], dirtySnapshotAt);
         setSyncIcon("synced");
         return;
     }
@@ -194,7 +224,7 @@ async function fbSaveAll() {
             bookmarks: bookmarkWrites.upserts.length + bookmarkWrites.tombstones.length,
             bookmarkFolders: folderWrites.upserts.length + folderWrites.tombstones.length
         });
-        clearSyncDirty(["shortcuts", "bookmarks", "bookmarkFolders", "customBg"]);
+        clearSyncDirty(["shortcuts", "bookmarks", "bookmarkFolders", "customBg"], dirtySnapshotAt);
         setSyncIcon("synced");
     } catch (e) {
         logSyncEvent("push", "error", {
@@ -213,11 +243,12 @@ async function fbLoadAll() {
         logSyncEvent("pull", "skip", { reason: "local-dirty" });
         return;
     }
+    var dirtySnapshotAt = Date.now();
     try {
         var remoteSnapshot = await loadRemoteSyncSnapshot(syncId);
         var mergeState = await buildSyncMergeState(remoteSnapshot, "pull");
         await applyMergedSyncState(mergeState, "pull");
-        clearSyncDirty(["shortcuts", "bookmarks", "bookmarkFolders", "customBg"]);
+        clearSyncDirty(["shortcuts", "bookmarks", "bookmarkFolders", "customBg"], dirtySnapshotAt);
         setSyncIcon("synced");
     } catch (e) {
         logSyncEvent("pull", "error", { docPath: docPath, message: e && e.message ? e.message : String(e) });
@@ -355,6 +386,15 @@ if (chrome && chrome.storage && chrome.storage.onChanged) {
 
 // === Icon & user ===
 function setSyncIcon(state) {
+    try {
+        localStorage.setItem("_syncState", state);
+        if (state === "synced") localStorage.setItem("_lastSyncedAt", String(Date.now()));
+    } catch (e) {}
+    try {
+        if (typeof window !== "undefined" && typeof window.dispatchEvent === "function" && typeof CustomEvent === "function") {
+            window.dispatchEvent(new CustomEvent("syncstatechange", { detail: { state: state } }));
+        }
+    } catch (e) {}
     var btn = document.getElementById("sync-btn");
     if (!btn) return;
     btn.classList.remove("synced", "error");

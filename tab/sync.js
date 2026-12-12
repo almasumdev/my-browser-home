@@ -159,10 +159,13 @@ function isSyncDirty(key) {
     return !!getPersistedSyncDirtyMap()[key];
 }
 
-function clearSyncDirty(keys) {
+// With maxStamp, a key is cleared only if its dirty stamp is not newer than it
+// (a change another page marked dirty after the sync started stays dirty).
+function clearSyncDirty(keys, maxStamp) {
     if (!Array.isArray(keys)) return;
     var persisted = getPersistedSyncDirtyMap();
     for (var i = 0; i < keys.length; i++) {
+        if (typeof maxStamp === "number" && Math.max(persisted[keys[i]] || 0, syncDirty[keys[i]] || 0) > maxStamp) continue;
         delete syncDirty[keys[i]];
         delete persisted[keys[i]];
     }
@@ -293,6 +296,7 @@ async function applyRemoteDocData(d, source) {
     }
 
     lastSeenRemoteRevision = getRemoteRevisionFromDoc(d);
+    var dirtySnapshotAt = Date.now();
 
     var local = (await syncGet("shortcuts")) || [];
     var localBookmarks = (await syncGet("bookmarks")) || [];
@@ -344,7 +348,7 @@ async function applyRemoteDocData(d, source) {
     var mergedAfter = JSON.stringify({ s: merged, b: mergedBookmarks, f: mergedFolders, bg: mergedBg, d: mergedDeleted });
     if (localBefore === mergedAfter) {
         logSyncEvent(source, "noop", { docPath: docPath, merged: mergedSummary, reason: "already-current" });
-        clearSyncDirty(["shortcuts", "bookmarks", "bookmarkFolders", "customBg"]);
+        clearSyncDirty(["shortcuts", "bookmarks", "bookmarkFolders", "customBg"], dirtySnapshotAt);
         setSyncIcon("synced");
         return false;
     }
@@ -361,7 +365,7 @@ async function applyRemoteDocData(d, source) {
         bookmarkFolders: mergedDeleted
     });
     logSyncEvent(source, "applied", { docPath: docPath, merged: mergedSummary, deleted: Object.keys(mergedDeleted).sort() });
-    clearSyncDirty(["shortcuts", "bookmarks", "bookmarkFolders", "customBg"]);
+    clearSyncDirty(["shortcuts", "bookmarks", "bookmarkFolders", "customBg"], dirtySnapshotAt);
     setSyncIcon("synced");
     dispatchSyncUiRefresh(uiRefresh);
     return true;
