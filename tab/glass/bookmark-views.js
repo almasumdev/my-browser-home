@@ -642,7 +642,8 @@ function createBookmarkForm(container, o) {
   var mode = o.mode === 'edit' ? 'edit' : 'add';
   var prefill = o.prefill || {};
   var kind = mode === 'add' && (o.mode === 'folder' || prefill.kind === 'folder') ? 'folder' : 'bookmark';
-  var toastBox = o.toastContainer || container;
+  /* undefined means inside the form's container, null means the page toast */
+  var toastBox = o.toastContainer !== undefined ? o.toastContainer : container;
   var editId = o.id || null;
   var originalFolderId = null;
   var saving = false;
@@ -1011,7 +1012,9 @@ function createBookmarkBrowser(container, opts) {
   var host = opts.host === 'panel' ? 'panel' : 'popup';
   var rootHeader = opts.rootHeader !== false;
   var showPlus = opts.showAddButton !== undefined ? !!opts.showAddButton : host === 'popup';
-  var toastBox = opts.toastContainer || container;
+  /* The panel keeps its toasts inside the panel. A popup uses the page toast (null), so Undo still shows after the
+     popup closes. */
+  var toastBox = opts.toastContainer || (host === 'panel' ? container : null);
 
   container.classList.add('bv-browser', 'bv-browser--' + host);
   var headSlot = gEl('div', 'bv-headslot');

@@ -136,29 +136,7 @@ function assertSafeSavedLinks(url, localUrl) {
     }
 }
 
-// === Delete (immediate, kept until the cleanup stage) ===
-async function deleteBookmarkById(bookmarkId) {
-    var all = await getBookmarks();
-    if (!Array.isArray(all)) all = [];
-
-    var deleted = null;
-    for (var i = 0; i < all.length; i++) {
-        if (all[i] && all[i].id === bookmarkId) {
-            deleted = all.splice(i, 1)[0];
-            break;
-        }
-    }
-    if (!deleted) return false;
-
-    var now = Date.now();
-    addDeletedTombstones("bookmarks", [deleted.id], now);
-    normalizeScopedItems(all, "folderId", deleted.folderId || null, now);
-    await clearBookmarkLocalLink(deleted.id);
-    if (typeof removeSavedItemFaviconRecord === "function") await removeSavedItemFaviconRecord(deleted.id);
-    await setBookmarks(all);
-    return true;
-}
-
+// === Folder delete rules ===
 // Applies today's folder delete rules to the arrays in place: the folder and its
 // subfolders go, and every bookmark inside them moves to the deleted folder's
 // parent. Returns a plan (with the data needed to undo it), or null when the
@@ -229,22 +207,6 @@ function applyFolderDeleteLocally(folderId, allFolders, allBookmarks, now) {
         remainingFolders: remainingFolders,
         moved: moved
     };
-}
-
-async function deleteFolderById(folderId) {
-    var allFolders = await getFolders();
-    if (!Array.isArray(allFolders)) allFolders = [];
-    var allBookmarks = await getBookmarks();
-    if (!Array.isArray(allBookmarks)) allBookmarks = [];
-
-    var now = Date.now();
-    var plan = applyFolderDeleteLocally(folderId, allFolders, allBookmarks, now);
-    if (!plan) return false;
-
-    addDeletedTombstones("bookmarkFolders", plan.subtreeIds, now);
-    await setFolders(plan.remainingFolders);
-    if (plan.moved.length > 0) await setBookmarks(allBookmarks);
-    return true;
 }
 
 async function repairBookmarkHierarchy() {

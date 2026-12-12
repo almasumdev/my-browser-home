@@ -62,6 +62,67 @@ body[data-glass="light"] { --veil: rgba(244, 247, 251, .42); }
 .panel-tab:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 @media (max-width: 359px) { .panel-tab { font-size: 12.5px; } }
 
+/* ===== Bookmarks and Accounts tabs ===== */
+#panel-bookmarks { display: flex; flex-direction: column; gap: 8px; }
+.pbm-card { flex: none; border-radius: var(--r-pop); }
+/* The list and the results fill what is left and scroll inside. A short panel scrolls as a whole instead. */
+.pbm-list, .pbm-results { flex: 1 1 auto; min-height: 220px; display: flex; flex-direction: column; overflow: hidden; }
+.pbm--editing .pbm-list { min-height: 0; }
+.pbm-list .bv-viewslot { flex: 1 1 auto; }
+
+/* This page */
+.pbm-page { padding: 12px; }
+.pbm-page-row { display: flex; align-items: center; gap: 12px; min-height: 40px; }
+.pbm-fav {
+  flex: none; display: inline-flex; align-items: center; justify-content: center;
+  width: 36px; height: 36px; border-radius: 10px; overflow: hidden; background: var(--sel); color: var(--t2);
+}
+.pbm-fav img { display: block; width: 24px; height: 24px; border-radius: 5px; object-fit: contain; }
+.pbm-page-text { flex: 1 1 auto; min-width: 0; }
+.pbm-page-title, .pbm-page-sub { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pbm-page-title { font: 600 14px/20px var(--font); color: var(--t1); }
+.pbm-page-sub { font: 400 13px/18px var(--font); color: var(--t2); }
+.pbm-page-sub--wrap { white-space: normal; }
+.pbm-page-act { flex: none; display: flex; align-items: center; gap: 4px; }
+.pbm-saved { display: inline-flex; align-items: center; gap: 6px; padding: 0 4px; font: 600 13px/18px var(--font); color: var(--ok); }
+.pbm-paste { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
+.pbm-paste-hint { margin: 10px 2px 0; }
+.pbm-skel-fav { flex: none; width: 36px; height: 36px; border-radius: 10px; }
+.pbm-skel-line { height: 12px; border-radius: 6px; }
+.pbm-skel-line--a { width: 60%; margin: 3px 0 7px; }
+.pbm-skel-line--b { width: 35%; }
+
+/* Search field: a pill, with the add button beside it */
+.pbm-searchbar { flex: none; display: flex; align-items: center; gap: 8px; }
+.pbm-search {
+  flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 6px 0 14px;
+  border: 1px solid var(--field-bd); border-radius: 999px; background: var(--field); color: var(--t2);
+  transition: border-color var(--t-hover), box-shadow var(--t-hover);
+}
+.pbm-search:focus-within { border-color: var(--ring); box-shadow: 0 0 0 3px var(--ring-wash); }
+.pbm-search > .g-ico { flex: none; }
+.pbm-search-input {
+  flex: 1 1 auto; min-width: 0; height: 100%; padding: 0; border: 0; outline: 0; background: transparent;
+  color: var(--t1); font: 400 14px/20px var(--font);
+}
+.pbm-search-input::placeholder { color: var(--t2); opacity: .85; }
+.pbm-search-input::-webkit-search-cancel-button { display: none; }
+.pbm-search-clear {
+  flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px;
+  padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--t2); cursor: pointer;
+}
+.pbm-search-clear:hover { background: var(--hover); color: var(--t1); }
+.pbm-search-clear:focus-visible { outline: 2px solid var(--ring); outline-offset: 0; }
+.pbm-add { width: 40px; height: 40px; border-radius: 50%; }
+.pbm-searchbar[hidden], .pbm-add[hidden], .pbm-search-clear[hidden] { display: none; }
+
+/* Search results */
+.pbm-results .g-section-label { flex: none; padding: 14px 16px 4px; }
+.pbm-results-list { flex: 1 1 auto; min-height: 0; padding: 0 8px 8px; }
+
+/* Accounts */
+.pacc-card { display: flex; flex-direction: column; overflow: hidden; border-radius: var(--r-pop); }
+
 /* ===== Backgrounds tab ===== */
 #panel-backgrounds { display: flex; flex-direction: column; gap: 8px; }
 .bg-skeleton { display: flex; flex-direction: column; gap: 8px; }
