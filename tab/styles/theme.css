@@ -48,3 +48,48 @@ body.light-text {
 .search-box::placeholder {
     color: var(--search-placeholder-text-color);
 }
+
+/* Backgrounds button: bottom right, opens the side panel on Backgrounds. */
+#open-backgrounds.g-bg-btn {
+    position: fixed;
+    right: 16px;
+    bottom: 16px;
+    z-index: 30;
+    width: 40px;
+    height: 40px;
+    padding: 0;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background var(--t-hover);
+}
+
+#open-backgrounds.g-bg-btn:hover {
+    background: linear-gradient(var(--hover), var(--hover)), var(--g-sheen), var(--g-tint);
+}
+
+#open-backgrounds.g-bg-btn:active {
+    background: linear-gradient(var(--press), var(--press)), var(--g-sheen), var(--g-tint);
+}
+
+#open-backgrounds.g-bg-btn:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+}
+
+@media (max-width: 900px) {
+    #open-backgrounds.g-bg-btn {
+        width: 44px;
+        height: 44px;
+    }
+}
+
+@media (min-width: 1920px) and (min-height: 1000px) {
+    #open-backgrounds.g-bg-btn { zoom: 1.1; }
+}
+
+@media (min-width: 2400px) and (min-height: 1300px) {
+    #open-backgrounds.g-bg-btn { zoom: 1.25; }
+}
