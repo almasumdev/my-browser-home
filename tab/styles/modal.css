@@ -1,183 +1,162 @@
-.modal {
-  display: none;
+/*
+ * Shortcut dialog (Glass, spec 5.8).
+ * #shortcut-scrim and #shortcut-dialog are siblings, so the dialog's backdrop blur is not nested in the
+ * scrim's. shortcuts.js shows and hides both. Shared pieces (.g-field, .g-btn, .g-error, ...) are in glass.css.
+ */
+
+.g-scrim {
   position: fixed;
-  top: 0;
-  left: 0;
-  width: 100vw;
-  height: 100vh;
-  background: rgba(0, 0, 0, 0.6);
-  justify-content: center;
-  align-items: center;
-  z-index: 999;
+  inset: 0;
+  z-index: 90;
+  background: var(--scrim);
+  -webkit-backdrop-filter: blur(2px);
+  backdrop-filter: blur(2px);
+  animation: g-fade var(--t-pop) var(--ease-out);
 }
 
-.modal-content {
-  position: relative;
-  background-color: #1e293b;
-  padding: 2rem;
-  border-radius: 16px;
-  box-shadow: 0 15px 35px rgba(0, 0, 0, 0.5);
-  width: 90%;
-  max-width: 420px;
-  text-align: center;
-  color: var(--color-text);
-  animation: fadeIn 0.3s ease-out;
+.g-scrim[hidden],
+.g-dialog[hidden] {
+  display: none;
 }
 
-.modal-content h4 {
-  margin-top: 0;
-  margin-bottom: 1rem;
-  font-size: 1.3rem;
-  font-weight: 600;
+/* Centred without transform, so the open animation cannot undo it */
+.g-dialog {
+  position: fixed;
+  inset: 0;
+  z-index: 91;
+  margin: auto;
+  width: min(var(--dialog-w), calc(100% - 24px));
+  height: fit-content;
+  max-height: calc(100% - 48px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: var(--r-dialog);
+  color: var(--t1);
+  font: 400 14px/20px var(--font);
 }
 
+.g-dialog.g-in {
+  animation: g-pop var(--t-pop) var(--ease-out);
+}
 
-.modal-close {
-  position: absolute;
-  top: 12px;
-  right: 12px;
-  width: 32px;
-  height: 32px;
-  font-size: 1.3rem;
-  background: rgba(255, 255, 255, 0.1);
-  color: white;
-  border: none;
-  border-radius: 50%;
-  cursor: pointer;
+.g-dialog:focus {
+  outline: none;
+}
+
+.g-dialog-head {
+  flex: none;
   display: flex;
   align-items: center;
-  justify-content: center;
-  transition: background 0.3s ease;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 20px 16px 4px 24px;
 }
 
-.modal-close:hover {
-  background: #f87171;
+.g-dialog-title {
+  margin: 0;
+  font: 600 18px/24px var(--font);
+  letter-spacing: -0.01em;
+  color: var(--t1);
 }
 
+.g-dialog-form {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0;
+}
 
-.modal-close:hover {
-  background: #f87171;
-  color: white;
+.g-dialog-body {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 12px 24px 8px;
+}
+
+.g-dialog-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 24px 24px;
+}
+
+/* Cancel reads as plain text next to the filled Save */
+#shortcut-cancel {
+  background: transparent;
   border-color: transparent;
 }
 
-@keyframes fadeIn {
-  from {
-    opacity: 0;
-    transform: scale(0.98);
-  }
-
-  to {
-    opacity: 1;
-    transform: scale(1);
-  }
+#shortcut-save {
+  min-width: 96px;
 }
 
-.my-form {
+/* An inline error: alert icon, then the message */
+.g-dialog .g-error:not([hidden]) {
   display: flex;
-  flex-direction: column;
-  gap: 0.75rem;
-  margin-top: 1rem;
+  align-items: flex-start;
+  gap: 6px;
 }
 
-.my-form input {
-  padding: 0.75rem 1rem;
-  border: none;
-  border-radius: 10px;
-  outline: none;
-  background-color: rgba(255, 255, 255, 0.08);
-  color: white;
-  font-size: 1rem;
+.g-dialog .g-error svg {
+  flex: none;
+  margin-top: 2px;
 }
 
-.my-form button {
-  width: 100%;
-  padding: 0.6rem 1.2rem;
-  background-color: #2563eb;
-  color: white;
-  border: none;
-  border-radius: 10px;
-  cursor: pointer;
-  font-size: 1rem;
-  font-weight: 500;
-  transition: background 0.3s ease;
-}
-
-.my-form button:hover {
-  background-color: #1d4ed8;
-}
-
-#shortcut-dialog .modal-content {
-  text-align: center;
-}
-
-#shortcut-dialog input {
-  padding: 0.75rem 1rem;
-  border: none;
-  border-radius: 10px;
-  outline: none;
-  background-color: rgba(255, 255, 255, 0.08);
-  color: white;
-  font-size: 1rem;
-}
-
-#shortcut-dialog button[type="submit"] {
-  width: 100%;
-  padding: 0.6rem 1.2rem;
-  background-color: #2563eb;
-  color: white;
-  border: none;
-  border-radius: 10px;
-  cursor: pointer;
-  font-size: 1rem;
-  font-weight: 500;
-  transition: background 0.3s ease;
-}
-
-#shortcut-dialog button[type="submit"]:hover {
-  background-color: #1d4ed8;
-}
-
-.name-input-wrapper {
-  position: relative;
-  width: 100%;
-}
-
-.name-input-wrapper input {
-  width: 100%;
-  padding-right: 2.5rem;
-  padding-left: 1rem;
-  padding-top: 0.75rem;
-  padding-bottom: 0.75rem;
-  border: none;
-  border-radius: 10px;
-  outline: none;
-  background-color: rgba(255, 255, 255, 0.08);
-  color: white;
-  font-size: 1rem;
-  font-family: inherit;
-}
-
+/* Use name from link */
 #sync-name-btn {
-  position: absolute;
-  right: 0.75rem;
-  top: 50%;
-  transform: translateY(-50%);
-  background: none;
-  border: none;
-  color: rgba(255, 255, 255, 0.7);
-  font-size: 1.1rem;
-  cursor: pointer;
-  opacity: 0.6;
-  padding: 0;
-  line-height: 1;
-  height: 1.2rem;
-  width: 1.2rem;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  color: var(--t1);
 }
 
-#sync-name-btn:hover {
-  opacity: 1;
+/* Saving: the button keeps its width and shows a spinner */
+.g-dialog .g-btn:disabled .g-spin {
+  flex: none;
+}
+
+/* 600 and below: a tall sheet with a grabber (added by gOpenSurface). Cancel and Save share the footer. */
+.g-dialog.g-sheet {
+  top: 12px !important;
+  height: auto;
+  margin: 0;
+}
+
+.g-dialog.g-sheet.g-in {
+  animation: g-up var(--t-sheet) var(--ease-out);
+}
+
+.g-dialog.g-sheet .g-dialog-head {
+  padding-top: 4px;
+}
+
+.g-dialog.g-sheet .g-dialog-foot {
+  border-top: 1px solid var(--line);
+  padding: 12px 16px calc(12px + env(safe-area-inset-bottom));
+}
+
+.g-dialog.g-sheet .g-dialog-foot .g-btn {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+@media (max-width: 600px) {
+  .g-dialog-body {
+    padding-left: 20px;
+    padding-right: 20px;
+  }
+
+  .g-dialog-head {
+    padding-left: 20px;
+  }
+}
+
+/* UI zoom on big screens, like the bar and #glass-layer in tokens.css */
+@media (min-width: 1920px) and (min-height: 1000px) {
+  .g-dialog { zoom: 1.1; }
+}
+
+@media (min-width: 2400px) and (min-height: 1300px) {
+  .g-dialog { zoom: 1.25; }
 }

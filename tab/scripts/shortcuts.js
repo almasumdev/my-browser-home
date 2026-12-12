@@ -1,4 +1,5 @@
 const shortcutList = document.getElementById("shortcut-grid");
+const shortcutScrim = document.getElementById("shortcut-scrim");
 const shortcutDialog = document.getElementById("shortcut-dialog");
 const shortcutForm = document.getElementById("shortcut-form");
 const shortcutNameInput = document.getElementById("shortcut-name");
@@ -6,9 +7,66 @@ const shortcutUrlInput = document.getElementById("shortcut-url");
 const shortcutLocalUrlInput = document.getElementById("shortcut-local-url");
 const shortcutTitle = document.getElementById("shortcut-dialog-title");
 const closeShortcutDialog = document.getElementById("close-shortcut-dialog");
+const shortcutCancelBtn = document.getElementById("shortcut-cancel");
+const shortcutSaveBtn = document.getElementById("shortcut-save");
 const syncNameBtn = document.getElementById("sync-name-btn");
+const shortcutUrlError = document.getElementById("shortcut-url-error");
+const shortcutNameError = document.getElementById("shortcut-name-error");
+const shortcutLocalError = document.getElementById("shortcut-local-error");
+const shortcutUrlHint = document.getElementById("shortcut-url-hint");
+const shortcutLocalHint = document.getElementById("shortcut-local-hint");
 
 let editingShortcut = null;
+let shortcutSaving = false;
+
+var SHORTCUT_MSG_LINK_EMPTY = "Add a link, like https://example.com.";
+var SHORTCUT_MSG_LINK_SCHEME = "Start the link with https:// so it opens.";
+var SHORTCUT_MSG_NAME_EMPTY = "Add a name, or press Use name from link.";
+var SHORTCUT_MSG_LOCAL_SCHEME = "This link type isn't supported. Use a link that starts with http or https.";
+var SHORTCUT_MSG_NO_UNDO = "Couldn't undo. It was already removed.";
+
+/* ===== Opening a shortcut ===== */
+
+function openShortcutInNewTab(shortcut, url) {
+  if (typeof openSavedItemInNewTab === "function") {
+    openSavedItemInNewTab("shortcut", shortcut.id, url);
+  } else if (isSafeNavigationUrl(url)) {
+    window.open(url, "_blank");
+  }
+}
+
+/* ===== Undo handles ===== */
+
+// Wraps a store handle for gToast. When Undo is not possible (already committed, or the item was
+// deleted on another computer meanwhile) it says so in a new toast. The grid is redrawn either way.
+function wrapShortcutUndoHandle(handle) {
+  return {
+    commit: function () { return handle.commit(); },
+    isDone: function () { return handle.isDone(); },
+    undo: async function () {
+      var ok = false;
+      try { ok = (await handle.undo()) === true; } catch (e) { ok = false; }
+      await renderShortcuts();
+      refreshShortcutFavicons();
+      if (!ok) gToast({ text: SHORTCUT_MSG_NO_UNDO });
+      return ok;
+    }
+  };
+}
+
+async function deleteShortcutWithUndo(shortcut) {
+  var handle = await softDeleteShortcut(shortcut.id);
+  await renderShortcuts();
+  refreshShortcutFavicons();
+  if (!handle) return;
+  gToast({
+    text: "Deleted " + (handle.label || shortcut.name),
+    icon: "trash",
+    handle: wrapShortcutUndoHandle(handle)
+  });
+}
+
+/* ===== The tiles ===== */
 
 async function renderShortcuts() {
   var shortcuts = await getShortcuts();
@@ -58,11 +116,7 @@ async function renderShortcuts() {
     link.addEventListener("click", function (e) {
       e.preventDefault();
       if (e.metaKey || e.ctrlKey) {
-        if (typeof openSavedItemInNewTab === "function") {
-          openSavedItemInNewTab("shortcut", shortcut.id, effectiveUrl || shortcut.url);
-        } else if (isSafeNavigationUrl(effectiveUrl || shortcut.url)) {
-          window.open(effectiveUrl || shortcut.url, "_blank");
-        }
+        openShortcutInNewTab(shortcut, effectiveUrl || shortcut.url);
         return;
       }
       if (typeof openSavedItemInCurrentTab === "function") {
@@ -75,77 +129,27 @@ async function renderShortcuts() {
       if (e.button !== 1) return;
       e.preventDefault();
       e.stopPropagation();
-      if (typeof openSavedItemInNewTab === "function") {
-        openSavedItemInNewTab("shortcut", shortcut.id, effectiveUrl || shortcut.url);
-      } else if (isSafeNavigationUrl(effectiveUrl || shortcut.url)) {
-        window.open(effectiveUrl || shortcut.url, "_blank");
-      }
+      openShortcutInNewTab(shortcut, effectiveUrl || shortcut.url);
     });
 
     const menuBtn = document.createElement("button");
     menuBtn.type = "button";
     menuBtn.className = "shortcut-menu-btn";
     menuBtn.setAttribute("aria-label", "Shortcut options");
+    menuBtn.setAttribute("aria-haspopup", "menu");
+    menuBtn.setAttribute("aria-expanded", "false");
     menuBtn.draggable = false;
-    menuBtn.innerHTML = "⋮";
+    menuBtn.appendChild(gIcon("more-vertical", 16));
 
-    const menu = document.createElement("div");
-    menu.className = "shortcut-menu";
-    menu.innerHTML = `
-      <button class="edit-btn">Edit</button>
-      <button class="delete-btn">Delete</button>
-    `;
-
-    menuBtn.onclick = (e) => {
+    menuBtn.addEventListener("click", function (e) {
       e.stopPropagation();
-      closeAllMenus();
-      menu.style.display = "flex";
-    };
-
-    menu.querySelector(".edit-btn").onclick = () => {
-      shortcutNameInput.value = shortcut.name;
-      shortcutUrlInput.value = shortcut.url;
-      if (shortcutLocalUrlInput && typeof primeLocalUrlInput === "function") {
-        primeLocalUrlInput(
-          shortcutLocalUrlInput,
-          shortcut.url,
-          typeof getLocalLinkValue === "function" ? getLocalLinkValue(localLinks, shortcut.id) : ""
-        );
-      }
-      shortcutTitle.textContent = "Edit Shortcut";
-      editingShortcut = shortcut.id;
-      shortcutDialog.style.display = "flex";
-      menu.style.display = "none";
-      syncNameBtn.style.display = "inline";
-    };
-
-    menu.querySelector(".delete-btn").onclick = async () => {
-      var all = await getShortcuts();
-      if (!Array.isArray(all)) all = [];
-      var deleted = null;
-      for (var idx = 0; idx < all.length; idx++) {
-        if (all[idx] && all[idx].id === shortcut.id) {
-          deleted = all.splice(idx, 1)[0];
-          break;
-        }
-      }
-      // Track tombstone for sync conflict resolution
-      if (deleted && deleted.id) {
-        var now = Date.now();
-        if (typeof addDeletedSyncTombstones === "function") addDeletedSyncTombstones("shortcuts", [deleted.id], now);
-        if (typeof assignSyncPositions === "function") assignSyncPositions(all);
-      } else {
-        return;
-      }
-      await setShortcuts(all);
-      await clearShortcutLocalLink(deleted.id);
-      if (typeof removeSavedItemFaviconRecord === "function") await removeSavedItemFaviconRecord(deleted.id);
-      renderShortcuts();
-    };
+      openShortcutMenu(menuBtn, div, shortcut, effectiveUrl || shortcut.url);
+    });
 
     var dragCounter = 0;
 
     div.addEventListener("dragstart", (e) => {
+      gDisarmAll();
       e.dataTransfer.effectAllowed = "move";
       e.dataTransfer.setData("text/plain", String(index));
       div.classList.add("dragging");
@@ -225,7 +229,6 @@ async function renderShortcuts() {
 
     div.appendChild(link);
     div.appendChild(menuBtn);
-    div.appendChild(menu);
     shortcutList.appendChild(div);
   }
 
@@ -243,7 +246,7 @@ function addAddShortcutButton() {
 
   const textDiv = document.createElement("div");
   textDiv.className = "add-text";
-  textDiv.textContent = "Add Shortcut";
+  textDiv.textContent = "Add shortcut";
 
   addShortcutButton.appendChild(iconDiv);
   addShortcutButton.appendChild(textDiv);
@@ -271,115 +274,278 @@ function addAddShortcutButton() {
   });
 
   addShortcutButton.addEventListener("click", () => {
-    editingShortcut = null;
-    shortcutForm.reset();
-    shortcutTitle.textContent = "Add Shortcut";
-    shortcutDialog.style.display = "flex";
-    shortcutNameInput.dataset.manualEdit = "";
-    if (shortcutLocalUrlInput && typeof primeLocalUrlInput === "function") {
-      primeLocalUrlInput(shortcutLocalUrlInput, shortcutUrlInput.value, "");
-    }
-    syncNameBtn.style.display = "none";
+    openShortcutDialog({ shortcut: null, localLink: "", trigger: addShortcutButton });
   });
 
   shortcutList.appendChild(addShortcutButton);
 }
 
-function closeAllMenus() {
-  document.querySelectorAll(".shortcut-menu").forEach(menu => {
-    menu.style.display = "none";
+/* ===== The tile menu ===== */
+
+function openShortcutMenu(menuBtn, tile, shortcut, url) {
+  var site = "";
+  try { site = new URL(url).hostname.replace(/^www\./, ""); } catch (e) { site = ""; }
+
+  var el = gMenu({
+    trigger: menuBtn,
+    anchorRect: tile.getBoundingClientRect(),
+    align: "beside",
+    width: 220,
+    sheetTitle: shortcut.name,
+    sheetSubtitle: site,
+    items: [
+      {
+        icon: "external-link",
+        label: "Open in new tab",
+        onSelect: function () { openShortcutInNewTab(shortcut, url); }
+      },
+      {
+        icon: "pencil",
+        label: "Edit",
+        onSelect: function () { startEditShortcut(shortcut.id, menuBtn); }
+      },
+      {
+        icon: "trash-2",
+        label: "Delete",
+        danger: true,
+        separatorBefore: true,
+        onSelect: function () { deleteShortcutWithUndo(shortcut); }
+      }
+    ]
+  });
+  el.classList.add("shortcut-menu");
+}
+
+async function startEditShortcut(shortcutId, trigger) {
+  var all = await getShortcuts();
+  if (!Array.isArray(all)) all = [];
+  var found = null;
+  for (var i = 0; i < all.length; i++) {
+    if (all[i] && all[i].id === shortcutId) { found = all[i]; break; }
+  }
+  if (!found) {
+    await renderShortcuts();
+    return;
+  }
+  var localLinks = await getShortcutLocalLinks();
+  openShortcutDialog({
+    shortcut: found,
+    localLink: typeof getLocalLinkValue === "function" ? getLocalLinkValue(localLinks, found.id) : "",
+    trigger: trigger
   });
 }
 
-shortcutForm.onsubmit = async (e) => {
+/* ===== Link checks ===== */
+
+// "youtube.com" becomes "https://youtube.com". Anything that already has a scheme is left alone.
+// "localhost:3000" is a host and a port, not a scheme.
+function normalizeShortcutLink(raw) {
+  var v = String(raw || "").trim();
+  if (!v) return { value: "", added: false };
+  var hasScheme = /^[a-z][a-z0-9+.\-]*:/i.test(v) && !/^[^\s\/?#:@]+:\d+(?:[\/?#]|$)/.test(v);
+  if (hasScheme) return { value: v, added: false };
+  return { value: "https://" + v, added: true };
+}
+
+// Returns {ok, url, empty}. strictBare (the synced link only): a link typed without a scheme needs a dot
+// in its host, or be localhost, so a lone word like "github" is caught.
+function checkShortcutLink(raw, strictBare) {
+  var n = normalizeShortcutLink(raw);
+  if (!n.value) return { ok: false, url: "", empty: true };
+  var parsed;
+  try { parsed = new URL(n.value); } catch (e) { return { ok: false, url: n.value, empty: false }; }
+  if (!isSafeNavigationUrl(n.value)) return { ok: false, url: n.value, empty: false };
+  if (n.added && strictBare) {
+    var host = parsed.hostname;
+    if (host !== "localhost" && host.indexOf(".") === -1 && host.charAt(0) !== "[") {
+      return { ok: false, url: n.value, empty: false };
+    }
+  }
+  return { ok: true, url: n.value, empty: false };
+}
+
+// The name that "Use name from link" and the auto fill give, like "Figma" for https://www.figma.com.
+function deriveShortcutName(raw) {
+  var check = checkShortcutLink(raw, true);
+  if (!check.ok) return "";
+  try {
+    var host = new URL(check.url).hostname.replace(/^www\./, "");
+    var first = host.split(".")[0];
+    return first ? first.charAt(0).toUpperCase() + first.slice(1) : "";
+  } catch (e) {
+    return "";
+  }
+}
+
+/* ===== The dialog ===== */
+
+function showShortcutError(input, slot, hint, message) {
+  slot.replaceChildren(gIcon("circle-alert", 14), gEl("span", "", message));
+  slot.hidden = false;
+  input.setAttribute("aria-invalid", "true");
+  if (hint) hint.hidden = true;
+}
+
+function clearShortcutError(input, slot, hint) {
+  slot.hidden = true;
+  slot.replaceChildren();
+  input.removeAttribute("aria-invalid");
+  if (hint) hint.hidden = false;
+}
+
+function clearAllShortcutErrors() {
+  clearShortcutError(shortcutUrlInput, shortcutUrlError, shortcutUrlHint);
+  clearShortcutError(shortcutNameInput, shortcutNameError, null);
+  clearShortcutError(shortcutLocalUrlInput, shortcutLocalError, shortcutLocalHint);
+}
+
+function setShortcutSaving(on) {
+  shortcutSaving = on;
+  shortcutSaveBtn.disabled = on;
+  if (on) {
+    var spin = gIcon("loader", 16);
+    spin.classList.add("g-spin");
+    shortcutSaveBtn.replaceChildren(spin, gEl("span", "g-btn-label", "Saving"));
+  } else {
+    shortcutSaveBtn.textContent = "Save";
+  }
+}
+
+function openShortcutDialog(opts) {
+  var shortcut = opts.shortcut || null;
+  var trigger = opts.trigger || null;
+
+  editingShortcut = shortcut ? shortcut.id : null;
+  shortcutForm.reset();
+  clearAllShortcutErrors();
+  setShortcutSaving(false);
+  shortcutTitle.textContent = shortcut ? "Edit shortcut" : "Add shortcut";
+  shortcutNameInput.dataset.manualEdit = "";
+  if (shortcut) {
+    shortcutNameInput.value = shortcut.name;
+    shortcutUrlInput.value = shortcut.url;
+  }
+  if (typeof primeLocalUrlInput === "function") {
+    primeLocalUrlInput(shortcutLocalUrlInput, shortcut ? shortcut.url : shortcutUrlInput.value, shortcut ? opts.localLink : "");
+  }
+
+  shortcutScrim.hidden = false;
+  shortcutDialog.hidden = false;
+  gOpenSurface(shortcutDialog, {
+    kind: "dialog",
+    trigger: trigger,
+    sheet: true,
+    initialFocus: shortcutUrlInput,
+    onClose: function (reason) {
+      shortcutScrim.hidden = true;
+      shortcutDialog.hidden = true;
+      editingShortcut = null;
+      shortcutForm.reset();
+      clearAllShortcutErrors();
+      setShortcutSaving(false);
+      if (typeof primeLocalUrlInput === "function") primeLocalUrlInput(shortcutLocalUrlInput, "", "");
+      // gCloseSurface does not move focus back after an outside click
+      if (reason === "outside" && trigger && trigger.isConnected) trigger.focus({ preventScroll: true });
+    }
+  });
+  shortcutDialog.classList.add("g-in");
+}
+
+function closeShortcutDialogNow() {
+  var s = gCurrentSurface();
+  if (s && s.el === shortcutDialog) gCloseSurface("api");
+}
+
+// Returns {name, url, localUrl}, or null after showing every problem inline and focusing the first one.
+function validateShortcutForm() {
+  clearAllShortcutErrors();
+  var first = null;
+
+  var rawUrl = shortcutUrlInput.value.trim();
+  var link = checkShortcutLink(rawUrl, true);
+  if (!link.ok) {
+    showShortcutError(shortcutUrlInput, shortcutUrlError, shortcutUrlHint, link.empty ? SHORTCUT_MSG_LINK_EMPTY : SHORTCUT_MSG_LINK_SCHEME);
+    first = shortcutUrlInput;
+  }
+
+  var name = shortcutNameInput.value.trim();
+  if (!name) {
+    showShortcutError(shortcutNameInput, shortcutNameError, null, SHORTCUT_MSG_NAME_EMPTY);
+    if (!first) first = shortcutNameInput;
+  }
+
+  var localUrl = "";
+  var rawLocal = shortcutLocalUrlInput.value.trim();
+  // A local link that only mirrors the link field is not an override
+  if (rawLocal && rawLocal !== rawUrl) {
+    var local = checkShortcutLink(rawLocal, false);
+    if (!local.ok) {
+      showShortcutError(shortcutLocalUrlInput, shortcutLocalError, shortcutLocalHint, SHORTCUT_MSG_LOCAL_SCHEME);
+      if (!first) first = shortcutLocalUrlInput;
+    } else {
+      localUrl = normalizeLocalOverrideUrl(local.url, link.ok ? link.url : "");
+    }
+  }
+
+  if (first) {
+    first.focus();
+    return null;
+  }
+  return { name: name, url: link.url, localUrl: localUrl };
+}
+
+shortcutForm.addEventListener("submit", async function (e) {
   e.preventDefault();
-  const name = shortcutNameInput.value.trim();
-  const url = shortcutUrlInput.value.trim();
-  const localUrl = typeof normalizeLocalOverrideUrl === "function"
-    ? normalizeLocalOverrideUrl(shortcutLocalUrlInput ? shortcutLocalUrlInput.value : "", url)
-    : (shortcutLocalUrlInput ? shortcutLocalUrlInput.value.trim() : "");
-  if (!name || !url) return;
-  if (typeof isSafeNavigationUrl === "function" && (!isSafeNavigationUrl(url) || (localUrl && !isSafeNavigationUrl(localUrl)))) {
-    alert("This link type isn't supported. Use a web link (http or https).");
+  if (shortcutSaving) return;
+  var values = validateShortcutForm();
+  if (!values) return;
+
+  var editId = editingShortcut;
+  setShortcutSaving(true);
+  var result;
+  try {
+    result = await saveShortcut({
+      id: editId || undefined,
+      name: values.name,
+      url: values.url,
+      localUrl: values.localUrl
+    });
+  } catch (err) {
+    var s = gCurrentSurface();
+    if (s && s.el === shortcutDialog) {
+      setShortcutSaving(false);
+      showShortcutError(shortcutUrlInput, shortcutUrlError, shortcutUrlHint, SHORTCUT_MSG_LINK_SCHEME);
+      shortcutUrlInput.focus();
+    }
     return;
   }
 
-  var shortcuts = await getShortcuts();
-  var localLinks = await getShortcutLocalLinks();
-  if (!Array.isArray(shortcuts)) shortcuts = [];
-  shortcuts = shortcuts.filter(function (s) { return s && s.url; });
-  var savedShortcutId = null;
-  var shouldFetchFavicon = false;
-
-  if (editingShortcut !== null) {
-    var existingShortcut = null;
-    for (var index = 0; index < shortcuts.length; index++) {
-      if (shortcuts[index] && shortcuts[index].id === editingShortcut) {
-        existingShortcut = shortcuts[index];
-        break;
-      }
-    }
-    if (!existingShortcut) {
-      editingShortcut = null;
-      return;
-    }
-    var previousUrl = existingShortcut.url;
-    var previousEffectiveUrl = (typeof getLocalLinkValue === "function" ? getLocalLinkValue(localLinks, existingShortcut.id) : "") || previousUrl;
-    var nextEffectiveUrl = localUrl || url;
-    existingShortcut.name = name;
-    existingShortcut.url = url;
-    existingShortcut.updatedAt = Date.now();
-    savedShortcutId = existingShortcut.id;
-    shouldFetchFavicon = previousEffectiveUrl !== nextEffectiveUrl || !hasRenderableSavedItemFavicon(existingShortcut.id, nextEffectiveUrl);
-  } else {
-    var createdShortcut = {
-      id: crypto.randomUUID(),
-      name: name,
-      url: url,
-      orderKey: typeof getNextSyncOrderKey === "function" ? getNextSyncOrderKey(shortcuts) : undefined,
-      position: shortcuts.length,
-      updatedAt: Date.now()
-    };
-    savedShortcutId = createdShortcut.id;
-    shouldFetchFavicon = true;
-    shortcuts.push({
-      id: createdShortcut.id,
-      name: createdShortcut.name,
-      url: createdShortcut.url,
-      position: createdShortcut.position,
-      updatedAt: createdShortcut.updatedAt
+  closeShortcutDialogNow();
+  await renderShortcuts();
+  refreshShortcutFavicons();
+  if (!result) {
+    // Edited a shortcut that was deleted on another computer meanwhile
+    gToast({ text: "That shortcut was already removed." });
+    return;
+  }
+  if (result.created && result.handle) {
+    gToast({
+      text: "Added " + values.name,
+      icon: "check",
+      handle: wrapShortcutUndoHandle(result.handle)
     });
   }
+});
 
-  if (typeof assignSyncPositions === "function") assignSyncPositions(shortcuts);
-
-  await setShortcuts(shortcuts);
-  if (savedShortcutId) await setShortcutLocalLink(savedShortcutId, localUrl);
-  if (shouldFetchFavicon) await fetchShortcutFaviconOnSave(savedShortcutId);
-  await renderShortcuts();
-  shortcutForm.reset();
-  if (shortcutLocalUrlInput && typeof primeLocalUrlInput === "function") {
-    primeLocalUrlInput(shortcutLocalUrlInput, "", "");
-  }
-  shortcutDialog.style.display = "none";
-  editingShortcut = null;
-  syncNameBtn.style.display = "none";
-};
-
-closeShortcutDialog.onclick = () => {
-  shortcutDialog.style.display = "none";
-};
+closeShortcutDialog.addEventListener("click", closeShortcutDialogNow);
+shortcutCancelBtn.addEventListener("click", closeShortcutDialogNow);
+shortcutScrim.addEventListener("click", function () { gCloseSurface("outside"); });
 
 shortcutUrlInput.addEventListener("input", () => {
-  const url = shortcutUrlInput.value.trim();
-  if (editingShortcut === null) {
-    try {
-      const parsed = new URL(url);
-      const domain = parsed.hostname.replace(/^www\./, '');
-      if (!shortcutNameInput.dataset.manualEdit) {
-        shortcutNameInput.value = domain.split('.')[0];
-      }
-    } catch { }
+  clearShortcutError(shortcutUrlInput, shortcutUrlError, shortcutUrlHint);
+  if (editingShortcut === null && !shortcutNameInput.dataset.manualEdit) {
+    var derived = deriveShortcutName(shortcutUrlInput.value);
+    if (derived) shortcutNameInput.value = derived;
   }
   if (shortcutLocalUrlInput && typeof syncLocalUrlInputWithRemote === "function") {
     syncLocalUrlInputWithRemote(shortcutUrlInput, shortcutLocalUrlInput);
@@ -388,6 +554,7 @@ shortcutUrlInput.addEventListener("input", () => {
 
 if (shortcutLocalUrlInput) {
   shortcutLocalUrlInput.addEventListener("input", () => {
+    clearShortcutError(shortcutLocalUrlInput, shortcutLocalError, shortcutLocalHint);
     if (typeof updateLocalUrlInputManualState === "function") {
       updateLocalUrlInputManualState(shortcutLocalUrlInput, shortcutUrlInput.value);
     }
@@ -396,20 +563,19 @@ if (shortcutLocalUrlInput) {
 
 shortcutNameInput.addEventListener("input", () => {
   shortcutNameInput.dataset.manualEdit = "true";
+  clearShortcutError(shortcutNameInput, shortcutNameError, null);
 });
 
 syncNameBtn.addEventListener("click", () => {
-  const url = shortcutUrlInput.value.trim();
-  try {
-    const parsed = new URL(url);
-    const domain = parsed.hostname.replace(/^www\./, '');
-    shortcutNameInput.value = domain.split('.')[0];
-    shortcutNameInput.dataset.manualEdit = "";
-  } catch {
-    alert("Invalid URL. Please enter a valid URL first.");
+  var derived = deriveShortcutName(shortcutUrlInput.value);
+  if (!derived) {
+    var link = checkShortcutLink(shortcutUrlInput.value, true);
+    showShortcutError(shortcutUrlInput, shortcutUrlError, shortcutUrlHint, link.empty ? SHORTCUT_MSG_LINK_EMPTY : SHORTCUT_MSG_LINK_SCHEME);
+    shortcutUrlInput.focus();
+    return;
   }
-});
-
-document.addEventListener("click", () => {
-  closeAllMenus();
+  shortcutNameInput.value = derived;
+  shortcutNameInput.dataset.manualEdit = "";
+  clearShortcutError(shortcutNameInput, shortcutNameError, null);
+  shortcutNameInput.focus();
 });

@@ -30,32 +30,40 @@
 }
 
 .shortcut-item.dragging {
-    opacity: 0.4;
-    transform: scale(0.95);
+    background: var(--g-solid);
+    border-radius: var(--r-row);
+    box-shadow: var(--g-shadow);
+    transform: translateY(-2px) rotate(-2deg);
+    opacity: 0.92;
 }
 
 .shortcut-item.drag-over {
-    outline: 2px dashed rgba(255, 255, 255, 0.5);
-    outline-offset: 4px;
-    border-radius: 10px;
-    background: rgba(255, 255, 255, 0.05);
+    background: var(--sel);
+    border-radius: var(--r-row);
+    box-shadow: inset 0 0 0 1px var(--line);
 }
 
+/* Insertion line: 3 x 24, centred on the icon (8px padding plus half of the 48px icon, minus 12) */
 .shortcut-item.drag-insert-before::before,
 .shortcut-item.drag-insert-after::after {
     content: "";
     position: absolute;
-    top: 10%;
-    bottom: 10%;
+    top: 20px;
     width: 3px;
-    background: #3b82f6;
+    height: 24px;
+    background: var(--ring);
     border-radius: 2px;
-    box-shadow: 0 0 8px rgba(59, 130, 246, 0.6);
     pointer-events: none;
 }
 
 .shortcut-item.drag-insert-before::before { left: -8px; }
 .shortcut-item.drag-insert-after::after { right: -8px; }
+
+@media (prefers-reduced-motion: reduce) {
+    .shortcut-item.dragging {
+        transform: translateY(-2px);
+    }
+}
 
 @keyframes settle-bounce {
     0% { transform: scale(0.95); }
@@ -112,17 +120,37 @@
 
 .shortcut-menu-btn {
     position: absolute;
-    top: 0;
-    right: 0;
-    font-size: 1.2rem;
-    background: transparent;
+    top: 2px;
+    right: 2px;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
     border: none;
-    color: white;
+    border-radius: 8px;
+    background: var(--g-solid);
+    color: var(--t1);
+    box-shadow: 0 0 0 1px var(--line);
     opacity: 0;
     cursor: pointer;
-    padding: 0.25rem;
-    z-index: 1;
-    transition: opacity 0.2s ease;
+    transition: opacity 0.2s ease, background-color var(--t-hover);
+}
+
+.shortcut-menu-btn:hover {
+    background: var(--sel);
+}
+
+.shortcut-menu-btn:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+}
+
+/* Stays visible while its menu is open (the outside-click catcher takes the hover away) */
+.shortcut-menu-btn[aria-expanded="true"] {
+    opacity: 1;
 }
 
 @media (hover: none) {
@@ -131,32 +159,17 @@
     }
 }
 
-.shortcut-menu {
-    position: absolute;
-    top: 24px;
-    right: 0;
-    background: #1e293b;
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    border-radius: 6px;
-    box-shadow: 0 6px 12px rgba(0, 0, 0, 0.2);
-    display: none;
-    flex-direction: column;
-    z-index: 2;
+@media (max-width: 900px) {
+    .shortcut-menu-btn {
+        width: 32px;
+        height: 32px;
+    }
 }
 
-.shortcut-menu button {
-    background: none;
-    border: none;
-    color: white;
-    padding: 0.5rem 1rem;
-    text-align: left;
-    cursor: pointer;
-    font-size: 0.85rem;
-    width: 100%;
-}
-
-.shortcut-menu button:hover {
-    background-color: #374151;
+/* The menu is built by gMenu in #glass-layer. At 600 and below it is a short action sheet at the bottom. */
+.g-menu.g-sheet.shortcut-menu {
+    top: auto !important;
+    max-height: min(420px, calc(100% - 88px)) !important;
 }
 
 .add-shortcut-btn {
