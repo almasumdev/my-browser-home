@@ -2,26 +2,34 @@
 // image analysis. No top-level DOM access, so the new tab page and the side
 // panel can both load it.
 var themes = [
-  { name: "Valley at dawn",     url: "https://images.unsplash.com/photo-1506744038136-46273834b3fb?auto=format&fit=crop&w=1920&q=80" },
-  { name: "Armchair by the sea", url: "https://images.unsplash.com/photo-1519125323398-675f0ddb6308?auto=format&fit=crop&w=1920&q=80" },
-  { name: "Makeup brushes",     url: "https://images.unsplash.com/photo-1526045478516-99145907023c?auto=format&fit=crop&w=1920&q=80" },
-  { name: "Tropical beach",     url: "https://images.unsplash.com/photo-1507525428034-b723cf961d3e?auto=format&fit=crop&w=1920&q=80" },
-  { name: "Above the clouds",   url: "https://images.unsplash.com/photo-1506765515384-028b60a970df?auto=format&fit=crop&w=1920&q=80" },
-  { name: "Laptop glow",        url: "https://images.unsplash.com/photo-1531297484001-80022131f5a1?auto=format&fit=crop&w=1920&q=80" },
-  { name: "Milky Way peaks",    url: "https://images.unsplash.com/photo-1519681393784-d120267933ba?auto=format&fit=crop&w=1920&q=80" },
-  { name: "Earth from orbit",   url: "https://images.unsplash.com/photo-1446776811953-b23d57bd21aa?auto=format&fit=crop&w=1920&q=80" },
-  { name: "Desert road",        url: "https://images.unsplash.com/photo-1500530855697-b586d89ba3ee?auto=format&fit=crop&w=1920&q=80" },
-  { name: "City skyline",       url: "https://images.unsplash.com/photo-1512453979798-5ea266f8880c?auto=format&fit=crop&w=1920&q=80" },
-  { name: "Circuit board",      url: "https://images.unsplash.com/photo-1518770660439-4636190af475?auto=format&fit=crop&w=1920&q=80" },
-  { name: "Ocean wave",         url: "https://images.unsplash.com/photo-1518837695005-2083093ee35b?auto=format&fit=crop&w=1920&q=80" },
-  { name: "Hazy ridges",        url: "https://images.unsplash.com/photo-1500534314209-a25ddb2bd429?auto=format&fit=crop&w=1920&q=80" },
-  { name: "Lone tree",          url: "https://images.unsplash.com/photo-1502082553048-f009c37129b9?auto=format&fit=crop&w=1920&q=80" },
-  { name: "Turquoise lake",     url: "https://images.unsplash.com/photo-1501785888041-af3ef285b470?auto=format&fit=crop&w=1920&q=80" },
-  { name: "Lakeside cabin",     url: "https://images.unsplash.com/photo-1470770841072-f978cf4d019e?auto=format&fit=crop&w=1920&q=80" },
-  { name: "Misty forest",       url: "https://images.unsplash.com/photo-1482192596544-9eb780fc7f66?auto=format&fit=crop&w=1920&q=80" },
-  { name: "Mountain boathouse", url: "https://images.unsplash.com/photo-1482192505345-5655af888cc4?auto=format&fit=crop&w=1920&q=80" },
-  { name: "Neon street",        url: "https://images.unsplash.com/photo-1519608487953-e999c86e7455?auto=format&fit=crop&w=1920&q=80" },
-  { name: "Red sunset",         url: "https://images.unsplash.com/photo-1495567720989-cebdbdd97913?auto=format&fit=crop&w=1920&q=80" },
+  { name: "Valley at dawn",     group: "land", url: "https://images.unsplash.com/photo-1506744038136-46273834b3fb?auto=format&fit=crop&w=1920&q=80" },
+  { name: "Armchair by the sea", group: "city", url: "https://images.unsplash.com/photo-1519125323398-675f0ddb6308?auto=format&fit=crop&w=1920&q=80" },
+  { name: "Makeup brushes",     group: "city", url: "https://images.unsplash.com/photo-1526045478516-99145907023c?auto=format&fit=crop&w=1920&q=80" },
+  { name: "Tropical beach",     group: "water", url: "https://images.unsplash.com/photo-1507525428034-b723cf961d3e?auto=format&fit=crop&w=1920&q=80" },
+  { name: "Above the clouds",   group: "sky", url: "https://images.unsplash.com/photo-1506765515384-028b60a970df?auto=format&fit=crop&w=1920&q=80" },
+  { name: "Laptop glow",        group: "city", url: "https://images.unsplash.com/photo-1531297484001-80022131f5a1?auto=format&fit=crop&w=1920&q=80" },
+  { name: "Milky Way peaks",    group: "sky", url: "https://images.unsplash.com/photo-1519681393784-d120267933ba?auto=format&fit=crop&w=1920&q=80" },
+  { name: "Earth from orbit",   group: "sky", url: "https://images.unsplash.com/photo-1446776811953-b23d57bd21aa?auto=format&fit=crop&w=1920&q=80" },
+  { name: "Desert road",        group: "land", url: "https://images.unsplash.com/photo-1500530855697-b586d89ba3ee?auto=format&fit=crop&w=1920&q=80" },
+  { name: "City skyline",       group: "city", url: "https://images.unsplash.com/photo-1512453979798-5ea266f8880c?auto=format&fit=crop&w=1920&q=80" },
+  { name: "Circuit board",      group: "city", url: "https://images.unsplash.com/photo-1518770660439-4636190af475?auto=format&fit=crop&w=1920&q=80" },
+  { name: "Ocean wave",         group: "water", url: "https://images.unsplash.com/photo-1518837695005-2083093ee35b?auto=format&fit=crop&w=1920&q=80" },
+  { name: "Hazy ridges",        group: "land", url: "https://images.unsplash.com/photo-1500534314209-a25ddb2bd429?auto=format&fit=crop&w=1920&q=80" },
+  { name: "Lone tree",          group: "land", url: "https://images.unsplash.com/photo-1502082553048-f009c37129b9?auto=format&fit=crop&w=1920&q=80" },
+  { name: "Turquoise lake",     group: "water", url: "https://images.unsplash.com/photo-1501785888041-af3ef285b470?auto=format&fit=crop&w=1920&q=80" },
+  { name: "Lakeside cabin",     group: "land", url: "https://images.unsplash.com/photo-1470770841072-f978cf4d019e?auto=format&fit=crop&w=1920&q=80" },
+  { name: "Misty forest",       group: "land", url: "https://images.unsplash.com/photo-1482192596544-9eb780fc7f66?auto=format&fit=crop&w=1920&q=80" },
+  { name: "Mountain boathouse", group: "water", url: "https://images.unsplash.com/photo-1482192505345-5655af888cc4?auto=format&fit=crop&w=1920&q=80" },
+  { name: "Neon street",        group: "city", url: "https://images.unsplash.com/photo-1519608487953-e999c86e7455?auto=format&fit=crop&w=1920&q=80" },
+  { name: "Red sunset",         group: "sky", url: "https://images.unsplash.com/photo-1495567720989-cebdbdd97913?auto=format&fit=crop&w=1920&q=80" },
+];
+
+// Groups shown in the side panel, in order. A theme with no group goes in the last one.
+var THEME_GROUPS = [
+  { id: "land",  name: "Landscapes" },
+  { id: "water", name: "Water" },
+  { id: "sky",   name: "Sky and space" },
+  { id: "city",  name: "City and objects" }
 ];
 
 var THEME_CACHE_KEY = "themeCache";
@@ -29,6 +37,13 @@ var THEME_PREVIEW_CACHE_KEY = "themePreviewCache";
 var THEME_ANALYSIS_WIDTH = 64;
 var THEME_ANALYSIS_HEIGHT = 40;
 var THEME_BAR_BAND = 0.15;
+// First-paint copy of the current photo in localStorage (read by theme-boot.js).
+// Keep the key name in sync with theme-boot.js.
+var THEME_BOOT_KEY = "themeBoot";
+var THEME_BOOT_MAX_CHARS = 1500000;
+var THEME_BOOT_MAX_WIDTH = 2560;
+var THEME_BOOT_STEPS = [[2560, 0.82], [2560, 0.7], [1920, 0.7], [1600, 0.6], [1280, 0.5]];
+var themeBootWriteToken = 0;
 var cachedTheme = null;
 var cachedThemePreviews = {};
 var pendingThemePreviewRequests = {};
@@ -233,10 +248,10 @@ async function downloadAndCache(url) {
     var dataUrl = await blobToDataUrl(blob);
     cachedTheme = sanitizeThemeCacheEntry({ url: url, dataUrl: dataUrl, brightness: result.brightness, glass: result.glass });
     cachedThemePreviews[url] = dataUrl;
-    await setThemeStorageValue({
-      [THEME_CACHE_KEY]: cachedTheme,
-      [THEME_PREVIEW_CACHE_KEY]: cachedThemePreviews
-    });
+    // Two writes: if the preview map ever outgrows the storage quota, the photo
+    // itself must still be saved so it shows offline.
+    await setThemeStorageValue({ [THEME_CACHE_KEY]: cachedTheme });
+    await setThemeStorageValue({ [THEME_PREVIEW_CACHE_KEY]: cachedThemePreviews });
     return { dataUrl: dataUrl, brightness: result.brightness, glass: result.glass };
   } finally {
     URL.revokeObjectURL(objectUrl);
@@ -263,12 +278,88 @@ async function resolveThemeImage(url) {
 // so themeCache is written first. Resolves to true when something was saved.
 async function persistThemeChoice(url) {
   var saved = await syncGet("customBg");
-  if (saved === url) return false;
+  if (saved === url) {
+    await writeThemeBootCache(url);
+    return false;
+  }
 
   await syncSet({ customBg: url });
   if (typeof markSyncDirty === "function") markSyncDirty("customBg");
   if (typeof autoSync === "function") autoSync();
+  await writeThemeBootCache(url);
   return true;
+}
+
+// ----- First-paint cache (localStorage, this device only, never synced) -----
+
+function readThemeBootEntry() {
+  try {
+    var raw = localStorage.getItem(THEME_BOOT_KEY);
+    var entry = raw ? JSON.parse(raw) : null;
+    return entry && typeof entry === "object" && entry.v === 1 ? entry : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+function clearThemeBootCache() {
+  themeBootWriteToken++;
+  try { localStorage.removeItem(THEME_BOOT_KEY); } catch (e) {}
+}
+
+// A copy of the photo that fits comfortably in localStorage: the photo itself
+// when it is small enough, otherwise a JPEG re-drawn smaller until it fits.
+// Resolves to "" when nothing fits.
+async function buildThemeBootImage(dataUrl) {
+  if (typeof dataUrl !== "string" || !/^data:image\/(jpeg|png|webp);base64,/.test(dataUrl.slice(0, 40))) return "";
+  var img = await loadImageFromUrl(dataUrl);
+  var width = img.naturalWidth || img.width;
+  var height = img.naturalHeight || img.height;
+  if (!width || !height) return "";
+  if (dataUrl.length <= THEME_BOOT_MAX_CHARS && width <= THEME_BOOT_MAX_WIDTH) return dataUrl;
+
+  for (var i = 0; i < THEME_BOOT_STEPS.length; i++) {
+    var scale = Math.min(1, THEME_BOOT_STEPS[i][0] / width);
+    var canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(width * scale));
+    canvas.height = Math.max(1, Math.round(height * scale));
+    canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+    var out = canvas.toDataURL("image/jpeg", THEME_BOOT_STEPS[i][1]);
+    if (out.length <= THEME_BOOT_MAX_CHARS) return out;
+  }
+  return "";
+}
+
+// Saves the photo for `url` (from themeCache) so the next new tab paints it
+// straight away. Quiet on any failure (quota, no localStorage): the page then
+// just loads the photo the normal way. Resolves to true when the entry is there.
+async function writeThemeBootCache(url) {
+  var token = ++themeBootWriteToken;
+  try {
+    if (!url || !cachedTheme || cachedTheme.url !== url || !cachedTheme.dataUrl) return false;
+    var glass = getThemeGlass(cachedTheme);
+    var existing = readThemeBootEntry();
+    if (existing && existing.url === url && existing.glass === glass && existing.dataUrl) return true;
+
+    var image = await buildThemeBootImage(cachedTheme.dataUrl);
+    if (token !== themeBootWriteToken) return false;
+    if (!image) {
+      clearThemeBootCache();
+      return false;
+    }
+    var entry = { v: 1, url: url, glass: glass, dataUrl: image };
+    if (typeof cachedTheme.brightness === "number") entry.brightness = cachedTheme.brightness;
+    try {
+      localStorage.setItem(THEME_BOOT_KEY, JSON.stringify(entry));
+    } catch (e) {
+      // Quota: drop the old entry so a different photo is never shown.
+      try { localStorage.removeItem(THEME_BOOT_KEY); } catch (e2) {}
+      return false;
+    }
+    return true;
+  } catch (e) {
+    return false;
+  }
 }
 
 async function downloadThemePreview(url) {

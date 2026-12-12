@@ -1,0 +1,162 @@
+// First-paint background cache: when theme-boot.js uses the stored photo, and how theme-core.js builds and saves it.
+// Run from the repo root: node tab/tests/theme-boot.test.js
+const fs = require('fs');
+const vm = require('vm');
+
+function assert(label, condition) {
+  if (!condition) throw new Error(label);
+  console.log('PASS ' + label);
+}
+
+const URL_A = 'https://images.unsplash.com/photo-1506744038136-46273834b3fb?auto=format&fit=crop&w=1920&q=80';
+const URL_B = 'https://images.unsplash.com/photo-1519125323398-675f0ddb6308?auto=format&fit=crop&w=1920&q=80';
+const PHOTO = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAAMCAgMCAgMD';
+
+// ---- theme-boot.js ----
+
+function fakeStorage(initial) {
+  const data = Object.assign({}, initial);
+  return {
+    data,
+    getItem: (k) => (k in data ? data[k] : null),
+    setItem: (k, v) => { data[k] = String(v); },
+    removeItem: (k) => { delete data[k]; }
+  };
+}
+
+function runBoot(localStorage, bodyPresent) {
+  const styles = [];
+  const body = {
+    attrs: {}, classes: new Set(),
+    setAttribute(k, v) { this.attrs[k] = v; },
+    classList: { add: (c) => body.classes.add(c), remove: (c) => body.classes.delete(c) }
+  };
+  let observerCb = null;
+  const document = {
+    body: bodyPresent ? body : null,
+    head: { appendChild: (el) => styles.push(el) },
+    documentElement: { appendChild: (el) => styles.push(el) },
+    createElement: () => ({})
+  };
+  const window = {};
+  const context = {
+    document, window, localStorage, JSON, RegExp, String, Number, Object,
+    MutationObserver: function (cb) { observerCb = cb; this.observe = () => {}; this.disconnect = () => {}; }
+  };
+  vm.createContext(context);
+  vm.runInContext(fs.readFileSync('tab/scripts/theme-boot.js', 'utf8'), context);
+  return { styles, body, window, document, fire: () => { document.body = body; if (observerCb) observerCb(); } };
+}
+
+const good = JSON.stringify({ v: 1, url: URL_A, glass: 'light', brightness: 200, dataUrl: PHOTO });
+
+let r = runBoot(fakeStorage({ themeBoot: good, customBg: JSON.stringify(URL_A) }), false);
+assert('matching entry paints the photo', r.styles.length === 1 && r.styles[0].textContent.indexOf(PHOTO) > 0);
+assert('style targets the body only', r.styles[0].textContent.indexOf('html>body{') === 0);
+assert('boot info is exposed for theme.js', r.window.themeBootApplied.url === URL_A && r.window.themeBootApplied.dataUrl === PHOTO);
+assert('body glass waits for the body', r.body.attrs['data-glass'] === undefined);
+r.fire();
+assert('glass is set once the body exists', r.body.attrs['data-glass'] === 'light');
+assert('bright photo gets dark-text', r.body.classes.has('dark-text') && !r.body.classes.has('light-text'));
+
+r = runBoot(fakeStorage({ themeBoot: JSON.stringify({ v: 1, url: URL_A, glass: 'dark', brightness: 40, dataUrl: PHOTO }), customBg: JSON.stringify(URL_A) }), true);
+assert('body already there is handled at once', r.body.attrs['data-glass'] === 'dark' && r.body.classes.has('light-text'));
+
+r = runBoot(fakeStorage({ themeBoot: good, customBg: JSON.stringify(URL_B) }), false);
+assert('entry for another theme is ignored', r.styles.length === 0 && !r.window.themeBootApplied);
+
+r = runBoot(fakeStorage({ themeBoot: good, customBg: 'null' }), false);
+assert('cleared background ignores the entry', r.styles.length === 0);
+
+r = runBoot(fakeStorage({ themeBoot: good }), false);
+assert('no customBg mirror still uses the entry', r.styles.length === 1);
+
+r = runBoot(fakeStorage({}), false);
+assert('empty cache does nothing', r.styles.length === 0);
+
+for (const [label, raw] of [
+  ['bad json', '{nope'],
+  ['wrong version', JSON.stringify({ v: 2, url: URL_A, glass: 'dark', dataUrl: PHOTO })],
+  ['bad glass', JSON.stringify({ v: 1, url: URL_A, glass: 'blue', dataUrl: PHOTO })],
+  ['non-image data url', JSON.stringify({ v: 1, url: URL_A, glass: 'dark', dataUrl: 'https://evil.example/x.jpg' })],
+  ['quote in data url', JSON.stringify({ v: 1, url: URL_A, glass: 'dark', dataUrl: 'data:image/jpeg;base64,AAAA");}body{display:none' })]
+]) {
+  r = runBoot(fakeStorage({ themeBoot: raw, customBg: JSON.stringify(URL_A) }), false);
+  assert('rejects ' + label, r.styles.length === 0);
+}
+
+const throwing = { getItem() { throw new Error('denied'); } };
+r = runBoot(throwing, false);
+assert('unreadable localStorage is quiet', r.styles.length === 0);
+
+// ---- theme-core.js: building and saving the entry ----
+
+function makeCore(opts) {
+  const ls = fakeStorage({});
+  if (opts.quota) ls.setItem = () => { throw new Error('QuotaExceededError'); };
+  const draws = [];
+  const document = {
+    createElement: () => {
+      const canvas = {
+        width: 0, height: 0,
+        getContext: () => ({ drawImage: () => draws.push([canvas.width, canvas.height]) }),
+        toDataURL: (type, q) => 'data:image/jpeg;base64,' + 'A'.repeat(opts.encoded(canvas.width, q))
+      };
+      return canvas;
+    }
+  };
+  function Image() {
+    const self = this;
+    this.naturalWidth = opts.width; this.naturalHeight = opts.height;
+    Object.defineProperty(this, 'src', { set() { setTimeout(() => self.onload && self.onload(), 0); } });
+  }
+  const context = {
+    document, Image, localStorage: ls, console, JSON, Math, Object, Promise, Array, Number, String, URL, RegExp, Error,
+    setTimeout, clearTimeout
+  };
+  vm.createContext(context);
+  vm.runInContext(fs.readFileSync('tab/theme-core.js', 'utf8'), context);
+  return { context, ls, draws };
+}
+
+(async () => {
+  const small = 'data:image/jpeg;base64,' + 'A'.repeat(400000);
+  let c = makeCore({ width: 1920, height: 1080, encoded: () => 1 });
+  vm.runInContext('cachedTheme = { url: ' + JSON.stringify(URL_A) + ', dataUrl: ' + JSON.stringify(small) + ', brightness: 90, glass: "dark" };', c.context);
+  assert('small photo is saved', (await c.context.writeThemeBootCache(URL_A)) === true);
+  let saved = JSON.parse(c.ls.data.themeBoot);
+  assert('small photo is kept as is (no re-encode)', saved.dataUrl === small && c.draws.length === 0);
+  assert('entry carries url, glass and brightness', saved.url === URL_A && saved.glass === 'dark' && saved.brightness === 90 && saved.v === 1);
+
+  c.ls.data.themeBoot = JSON.stringify(Object.assign({}, saved, { dataUrl: 'data:image/jpeg;base64,AAAA' }));
+  await c.context.writeThemeBootCache(URL_A);
+  assert('same theme and glass is not rebuilt', JSON.parse(c.ls.data.themeBoot).dataUrl === 'data:image/jpeg;base64,AAAA');
+
+  assert('theme that is not in themeCache is not saved', (await c.context.writeThemeBootCache(URL_B)) === false);
+
+  const huge = 'data:image/jpeg;base64,' + 'A'.repeat(3000000);
+  c = makeCore({ width: 3840, height: 2160, encoded: (w, q) => (w > 2000 ? 2000000 : 900000) });
+  vm.runInContext('cachedTheme = { url: ' + JSON.stringify(URL_A) + ', dataUrl: ' + JSON.stringify(huge) + ', glass: "light" };', c.context);
+  assert('big photo is saved', (await c.context.writeThemeBootCache(URL_A)) === true);
+  saved = JSON.parse(c.ls.data.themeBoot);
+  assert('big photo is re-drawn smaller until it fits', saved.dataUrl.length <= 1500000 && saved.dataUrl !== huge);
+  assert('first tries are 2560 wide, then smaller', c.draws[0][0] === 2560 && c.draws[c.draws.length - 1][0] < 2560);
+  assert('glass is kept', saved.glass === 'light' && saved.brightness === undefined);
+
+  c = makeCore({ width: 3840, height: 2160, encoded: () => 5000000 });
+  vm.runInContext('cachedTheme = { url: ' + JSON.stringify(URL_A) + ', dataUrl: ' + JSON.stringify(huge) + ', glass: "dark" };', c.context);
+  assert('nothing fits: no entry and no error', (await c.context.writeThemeBootCache(URL_A)) === false && c.ls.data.themeBoot === undefined);
+
+  c = makeCore({ width: 1920, height: 1080, encoded: () => 1, quota: true });
+  c.ls.data.themeBoot = good;
+  vm.runInContext('cachedTheme = { url: ' + JSON.stringify(URL_B) + ', dataUrl: ' + JSON.stringify(small) + ', glass: "dark" };', c.context);
+  assert('quota error is quiet', (await c.context.writeThemeBootCache(URL_B)) === false);
+  assert('quota error drops the stale entry', c.ls.data.themeBoot === undefined);
+
+  c = makeCore({ width: 1920, height: 1080, encoded: () => 1 });
+  c.ls.data.themeBoot = good;
+  c.context.clearThemeBootCache();
+  assert('clearThemeBootCache removes the entry', c.ls.data.themeBoot === undefined);
+
+  console.log('All theme boot tests passed');
+})().catch((e) => { console.error(e); process.exit(1); });

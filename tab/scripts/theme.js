@@ -6,15 +6,25 @@ var themeChangeTimer = null;
 var THEME_CHANGE_DELAY_MS = 300;
 var backgroundsWindowId = null;
 
+// theme-boot.js paints the photo with a <style> rule before the first frame.
+// Once the page sets its own inline background, that rule is not needed.
+function removeThemeBootStyle() {
+  var style = document.getElementById("themeBootStyle");
+  if (style && style.parentNode) style.parentNode.removeChild(style);
+  window.themeBootApplied = null;
+}
+
 function setBodyBackground(url) {
   document.body.style.backgroundImage = "url('" + url + "')";
   document.body.style.backgroundRepeat = 'no-repeat';
   document.body.style.backgroundPosition = 'center center';
   document.body.style.backgroundAttachment = 'fixed';
   document.body.style.backgroundSize = 'cover';
+  removeThemeBootStyle();
 }
 
 function clearBodyBackground() {
+  removeThemeBootStyle();
   document.body.style.backgroundImage = '';
   document.body.style.backgroundRepeat = '';
   document.body.style.backgroundPosition = '';
@@ -42,9 +52,39 @@ function applyThemeFallback() {
   document.body.dataset.glass = "dark";
 }
 
-function applyCachedTheme(entry) {
-  setBodyBackground(entry.dataUrl);
+// Waits until the browser has decoded a photo, so swapping to it cannot flash.
+function decodeThemeImage(url) {
+  return new Promise(function (resolve) {
+    var img = new Image();
+    img.onload = function () {
+      if (typeof img.decode === "function") img.decode().then(resolve, resolve);
+      else resolve();
+    };
+    img.onerror = function () { resolve(); };
+    img.src = url;
+  });
+}
+
+// Shows a photo as the body background. While the first-paint copy from
+// theme-boot.js is on screen and this is a different image (the full quality
+// one, or another theme), it is decoded first and swapped in without a blank.
+async function showThemePhoto(dataUrl, token) {
+  var boot = window.themeBootApplied;
+  if (boot && boot.dataUrl !== dataUrl) {
+    await decodeThemeImage(dataUrl);
+    if (token !== themeApplyToken) return;
+  }
+  setBodyBackground(dataUrl);
+}
+
+async function applyCachedTheme(entry, token) {
   applyBrightnessClass(entry.brightness, getThemeGlass(entry));
+  await showThemePhoto(entry.dataUrl, token);
+}
+
+// Keeps the first-paint copy for the next new tab in step with what is shown.
+function rememberThemeForNextTab(url) {
+  if (typeof writeThemeBootCache === "function") writeThemeBootCache(url).catch(function () {});
 }
 
 // options.force re-applies even when the same url is already showing (the photo
@@ -54,6 +94,7 @@ async function applyTheme(url, options) {
     activeThemeUrl = null;
     clearBodyBackground();
     applyThemeFallback();
+    if (typeof clearThemeBootCache === "function") clearThemeBootCache();
     return;
   }
   var force = !!(options && options.force);
@@ -62,20 +103,36 @@ async function applyTheme(url, options) {
   var token = ++themeApplyToken;
 
   if (cachedTheme && cachedTheme.url === url && cachedTheme.dataUrl) {
-    applyCachedTheme(cachedTheme);
     activeThemeUrl = url;
+    await applyCachedTheme(cachedTheme, token);
+    if (token === themeApplyToken) rememberThemeForNextTab(url);
     return;
   }
 
-  setBodyBackground(getThemePreviewUrl(url));
+  // The photo is not saved yet. Show the small preview if there is one, but never
+  // blank out the first-paint photo with the generic placeholder.
+  var bootNow = window.themeBootApplied;
+  if (!bootNow || (cachedThemePreviews[url] && bootNow.url !== url)) {
+    await showThemePhoto(getThemePreviewUrl(url), token);
+    if (token !== themeApplyToken) return;
+  }
   try {
     var result = await downloadAndCache(url);
     if (token !== themeApplyToken) return;
-    setBodyBackground(result.dataUrl);
     applyBrightnessClass(result.brightness, result.glass);
+    await showThemePhoto(result.dataUrl, token);
+    if (token !== themeApplyToken) return;
     activeThemeUrl = url;
+    rememberThemeForNextTab(url);
   } catch (e) {
     if (token !== themeApplyToken) return;
+    var boot = window.themeBootApplied;
+    if (boot && boot.url === url) {
+      // Offline and nothing saved except the first-paint copy: keep that photo.
+      applyBrightnessClass(boot.brightness, boot.glass);
+      activeThemeUrl = url;
+      return;
+    }
     reportThemeIssue(url, "Theme image unavailable");
     applyThemeFallback();
   }
