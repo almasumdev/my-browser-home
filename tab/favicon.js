@@ -13,7 +13,8 @@
  *
  *   setFaviconWithFallback(img, url, { name, shape })   shape is "circle" or "square" (default)
  *   refreshRenderedFavicons(origins)                    origins is an array of origins, or none for all
- *   resolveFaviconSrc(pageUrl)                          Promise of a blob URL, or "" when Chrome has none
+ *   resolveFaviconSrc(pageUrl)                          Promise of a blob URL (or the _favicon URL itself when the
+ *                                                       fetch failed), or "" when Chrome has none
  */
 
 var FAVICON_GLOBE = "data:image/svg+xml," + encodeURIComponent(
@@ -63,18 +64,39 @@ function faviconBytesEqual(a, b) {
   return true;
 }
 
+// Chrome answers _favicon requests without a content-type header, so the type comes from the bytes.
+// Returns a mime type, or "" when the bytes are not a known image.
+function sniffFaviconType(bytes) {
+  var n = bytes.length;
+  if (n >= 4 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4E && bytes[3] === 0x47) return "image/png";
+  if (n >= 3 && bytes[0] === 0xFF && bytes[1] === 0xD8 && bytes[2] === 0xFF) return "image/jpeg";
+  if (n >= 4 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) return "image/gif";
+  if (n >= 12 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+      bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) return "image/webp";
+  if (n >= 4 && bytes[0] === 0x00 && bytes[1] === 0x00 && bytes[2] === 0x01 && bytes[3] === 0x00) return "image/x-icon";
+  var i = 0;
+  if (n >= 3 && bytes[0] === 0xEF && bytes[1] === 0xBB && bytes[2] === 0xBF) i = 3;
+  while (i < n && (bytes[i] === 0x20 || bytes[i] === 0x09 || bytes[i] === 0x0A || bytes[i] === 0x0D)) i++;
+  var head = "";
+  for (var j = i; j < n && j < i + 5; j++) head += String.fromCharCode(bytes[j]);
+  head = head.toLowerCase();
+  if (head.indexOf("<svg") === 0 || head.indexOf("<?xml") === 0) return "image/svg+xml";
+  return "";
+}
+
 // Resolves to { bytes: Uint8Array, type } or null. Never rejects.
 function runFaviconFetch(probeUrl) {
   var work;
   try {
     work = fetch(probeUrl, { cache: "no-store" }).then(function (res) {
       if (!res || !res.ok) return null;
-      var type = res.headers && typeof res.headers.get === "function" ? String(res.headers.get("content-type") || "") : "";
-      if (type.toLowerCase().indexOf("image/") !== 0) return null;
+      var header = res.headers && typeof res.headers.get === "function" ? String(res.headers.get("content-type") || "") : "";
       return res.arrayBuffer().then(function (buffer) {
         var bytes = new Uint8Array(buffer);
         if (bytes.length < 1 || bytes.length > FAVICON_MAX_BYTES) return null;
-        return { bytes: bytes, type: type.split(";")[0].trim() };
+        var type = header.toLowerCase().indexOf("image/") === 0 ? header.split(";")[0].trim() : sniffFaviconType(bytes);
+        if (!type) return null;
+        return { bytes: bytes, type: type };
       });
     });
   } catch (e) {
@@ -127,6 +149,7 @@ function makeFaviconBlobUrl(result) {
 }
 
 function revokeFaviconBlobUrl(src) {
+  if (String(src).indexOf("blob:") !== 0) return;
   try { URL.revokeObjectURL(src); } catch (e) {}
 }
 
@@ -145,10 +168,13 @@ function resolveProbe(pageUrl) {
     var reference = answers[1];
     var src = "";
     if (!got) {
-      // A failed request keeps what was known before.
+      // A failed request keeps what was known before. Without that, the image loads the probe URL
+      // itself (Chrome draws it; the letter only shows if that fails too).
       if (stale && stale.src) {
         src = stale.src;
         entry.bytes = stale.bytes;
+      } else {
+        src = probeUrl;
       }
     } else if (reference && faviconBytesEqual(got.bytes, reference)) {
       src = "";
@@ -241,7 +267,7 @@ function isCurrentFaviconState(img, state) {
   return faviconStates.get(img) === state && img.dataset && img.dataset.favUrl === state.url;
 }
 
-// src is a blob URL, or "" to show the fallback. The fav-letter class is on only while a letter shows.
+// src is a blob URL or probe URL, or "" to show the fallback. The fav-letter class is on only while a letter shows.
 function showFaviconSrc(img, state, src) {
   var value = src || state.fallback;
   var isFallback = !src;

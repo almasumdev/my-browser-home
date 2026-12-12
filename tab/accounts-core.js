@@ -142,7 +142,8 @@ async function scanAccounts() {
         if (!response.ok) throw new Error("Account chooser request failed");
         const htmlText = await response.text();
         const parser = new DOMParser();
-        const doc = parser.parseFromString(htmlText, 'text/html');
+        // The page has a <base href>, which the extension CSP (base-uri 'none') reports as a violation.
+        const doc = parser.parseFromString(htmlText.replace(/<base\b[^>]*>/gi, ""), 'text/html');
 
         const elements = doc.querySelectorAll('.VV3oRb.YZVTmd.SmR8');
 

@@ -6,7 +6,9 @@ function assert(label, condition) {
   console.log('PASS ' + label);
 }
 
-const DEFAULT_BYTES = [9, 9, 9, 9];
+// Real PNG magic bytes, as Chrome's _favicon answers with. Chrome sends no content-type header.
+function png() { return [137, 80, 78, 71].concat(Array.prototype.slice.call(arguments)); }
+const DEFAULT_BYTES = png(9, 9, 9, 9);
 
 function createTest() {
   const fetched = [];
@@ -16,6 +18,7 @@ function createTest() {
   const storageRemoved = [];
   const iconBytes = {};     // pageUrl -> array of bytes (a real icon); anything else answers the default
   let failAll = false;
+  let headerType = null;    // content-type the stub answers with; null like real Chrome
   const images = [];
   const tabListeners = [];
 
@@ -47,7 +50,7 @@ function createTest() {
       const bytes = Object.prototype.hasOwnProperty.call(iconBytes, pageUrl) ? iconBytes[pageUrl] : DEFAULT_BYTES;
       return {
         ok: true,
-        headers: { get(name) { return name.toLowerCase() === 'content-type' ? 'image/png' : null; } },
+        headers: { get(name) { return name.toLowerCase() === 'content-type' ? headerType : null; } },
         arrayBuffer: async function () { return Uint8Array.from(bytes).buffer; }
       };
     },
@@ -89,7 +92,8 @@ function createTest() {
   return {
     context, fetched, makeImg, iconBytes, tabListeners, storageRemoved,
     counts: function () { return { created: created, revoked: revoked, set: storageSetCalls }; },
-    failAll: function (value) { failAll = value; }
+    failAll: function (value) { failAll = value; },
+    setHeaderType: function (value) { headerType = value; }
   };
 }
 
@@ -104,7 +108,7 @@ function isLetterSvg(src) {
 (async function run() {
   // 1. Two concurrent calls for the same URL make one page fetch and one reference fetch.
   let t = createTest();
-  t.iconBytes['https://github.com/a'] = [1, 2, 3];
+  t.iconBytes['https://github.com/a'] = png(1, 2, 3);
   const [p1, p2] = [t.context.resolveFaviconSrc('https://github.com/a'), t.context.resolveFaviconSrc('https://github.com/a')];
   const [s1, s2] = await Promise.all([p1, p2]);
   assert('same blob for concurrent calls', s1 === s2 && s1.indexOf('blob:') === 0);
@@ -114,7 +118,7 @@ function isLetterSvg(src) {
 
   // 2. Two bookmarks with the same URL fetch once.
   t = createTest();
-  t.iconBytes['https://example.org/x'] = [4, 5, 6];
+  t.iconBytes['https://example.org/x'] = png(4, 5, 6);
   const imgA = t.makeImg();
   const imgB = t.makeImg();
   t.context.setFaviconWithFallback(imgA, 'https://example.org/x#one', { name: 'One' });
@@ -125,7 +129,7 @@ function isLetterSvg(src) {
 
   // 3. Default bytes go to the root probe; default on both gives a letter avatar.
   t = createTest();
-  t.iconBytes['https://site.example/'] = [7, 7];
+  t.iconBytes['https://site.example/'] = png(7, 7);
   let src = await t.context.resolveFaviconSrc('https://site.example/deep/page');
   assert('a default answer for the page falls back to the site root icon', src.indexOf('blob:') === 0 &&
     t.fetched.indexOf('https://site.example/deep/page') !== -1 && t.fetched.indexOf('https://site.example/') !== -1);
@@ -139,7 +143,7 @@ function isLetterSvg(src) {
 
   // 4. A real icon shows as a blob and does not carry the letter class.
   t = createTest();
-  t.iconBytes['https://real.example/'] = [1, 1, 2, 3];
+  t.iconBytes['https://real.example/'] = png(1, 1, 2, 3);
   img = t.makeImg();
   t.context.setFaviconWithFallback(img, 'https://real.example/', { name: 'Real', shape: 'circle' });
   await settle();
@@ -147,7 +151,7 @@ function isLetterSvg(src) {
 
   // 5. Changing the image's URL before the answer arrives drops the old answer.
   t = createTest();
-  t.iconBytes['https://slow.example/'] = [3, 3, 3];
+  t.iconBytes['https://slow.example/'] = png(3, 3, 3);
   img = t.makeImg();
   t.context.setFaviconWithFallback(img, 'https://slow.example/', { name: 'Slow' });
   img.dataset.favUrl = 'https://other.example/';
@@ -172,7 +176,7 @@ function isLetterSvg(src) {
 
   // 7. A refresh keeps the blob when the bytes are the same and makes a new one when they changed.
   t = createTest();
-  t.iconBytes['https://github.com/'] = [1, 2, 3];
+  t.iconBytes['https://github.com/'] = png(1, 2, 3);
   img = t.makeImg();
   t.context.setFaviconWithFallback(img, 'https://github.com/', { name: 'GitHub' });
   await settle();
@@ -180,19 +184,62 @@ function isLetterSvg(src) {
   assert('first load makes one blob', first.indexOf('blob:') === 0 && t.counts().created === 1);
   await t.context.refreshRenderedFavicons(['https://github.com']);
   assert('same bytes reuse the blob', img.src === first && t.counts().created === 1 && t.counts().revoked === 0);
-  t.iconBytes['https://github.com/'] = [9, 8, 7, 6];
+  t.iconBytes['https://github.com/'] = png(9, 8, 7, 6);
   await t.context.refreshRenderedFavicons(['https://github.com']);
   assert('changed bytes make a new blob and free the old one', img.src !== first && img.src.indexOf('blob:') === 0 && t.counts().created === 2 && t.counts().revoked === 1);
   await t.context.refreshRenderedFavicons(['https://unrelated.example']);
   assert('another origin is left alone', t.counts().created === 2);
 
-  // 8. A failing fetch gives a letter avatar and does not throw.
+  // 8. A failing fetch loads the probe URL itself (the safety net), not a letter. The letter only
+  // shows when that image fails to load too.
   t = createTest();
   t.failAll(true);
   img = t.makeImg();
   t.context.setFaviconWithFallback(img, 'https://down.example/', { name: 'Down' });
   await settle();
-  assert('a network error shows a letter avatar', isLetterSvg(img.src));
+  assert('a network error loads the probe URL directly',
+    img.src === t.context.buildFaviconProbeUrl('https://down.example/') && !isLetterSvg(img.src) && !img.classList.contains('fav-letter'));
+  img.onerror();
+  assert('the letter shows when the direct probe URL fails to load', isLetterSvg(img.src) && img.classList.contains('fav-letter'));
+
+  // 11. Chrome sends no content-type: PNG bytes are recognised by sniffing.
+  t = createTest();
+  t.iconBytes['https://nohdr.example/'] = png(1, 2, 3);
+  let got = await t.context.runFaviconFetch(t.context.buildFaviconProbeUrl('https://nohdr.example/'));
+  assert('a null content-type with PNG bytes is a png', got && got.type === 'image/png' && got.bytes.length === 7);
+  src = await t.context.resolveFaviconSrc('https://nohdr.example/');
+  assert('a null content-type still gives a blob URL', src.indexOf('blob:') === 0);
+  t.setHeaderType('text/html');
+  got = await t.context.runFaviconFetch(t.context.buildFaviconProbeUrl('https://nohdr.example/'));
+  assert('a non-image content-type falls back to the sniffed type', got && got.type === 'image/png');
+  t.setHeaderType('image/webp; charset=x');
+  got = await t.context.runFaviconFetch(t.context.buildFaviconProbeUrl('https://nohdr.example/'));
+  assert('an image content-type header is used as given', got && got.type === 'image/webp');
+
+  // 12. No content-type and unknown bytes is a failed fetch, which takes the safety net.
+  t = createTest();
+  t.iconBytes['https://unknown.example/'] = [1, 2, 3, 4, 5];
+  got = await t.context.runFaviconFetch(t.context.buildFaviconProbeUrl('https://unknown.example/'));
+  assert('unknown bytes without a content-type are rejected', got === null);
+  img = t.makeImg();
+  t.context.setFaviconWithFallback(img, 'https://unknown.example/', { name: 'Unknown' });
+  await settle();
+  assert('a rejected answer loads the probe URL directly', img.src === t.context.buildFaviconProbeUrl('https://unknown.example/'));
+  assert('a rejected answer makes no blob', t.counts().created === 0 && t.counts().revoked === 0);
+
+  // 13. The byte sniffer.
+  t = createTest();
+  const sniff = function (arr) { return t.context.sniffFaviconType(Uint8Array.from(arr)); };
+  const text = function (str) { return Array.from(Buffer.from(str, 'utf8')); };
+  assert('sniff png', sniff([0x89, 0x50, 0x4E, 0x47, 0, 0]) === 'image/png');
+  assert('sniff jpeg', sniff([0xFF, 0xD8, 0xFF, 0xE0]) === 'image/jpeg');
+  assert('sniff gif', sniff(text('GIF89a')) === 'image/gif');
+  assert('sniff webp', sniff(text('RIFF').concat([1, 2, 3, 4], text('WEBPVP8 '))) === 'image/webp');
+  assert('riff that is not webp is rejected', sniff(text('RIFF').concat([1, 2, 3, 4], text('WAVEfmt '))) === '');
+  assert('sniff ico', sniff([0, 0, 1, 0, 1, 0]) === 'image/x-icon');
+  assert('sniff svg', sniff(text('<svg xmlns="x"></svg>')) === 'image/svg+xml');
+  assert('sniff xml with a BOM and spaces', sniff([0xEF, 0xBB, 0xBF].concat(text('  \n<?xml version="1.0"?>'))) === 'image/svg+xml');
+  assert('sniff rejects html and empty', sniff(text('<html><body>')) === '' && sniff([]) === '' && sniff([1, 2, 3]) === '');
 
   // 9. Nothing is written to storage, and the old store is cleaned up.
   assert('chrome.storage.local.set is never called', t.counts().set === 0);
@@ -200,7 +247,7 @@ function isLetterSvg(src) {
 
   // 10. A tab update refreshes the matching icons after the debounce.
   t = createTest();
-  t.iconBytes['https://tabs.example/'] = [5, 5, 5];
+  t.iconBytes['https://tabs.example/'] = png(5, 5, 5);
   img = t.makeImg();
   t.context.setFaviconWithFallback(img, 'https://tabs.example/', { name: 'Tabs' });
   await settle();
