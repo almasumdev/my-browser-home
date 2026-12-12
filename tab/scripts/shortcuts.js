@@ -139,7 +139,7 @@ async function renderShortcuts() {
     menuBtn.setAttribute("aria-haspopup", "menu");
     menuBtn.setAttribute("aria-expanded", "false");
     menuBtn.draggable = false;
-    menuBtn.appendChild(gIcon("more-vertical", 16));
+    menuBtn.textContent = "⋮";
 
     menuBtn.addEventListener("click", function (e) {
       e.stopPropagation();

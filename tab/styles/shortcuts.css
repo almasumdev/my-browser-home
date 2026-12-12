@@ -30,40 +30,32 @@
 }
 
 .shortcut-item.dragging {
-    background: var(--g-solid);
-    border-radius: var(--r-row);
-    box-shadow: var(--g-shadow);
-    transform: translateY(-2px) rotate(-2deg);
-    opacity: 0.92;
+    opacity: 0.4;
+    transform: scale(0.95);
 }
 
 .shortcut-item.drag-over {
-    background: var(--sel);
-    border-radius: var(--r-row);
-    box-shadow: inset 0 0 0 1px var(--line);
+    outline: 2px dashed rgba(255, 255, 255, 0.5);
+    outline-offset: 4px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.05);
 }
 
-/* Insertion line: 3 x 24, centred on the icon (8px padding plus half of the 48px icon, minus 12) */
 .shortcut-item.drag-insert-before::before,
 .shortcut-item.drag-insert-after::after {
     content: "";
     position: absolute;
-    top: 20px;
+    top: 10%;
+    bottom: 10%;
     width: 3px;
-    height: 24px;
-    background: var(--ring);
+    background: #3b82f6;
     border-radius: 2px;
+    box-shadow: 0 0 8px rgba(59, 130, 246, 0.6);
     pointer-events: none;
 }
 
 .shortcut-item.drag-insert-before::before { left: -8px; }
 .shortcut-item.drag-insert-after::after { right: -8px; }
-
-@media (prefers-reduced-motion: reduce) {
-    .shortcut-item.dragging {
-        transform: translateY(-2px);
-    }
-}
 
 @keyframes settle-bounce {
     0% { transform: scale(0.95); }
@@ -120,32 +112,17 @@
 
 .shortcut-menu-btn {
     position: absolute;
-    top: 2px;
-    right: 2px;
-    z-index: 1;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 24px;
-    height: 24px;
-    padding: 0;
+    top: 0;
+    right: 0;
+    font-size: 1.2rem;
+    background: transparent;
     border: none;
-    border-radius: 8px;
-    background: var(--g-solid);
-    color: var(--t1);
-    box-shadow: 0 0 0 1px var(--line);
+    color: white;
     opacity: 0;
     cursor: pointer;
-    transition: opacity 0.2s ease, background-color var(--t-hover);
-}
-
-.shortcut-menu-btn:hover {
-    background: var(--sel);
-}
-
-.shortcut-menu-btn:focus-visible {
-    outline: 2px solid var(--ring);
-    outline-offset: 2px;
+    padding: 0.25rem;
+    z-index: 1;
+    transition: opacity 0.2s ease;
 }
 
 /* Stays visible while its menu is open (the outside-click catcher takes the hover away) */
@@ -156,13 +133,6 @@
 @media (hover: none) {
     .shortcut-menu-btn {
         opacity: 1;
-    }
-}
-
-@media (max-width: 900px) {
-    .shortcut-menu-btn {
-        width: 32px;
-        height: 32px;
     }
 }
 
