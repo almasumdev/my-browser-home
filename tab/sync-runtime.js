@@ -166,72 +166,77 @@ async function fbSaveAll() {
     if (typeof commitAllDeferredSyncChanges === "function") commitAllDeferredSyncChanges();
     var dirtySnapshotAt = Date.now();
     setSyncIcon("syncing");
-    syncId = getSyncId();
-    docPath = getLegacySyncDocPath(syncId);
-
-    var remoteSnapshot = await loadRemoteSyncSnapshot(syncId);
-    var mergeState = await buildSyncMergeState(remoteSnapshot, "push");
-    var applied = await applyMergedSyncState(mergeState, "push");
-    var shortcutWrites = getCollectionRemoteWrites("shortcuts", mergeState.mergedShortcuts, mergeState.shortcutState.mergedDeleted, remoteSnapshot.shortcuts || []);
-    var bookmarkWrites = getCollectionRemoteWrites("bookmarks", mergeState.mergedBookmarks, mergeState.bookmarkState.mergedDeleted, remoteSnapshot.bookmarks || []);
-    var folderWrites = getCollectionRemoteWrites("bookmarkFolders", mergeState.mergedFolders, mergeState.folderState.mergedDeleted, remoteSnapshot.bookmarkFolders || []);
-    var settingsUpdatedAt = mergeState.mergedBg === mergeState.remoteBg && remoteSnapshot.settings && remoteSnapshot.settings.updatedAt
-        ? remoteSnapshot.settings.updatedAt
-        : (isSyncDirty("customBg") ? Date.now() : (remoteSnapshot.settings && remoteSnapshot.settings.updatedAt ? remoteSnapshot.settings.updatedAt : Date.now()));
-    var expectedSettings = buildSyncSettingsDocument(mergeState.mergedBg, settingsUpdatedAt);
-    var writeOps = [];
-    var collectionWrites = {
-        shortcuts: shortcutWrites,
-        bookmarks: bookmarkWrites,
-        bookmarkFolders: folderWrites
-    };
-
-    for (var collectionKey in collectionWrites) {
-        if (!collectionWrites.hasOwnProperty(collectionKey)) continue;
-        var collectionWrite = collectionWrites[collectionKey];
-        for (var i = 0; i < collectionWrite.upserts.length; i++) {
-            writeOps.push(fbSet(getSyncItemDocPath(syncId, collectionKey, collectionWrite.upserts[i].id), collectionWrite.upserts[i]));
-        }
-        for (var j = 0; j < collectionWrite.tombstones.length; j++) {
-            writeOps.push(fbSet(getSyncItemDocPath(syncId, collectionKey, collectionWrite.tombstones[j].id), collectionWrite.tombstones[j]));
-        }
-    }
-
-    if (!syncDocMatches(remoteSnapshot.settings, expectedSettings)) {
-        writeOps.push(fbSet(getSyncSettingsDocPath(syncId), expectedSettings));
-    }
-
-    if (writeOps.length === 0 && !applied.changed) {
-        logSyncEvent("push", "noop", { reason: "no-item-writes" });
-        clearSyncDirty(["shortcuts", "bookmarks", "bookmarkFolders", "customBg"], dirtySnapshotAt);
-        setSyncIcon("synced");
-        return;
-    }
-
     try {
-        await Promise.all(writeOps);
-        lastWrittenHash = JSON.stringify({
-            shortcuts: mergeState.mergedShortcuts,
-            bookmarks: mergeState.mergedBookmarks,
-            bookmarkFolders: mergeState.mergedFolders,
-            customBg: mergeState.mergedBg,
-            deleted: mergeState.mergedDeletedState
-        });
-        lastSeenRemoteRevision = settingsUpdatedAt;
-        logSyncEvent("push", "success", {
-            writes: writeOps.length,
-            shortcuts: shortcutWrites.upserts.length + shortcutWrites.tombstones.length,
-            bookmarks: bookmarkWrites.upserts.length + bookmarkWrites.tombstones.length,
-            bookmarkFolders: folderWrites.upserts.length + folderWrites.tombstones.length
-        });
-        clearSyncDirty(["shortcuts", "bookmarks", "bookmarkFolders", "customBg"], dirtySnapshotAt);
-        setSyncIcon("synced");
+        syncId = getSyncId();
+        docPath = getLegacySyncDocPath(syncId);
+
+        var remoteSnapshot = await loadRemoteSyncSnapshot(syncId);
+        var mergeState = await buildSyncMergeState(remoteSnapshot, "push");
+        var applied = await applyMergedSyncState(mergeState, "push");
+        var shortcutWrites = getCollectionRemoteWrites("shortcuts", mergeState.mergedShortcuts, mergeState.shortcutState.mergedDeleted, remoteSnapshot.shortcuts || []);
+        var bookmarkWrites = getCollectionRemoteWrites("bookmarks", mergeState.mergedBookmarks, mergeState.bookmarkState.mergedDeleted, remoteSnapshot.bookmarks || []);
+        var folderWrites = getCollectionRemoteWrites("bookmarkFolders", mergeState.mergedFolders, mergeState.folderState.mergedDeleted, remoteSnapshot.bookmarkFolders || []);
+        var settingsUpdatedAt = mergeState.mergedBg === mergeState.remoteBg && remoteSnapshot.settings && remoteSnapshot.settings.updatedAt
+            ? remoteSnapshot.settings.updatedAt
+            : (isSyncDirty("customBg") ? Date.now() : (remoteSnapshot.settings && remoteSnapshot.settings.updatedAt ? remoteSnapshot.settings.updatedAt : Date.now()));
+        var expectedSettings = buildSyncSettingsDocument(mergeState.mergedBg, settingsUpdatedAt);
+        var writeOps = [];
+        var collectionWrites = {
+            shortcuts: shortcutWrites,
+            bookmarks: bookmarkWrites,
+            bookmarkFolders: folderWrites
+        };
+
+        for (var collectionKey in collectionWrites) {
+            if (!collectionWrites.hasOwnProperty(collectionKey)) continue;
+            var collectionWrite = collectionWrites[collectionKey];
+            for (var i = 0; i < collectionWrite.upserts.length; i++) {
+                writeOps.push(fbSet(getSyncItemDocPath(syncId, collectionKey, collectionWrite.upserts[i].id), collectionWrite.upserts[i]));
+            }
+            for (var j = 0; j < collectionWrite.tombstones.length; j++) {
+                writeOps.push(fbSet(getSyncItemDocPath(syncId, collectionKey, collectionWrite.tombstones[j].id), collectionWrite.tombstones[j]));
+            }
+        }
+
+        if (!syncDocMatches(remoteSnapshot.settings, expectedSettings)) {
+            writeOps.push(fbSet(getSyncSettingsDocPath(syncId), expectedSettings));
+        }
+
+        if (writeOps.length === 0 && !applied.changed) {
+            logSyncEvent("push", "noop", { reason: "no-item-writes" });
+            clearSyncDirty(["shortcuts", "bookmarks", "bookmarkFolders", "customBg"], dirtySnapshotAt);
+            setSyncIcon("synced");
+            return;
+        }
+
+        try {
+            await Promise.all(writeOps);
+            lastWrittenHash = JSON.stringify({
+                shortcuts: mergeState.mergedShortcuts,
+                bookmarks: mergeState.mergedBookmarks,
+                bookmarkFolders: mergeState.mergedFolders,
+                customBg: mergeState.mergedBg,
+                deleted: mergeState.mergedDeletedState
+            });
+            lastSeenRemoteRevision = settingsUpdatedAt;
+            logSyncEvent("push", "success", {
+                writes: writeOps.length,
+                shortcuts: shortcutWrites.upserts.length + shortcutWrites.tombstones.length,
+                bookmarks: bookmarkWrites.upserts.length + bookmarkWrites.tombstones.length,
+                bookmarkFolders: folderWrites.upserts.length + folderWrites.tombstones.length
+            });
+            clearSyncDirty(["shortcuts", "bookmarks", "bookmarkFolders", "customBg"], dirtySnapshotAt);
+            setSyncIcon("synced");
+        } catch (e) {
+            logSyncEvent("push", "error", {
+                message: e && e.message ? e.message : String(e)
+            });
+            setSyncIcon("error");
+            return;
+        }
     } catch (e) {
-        logSyncEvent("push", "error", {
-            message: e && e.message ? e.message : String(e)
-        });
         setSyncIcon("error");
-        return;
+        throw e;
     }
 }
 

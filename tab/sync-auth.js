@@ -56,7 +56,7 @@ async function signIn() {
         if (typeof fbSaveAll === "function") await fbSaveAll();
     } catch (e) {
         if (typeof showSyncBubble === "function") {
-            showSyncBubble("Signed in, but initial sync failed", "error");
+            showSyncBubble("Signed in, but the first sync didn't finish. It will try again.", "error");
         }
         if (typeof autoSync === "function" && typeof hasDirtySyncState === "function" && hasDirtySyncState()) {
             autoSync({ reason: "signin-resume" });
