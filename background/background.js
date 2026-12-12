@@ -6,6 +6,16 @@ importScripts(
 
 var faviconTabBindingsByTabId = {};
 var pendingTabFaviconCaptureTimersByTabId = {};
+var FAVICON_PENDING_BINDING_TTL_MS = 20000;
+
+function isSafeNavigationUrl(url) {
+    try {
+        var protocol = new URL(String(url)).protocol;
+        return protocol === 'http:' || protocol === 'https:' || protocol === 'chrome:' || protocol === 'file:';
+    } catch (e) {
+        return false;
+    }
+}
 
 function rememberFaviconTabBinding(tabId, ref) {
     if (typeof tabId !== 'number' || !ref || !ref.itemId) return;
@@ -48,7 +58,9 @@ function isFaviconBindingAllowedForUrl(binding, pageUrl) {
     if (!binding) return false;
     var normalizedUrl = normalizeFaviconUrl(pageUrl);
     if (!normalizedUrl) return false;
-    if (binding.pendingNavigation) return true;
+    if (binding.pendingNavigation) {
+        return Date.now() - (binding.updatedAt || 0) <= FAVICON_PENDING_BINDING_TTL_MS;
+    }
     return !!binding.scopeOrigin && getFaviconUrlOrigin(normalizedUrl) === binding.scopeOrigin;
 }
 
@@ -120,6 +132,8 @@ function scheduleTabFaviconCapture(tabId, tab, sourceType, delayMs) {
 }
 
 chrome.tabs.onUpdated.addListener(function (tabId, changeInfo, tab) {
+    if (tab && tab.incognito) return;
+
     if (changeInfo && changeInfo.url) {
         var binding = getFaviconTabBinding(tabId);
         if (binding && !binding.pendingNavigation && !isFaviconBindingAllowedForUrl(binding, changeInfo.url)) {
@@ -143,7 +157,7 @@ chrome.tabs.onUpdated.addListener(function (tabId, changeInfo, tab) {
 chrome.webNavigation.onCompleted.addListener(function (details) {
     if (details.frameId !== 0) return;
     chrome.tabs.get(details.tabId, function (tab) {
-        if (chrome.runtime.lastError || !tab) return;
+        if (chrome.runtime.lastError || !tab || tab.incognito) return;
         scheduleTabFaviconCapture(details.tabId, tab, 'tab-visit', 0);
     });
 });
@@ -155,11 +169,14 @@ chrome.tabs.onRemoved.addListener(function (tabId) {
 var CLIENT_ID = "692720523871-cd6v5ba5ancrjj92iljqhhcr7vrbl8sn.apps.googleusercontent.com";
 
 chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
+    if (!sender || sender.id !== chrome.runtime.id) return;
+    if (!request) return;
     if (request.type === ITEM_FAVICON_OPEN_CURRENT_TAB_MESSAGE) {
         var currentUrl = normalizeFaviconUrl(request.url || '');
+        if (!isSafeNavigationUrl(currentUrl)) currentUrl = '';
         var currentKind = normalizeSavedItemKind(request.kind);
         var currentTabId = sender && sender.tab && typeof sender.tab.id === 'number' ? sender.tab.id : null;
-        if (!currentTabId || !request.itemId || !currentKind || !currentUrl) {
+        if (currentTabId === null || !request.itemId || !currentKind || !currentUrl) {
             sendResponse({ ok: false });
             return true;
         }
@@ -182,6 +199,7 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
     }
     if (request.type === ITEM_FAVICON_OPEN_NEW_TAB_MESSAGE) {
         var nextUrl = normalizeFaviconUrl(request.url || '');
+        if (!isSafeNavigationUrl(nextUrl)) nextUrl = '';
         var nextKind = normalizeSavedItemKind(request.kind);
         if (!request.itemId || !nextKind || !nextUrl) {
             sendResponse({ ok: false });

@@ -39,6 +39,10 @@ function getFaviconUrl(url) {
   return Promise.resolve(getFaviconUrlSync(url));
 }
 
+function isSafeNavigationUrl(url) {
+  try { var p = new URL(String(url)).protocol; return p === "http:" || p === "https:" || p === "chrome:" || p === "file:"; } catch (e) { return false; }
+}
+
 function reportHandledIssue(code, message, meta) {
   if (typeof window !== "undefined" && typeof window.__reportAppIssue === "function") {
     window.__reportAppIssue(code, message, meta || null);

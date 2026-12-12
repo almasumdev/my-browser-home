@@ -46,7 +46,7 @@ function openFolderBookmarksSnapshotInNewTabs(folderId, allFolders, allBookmarks
 
 function openBookmarkInNewTab(bookmark, localLinks) {
     var nextUrl = getBookmarkOpenUrl(bookmark, localLinks);
-    if (!nextUrl) return false;
+    if (!nextUrl || !isSafeNavigationUrl(nextUrl)) return false;
     if (typeof openSavedItemInNewTab === "function") {
         openSavedItemInNewTab("bookmark", bookmark.id, nextUrl);
     } else {

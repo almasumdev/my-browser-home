@@ -92,7 +92,8 @@ async function renderShortcuts() {
     div.draggable = true;
 
     const link = document.createElement("a");
-    link.href = effectiveUrl || shortcut.url;
+    var linkHref = effectiveUrl || shortcut.url;
+    link.href = (typeof isSafeNavigationUrl === "function" && !isSafeNavigationUrl(linkHref)) ? "#" : linkHref;
     link.dataset.shortcutId = shortcut.id;
     link.draggable = false;
 
@@ -123,14 +124,14 @@ async function renderShortcuts() {
       if (e.metaKey || e.ctrlKey) {
         if (typeof openSavedItemInNewTab === "function") {
           openSavedItemInNewTab("shortcut", shortcut.id, effectiveUrl || shortcut.url);
-        } else {
+        } else if (isSafeNavigationUrl(effectiveUrl || shortcut.url)) {
           window.open(effectiveUrl || shortcut.url, "_blank");
         }
         return;
       }
       if (typeof openSavedItemInCurrentTab === "function") {
         openSavedItemInCurrentTab("shortcut", shortcut.id, effectiveUrl || shortcut.url);
-      } else {
+      } else if (isSafeNavigationUrl(effectiveUrl || shortcut.url)) {
         window.location.href = effectiveUrl || shortcut.url;
       }
     });
@@ -140,7 +141,7 @@ async function renderShortcuts() {
       e.stopPropagation();
       if (typeof openSavedItemInNewTab === "function") {
         openSavedItemInNewTab("shortcut", shortcut.id, effectiveUrl || shortcut.url);
-      } else {
+      } else if (isSafeNavigationUrl(effectiveUrl || shortcut.url)) {
         window.open(effectiveUrl || shortcut.url, "_blank");
       }
     });
@@ -359,6 +360,10 @@ shortcutForm.onsubmit = async (e) => {
     ? normalizeLocalOverrideUrl(shortcutLocalUrlInput ? shortcutLocalUrlInput.value : "", url)
     : (shortcutLocalUrlInput ? shortcutLocalUrlInput.value.trim() : "");
   if (!name || !url) return;
+  if (typeof isSafeNavigationUrl === "function" && (!isSafeNavigationUrl(url) || (localUrl && !isSafeNavigationUrl(localUrl)))) {
+    alert("This link type isn't supported. Use a web link (http or https).");
+    return;
+  }
 
   var shortcuts = await getShortcuts();
   var localLinks = await getShortcutLocalLinks();

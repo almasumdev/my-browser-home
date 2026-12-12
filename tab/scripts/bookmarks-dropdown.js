@@ -87,7 +87,7 @@ async function renderBookmarkDropdown() {
         '<div class="bookmark-dropdown-inner">' +
         '  <div class="bm-header-row">' +
         backBtnHtml +
-        '    <h4>' + title + '</h4>' +
+        '    <h4 id="bm-dropdown-title"></h4>' +
         '    <button id="bm-toggle-add-btn" class="bm-toggle-add-btn" title="Add">' +
         '      <i class="fas fa-' + (showAddForms ? 'times' : 'plus') + '"></i>' +
         '    </button>' +
@@ -95,6 +95,8 @@ async function renderBookmarkDropdown() {
         addFormsHtml +
         '  <div id="bookmark-dropdown-list" class="bookmark-dropdown-list"></div>' +
         '</div>';
+    var dropdownTitleEl = document.getElementById("bm-dropdown-title");
+    if (dropdownTitleEl) dropdownTitleEl.textContent = title;
 
     var backBtn = document.getElementById("bm-breadcrumb-back");
     if (backBtn) backBtn.onclick = navigateBack;
@@ -203,6 +205,10 @@ function wireAddForms() {
             ? normalizeLocalOverrideUrl(localUrlInput ? localUrlInput.value : "", url)
             : (localUrlInput ? localUrlInput.value.trim() : "");
         if (!name || !url) return;
+        if (typeof isSafeNavigationUrl === "function" && (!isSafeNavigationUrl(url) || (localUrl && !isSafeNavigationUrl(localUrl)))) {
+            alert("This link type isn't supported. Use a web link (http or https).");
+            return;
+        }
         var all = await getBookmarks();
         var localLinks = await getBookmarkLocalLinks();
         if (!Array.isArray(all)) all = [];
@@ -308,8 +314,13 @@ function createFolderItem(folder, idx, allFolders, allBookmarks, localLinks) {
     item.className = "bm-folder-item";
     item.draggable = true;
     item.title = "Double-click to open";
-    item.innerHTML = '<i class="fas fa-folder bm-folder-item-icon"></i>' +
-        '<span class="bm-folder-item-name">' + folder.name + '</span>';
+    var folderIcon = document.createElement("i");
+    folderIcon.className = "fas fa-folder bm-folder-item-icon";
+    var folderNameEl = document.createElement("span");
+    folderNameEl.className = "bm-folder-item-name";
+    folderNameEl.textContent = folder.name;
+    item.appendChild(folderIcon);
+    item.appendChild(folderNameEl);
 
     var actions = document.createElement("div");
     actions.className = "bm-dl-actions";
@@ -374,7 +385,7 @@ function createBookmarkItem(bm, idx, localLinks) {
         closeBookmarkDropdown();
         if (typeof openSavedItemInCurrentTab === "function") {
             openSavedItemInCurrentTab("bookmark", bm.id, effectiveUrl || bm.url);
-        } else {
+        } else if (isSafeNavigationUrl(effectiveUrl || bm.url)) {
             window.location.href = effectiveUrl || bm.url;
         }
     });

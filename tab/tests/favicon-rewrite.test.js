@@ -109,6 +109,7 @@ function createContext() {
       },
       runtime: {
         lastError: null,
+        id: 'test',
         getURL(path) {
           return 'chrome-extension://test/' + path;
         },
@@ -198,7 +199,31 @@ function createContext() {
       itemId: 'shortcut-a',
       kind: 'shortcut',
       url: 'https://almasum.dev/'
-    }, {}, resolve);
+    }, { id: 'test' }, resolve);
   });
   assert('opening a saved item in a new tab binds that specific tab to that item', openResponse && openResponse.ok === true && test.context.getFaviconTabBinding(91).itemId === 'shortcut-a');
+
+  const unsafeResponse = await new Promise(function (resolve) {
+    openNewTabListener({
+      type: test.context.ITEM_FAVICON_OPEN_NEW_TAB_MESSAGE,
+      itemId: 'shortcut-a',
+      kind: 'shortcut',
+      url: 'javascript:alert(1)'
+    }, { id: 'test' }, resolve);
+  });
+  assert('unsafe navigation URLs are rejected', unsafeResponse && unsafeResponse.ok === false);
+
+  const foreignResult = openNewTabListener({
+    type: test.context.ITEM_FAVICON_OPEN_NEW_TAB_MESSAGE,
+    itemId: 'shortcut-a',
+    kind: 'shortcut',
+    url: 'https://almasum.dev/'
+  }, { id: 'other' }, function () { throw new Error('should not respond'); });
+  assert('messages from other senders are ignored', foreignResult === undefined);
+
+  const expiredBinding = test.context.getFaviconTabBinding(91);
+  expiredBinding.updatedAt = Date.now() - 60000;
+  assert('a pending tab binding expires after the TTL', test.context.isFaviconBindingAllowedForUrl(expiredBinding, 'https://almasum.dev/') === false);
+
+  assert('non-image sources are not fetched', (await test.context.fetchFaviconSourceAsDataUrl('chrome-extension://abc/x.png', {})) === '' && (await test.context.fetchFaviconSourceAsDataUrl('data:text/html,hi', {})) === '');
 })();

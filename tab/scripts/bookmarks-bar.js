@@ -152,7 +152,7 @@ function createBarBookmarkItem(bm, idx, localLinks) {
         if (item.classList.contains("dragging")) return;
         if (typeof openSavedItemInCurrentTab === "function") {
             openSavedItemInCurrentTab("bookmark", bm.id, effectiveUrl || bm.url);
-        } else {
+        } else if (isSafeNavigationUrl(effectiveUrl || bm.url)) {
             window.location.href = effectiveUrl || bm.url;
         }
     });
@@ -271,7 +271,12 @@ async function renderBarSubmenu(folder, anchor) {
 function createSubmenuFolderItem(folder, allFolders, allBookmarks, localLinks) {
     var item = document.createElement("div");
     item.className = "bm-submenu-item bm-submenu-folder";
-    item.innerHTML = '<i class="fas fa-folder bm-submenu-folder-icon"></i><span>' + folder.name + '</span>';
+    var folderIcon = document.createElement("i");
+    folderIcon.className = "fas fa-folder bm-submenu-folder-icon";
+    var folderNameEl = document.createElement("span");
+    folderNameEl.textContent = folder.name;
+    item.appendChild(folderIcon);
+    item.appendChild(folderNameEl);
     item.addEventListener("mousedown", function (e) {
         if (e.button === 1) e.preventDefault();
     });
@@ -296,7 +301,8 @@ function createSubmenuBookmarkItem(bm, localLinks) {
         : bm.url;
     var item = document.createElement("a");
     item.className = "bm-submenu-item bm-submenu-bookmark";
-    item.href = effectiveUrl || bm.url;
+    var itemHref = effectiveUrl || bm.url;
+    item.href = (typeof isSafeNavigationUrl === "function" && !isSafeNavigationUrl(itemHref)) ? "#" : itemHref;
     item.dataset.bmId = bm.id;
     var favicon = document.createElement("img");
     favicon.alt = "";
@@ -314,7 +320,7 @@ function createSubmenuBookmarkItem(bm, localLinks) {
         e.preventDefault();
         if (typeof openSavedItemInCurrentTab === "function") {
             openSavedItemInCurrentTab("bookmark", bm.id, effectiveUrl || bm.url);
-        } else {
+        } else if (isSafeNavigationUrl(effectiveUrl || bm.url)) {
             window.location.href = effectiveUrl || bm.url;
         }
     });

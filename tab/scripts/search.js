@@ -5,6 +5,11 @@ function performSearch() {
   }
 }
 
+var searchButton = document.querySelector('.search-btn');
+if (searchButton) {
+  searchButton.addEventListener('click', performSearch);
+}
+
 document.getElementById('searchInput').addEventListener('keypress', function (e) {
   if (e.key === 'Enter') {
     performSearch();

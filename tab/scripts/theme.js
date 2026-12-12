@@ -47,6 +47,7 @@ function setThemeStorageValue(value) {
       return;
     }
     chrome.storage.local.set(value, function () {
+      if (chrome.runtime.lastError) console.warn("storage.local.set failed:", chrome.runtime.lastError.message);
       resolve();
     });
   });
@@ -201,7 +202,7 @@ function analyzeImage(img) {
 }
 
 async function downloadAndCache(url) {
-  var response = await fetch(url, { cache: "force-cache" });
+  var response = await fetch(url, { cache: "force-cache", credentials: "omit" });
   if (!response.ok) throw new Error("Failed to download theme image");
 
   var blob = await response.blob();
@@ -227,7 +228,7 @@ async function downloadThemePreview(url) {
   if (cachedThemePreviews[url]) return cachedThemePreviews[url];
   if (pendingThemePreviewRequests[url]) return pendingThemePreviewRequests[url];
 
-  pendingThemePreviewRequests[url] = fetch(getThemePreviewSourceUrl(url), { cache: "force-cache" })
+  pendingThemePreviewRequests[url] = fetch(getThemePreviewSourceUrl(url), { cache: "force-cache", credentials: "omit" })
     .then(function (response) {
       if (!response.ok) throw new Error("Failed to download theme preview");
       return response.blob();
@@ -265,7 +266,7 @@ function ensureThemePreview(url, img) {
 }
 
 async function applyTheme(url, options) {
-  if (!url) return;
+  if (!url || !getThemeByUrl(url)) return;
   options = options || {};
   var persist = options.persist === true;
 

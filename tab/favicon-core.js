@@ -74,13 +74,13 @@ function sanitizeItemFaviconRecord(record) {
     effectiveUrlSnapshot: normalizeFaviconUrl(record.effectiveUrlSnapshot || ""),
     finalVisitedUrl: normalizeFaviconUrl(record.finalVisitedUrl || ""),
     iconSourceUrl: isRenderableFaviconSource(record.iconSourceUrl) ? String(record.iconSourceUrl) : "",
-    iconDataUrl: typeof record.iconDataUrl === "string" && record.iconDataUrl.indexOf("data:") === 0 ? record.iconDataUrl : "",
+    iconDataUrl: typeof record.iconDataUrl === "string" && record.iconDataUrl.indexOf("data:image/") === 0 ? record.iconDataUrl : "",
     sourceType: record.sourceType ? String(record.sourceType) : "",
     updatedAt: typeof record.updatedAt === "number" && record.updatedAt > 0 ? record.updatedAt : Date.now(),
     status: record.status === "missing" ? "missing" : "ready"
   };
 
-  if (!next.iconDataUrl && !next.iconSourceUrl) {
+  if (!next.iconDataUrl) {
     next.status = "missing";
   }
   if (!next.effectiveUrlSnapshot) {
@@ -133,7 +133,7 @@ function getRenderableSavedItemFavicon(record, expectedUrl) {
   var next = sanitizeItemFaviconRecord(record);
   if (!next || next.status !== "ready") return "";
   if (!normalizedExpectedUrl || next.effectiveUrlSnapshot !== normalizedExpectedUrl) return "";
-  return next.iconDataUrl || next.iconSourceUrl || "";
+  return next.iconDataUrl || "";
 }
 
 function hasRenderableSavedItemFavicon(itemId, expectedUrl) {

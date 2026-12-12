@@ -66,6 +66,7 @@ function sendSavedItemFaviconMessage(payload) {
 
 function openSavedItemInCurrentTab(kind, itemId, url) {
   if (!itemId || !url) return Promise.resolve(false);
+  if (typeof isSafeNavigationUrl === "function" && !isSafeNavigationUrl(url)) return Promise.resolve(false);
   var fallbackUrl = normalizeFaviconUrl(url);
   return sendSavedItemFaviconMessage({
     type: ITEM_FAVICON_OPEN_CURRENT_TAB_MESSAGE,
@@ -84,6 +85,7 @@ function openSavedItemInCurrentTab(kind, itemId, url) {
 
 function openSavedItemInNewTab(kind, itemId, url) {
   if (!itemId || !url) return Promise.resolve(false);
+  if (typeof isSafeNavigationUrl === "function" && !isSafeNavigationUrl(url)) return Promise.resolve(false);
   var fallbackUrl = normalizeFaviconUrl(url);
   return sendSavedItemFaviconMessage({
     type: ITEM_FAVICON_OPEN_NEW_TAB_MESSAGE,

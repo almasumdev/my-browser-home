@@ -73,7 +73,9 @@ function syncGet(key) {
                 if (syncResult && syncResult[key] !== undefined) {
                     var copy = {};
                     copy[key] = syncResult[key];
-                    chrome.storage.local.set(copy);
+                    chrome.storage.local.set(copy, function () {
+                        if (chrome.runtime.lastError) console.warn("storage.local.set failed:", chrome.runtime.lastError.message);
+                    });
                     resolve(syncResult[key]);
                     return;
                 }
@@ -88,6 +90,7 @@ function syncSet(obj) {
     return new Promise(function (resolve) {
         rememberLocalSyncWrite(obj);
         chrome.storage.local.set(obj, function () {
+            if (chrome.runtime.lastError) console.warn("storage.local.set failed:", chrome.runtime.lastError.message);
             for (var k in obj) {
                 if (obj.hasOwnProperty(k)) {
                     try { localStorage.setItem(k, JSON.stringify(obj[k])); } catch (e) {}
@@ -119,7 +122,7 @@ function showSyncBubble(text, cls) {
         bubble.className = "sync-info-bubble";
         document.body.appendChild(bubble);
     }
-    bubble.innerHTML = text;
+    bubble.textContent = text;
     bubble.className = "sync-info-bubble " + (cls || "");
     bubble.style.display = "block";
     clearTimeout(bubble._timer);
@@ -133,12 +136,12 @@ function renderSyncDropdown(user) {
     var statusId = "sync-status-msg";
 
     if (user) {
-        var initial = user.email.charAt(0).toUpperCase();
+        var initial = String(user.email || "").charAt(0).toUpperCase();
         content.innerHTML =
             '<div class="sync-dropdown-inner">' +
             '  <div class="sync-dropdown-user">' +
-            '    <div class="sync-dropdown-avatar">' + initial + '</div>' +
-            '    <div class="sync-dropdown-email">' + user.email + '</div>' +
+            '    <div class="sync-dropdown-avatar"></div>' +
+            '    <div class="sync-dropdown-email"></div>' +
             '  </div>' +
             '  <div id="' + statusId + '" class="sync-status-msg" style="display:none"></div>' +
             '  <div class="sync-dropdown-actions">' +
@@ -147,6 +150,9 @@ function renderSyncDropdown(user) {
             '    <button id="signout-btn" class="sync-dropdown-btn danger">Sign out</button>' +
             '  </div>' +
             '</div>';
+
+        content.querySelector(".sync-dropdown-avatar").textContent = initial;
+        content.querySelector(".sync-dropdown-email").textContent = user.email;
 
         var statusEl = document.getElementById(statusId);
 
