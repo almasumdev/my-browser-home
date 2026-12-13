@@ -108,6 +108,10 @@ only check you need. It passes when every CI job passed.
    - The version is already live or in review: nothing to do, finishes green.
    - An older version is still in review, or an upload is still being processed: finishes
      green with a warning. The 6 hourly run tries again. Do not bump the version again.
+     The store's status call does not show a first submission that is waiting for review,
+     so this can also come from the upload itself: the store answers "You may not edit or
+     publish an item that is in review". The job does not retry inside the run, nothing is
+     uploaded, tagged or recorded, and the next scheduled run tries again.
    - A version is approved and staged: finishes green with a warning. Publish it from the
      dashboard.
    - The manifest version is older than the store's: the job fails. Bump `version`.

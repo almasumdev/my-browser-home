@@ -5,6 +5,8 @@
 #
 #   scripts/release-extension.sh                 checks, package, upload, submit
 #   scripts/release-extension.sh --skip-checks   when CI just passed on this commit
+#   scripts/release-extension.sh --wait-ok       exit 0 when the store has a version in review
+#                                                and the upload has to wait (CI uses this)
 #
 # Credentials: CWS_* environment variables, or .cws.env in the repo root (gitignored).
 # See scripts/cws.mjs. This script never reads or prints them. Set CWS_PENDING_UPLOAD=1 when
@@ -16,14 +18,24 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 skip_checks=false
+wait_ok=false
 for arg in "$@"; do
   case "$arg" in
     --skip-checks) skip_checks=true ;;
+    --wait-ok) wait_ok=true ;;
     *) echo "unknown argument: $arg" >&2; exit 2 ;;
   esac
 done
 
 step() { printf '\n\033[1m> %s\033[0m\n' "$*"; }
+
+# The store has a version in review, so this one uploads later. Nothing was uploaded.
+waiting() {
+  echo "$1" >&2
+  if [ -n "${GITHUB_OUTPUT:-}" ]; then echo "waiting=true" >> "$GITHUB_OUTPUT"; fi
+  if [ "$wait_ok" = true ]; then exit 0; fi
+  exit 1
+}
 
 if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
   echo "Uncommitted changes in tracked files. Commit them first." >&2
@@ -48,8 +60,7 @@ case "$decision" in
     exit 0
     ;;
   wait)
-    echo "$reason Run it again once it clears. Do not bump the version." >&2
-    exit 1
+    waiting "$reason Run it again once it clears. Do not bump the version."
     ;;
   staged)
     echo "$reason" >&2
@@ -80,9 +91,18 @@ if [ ! -f "$zip" ]; then
 fi
 
 # Upload and publish are separate calls, so a refused submission never discards a good
-# upload. cws.mjs retries while an earlier version finishes review, then stops.
+# upload. If the store has a version in review it refuses the upload (exit code 75): that is
+# a wait, not a failure.
 step "Upload $zip"
+set +e
 node scripts/cws.mjs upload --zip "$zip" --want "$version"
+upload_status=$?
+set -e
+if [ "$upload_status" -eq 75 ]; then
+  waiting "An earlier version is in review in the Chrome Web Store. v$version uploads after the review clears."
+elif [ "$upload_status" -ne 0 ]; then
+  exit "$upload_status"
+fi
 # The store cannot show an upload that was never submitted, so say it happened. The release
 # workflow records it and will not upload this version again on its own.
 if [ -n "${GITHUB_OUTPUT:-}" ]; then echo "uploaded=true" >> "$GITHUB_OUTPUT"; fi
@@ -93,4 +113,5 @@ if ! node scripts/cws.mjs publish; then
   exit 1
 fi
 
+if [ -n "${GITHUB_OUTPUT:-}" ]; then echo "submitted=true" >> "$GITHUB_OUTPUT"; fi
 printf '\n\033[1;32mv%s uploaded and submitted for review\033[0m\n' "$version"

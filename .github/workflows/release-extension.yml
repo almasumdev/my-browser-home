@@ -129,7 +129,7 @@ jobs:
           CWS_CLIENT_ID: ${{ secrets.CWS_CLIENT_ID }}
           CWS_CLIENT_SECRET: ${{ secrets.CWS_CLIENT_SECRET }}
           CWS_REFRESH_TOKEN: ${{ secrets.CWS_REFRESH_TOKEN }}
-        run: bash scripts/release-extension.sh --skip-checks
+        run: bash scripts/release-extension.sh --skip-checks --wait-ok
 
       # The upload went through but submitting for review did not. The store cannot show
       # that, so record it. The next run then stops with a clear message instead of
@@ -146,7 +146,7 @@ jobs:
 
       # Only after upload and submit both succeeded (the script exits non-zero otherwise).
       - name: Tag the release
-        if: steps.upload.outcome == 'success'
+        if: steps.upload.outputs.submitted == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.store.outputs.version }}
@@ -158,10 +158,16 @@ jobs:
           DECISION: ${{ steps.store.outputs.decision }}
           REASON: ${{ steps.store.outputs.reason }}
           UPLOAD: ${{ steps.upload.outcome }}
+          WAITING: ${{ steps.upload.outputs.waiting }}
+          SUBMITTED: ${{ steps.upload.outputs.submitted }}
         run: |
           case "$DECISION" in
             upload)
-              if [ "$UPLOAD" = success ]; then
+              if [ "$WAITING" = true ]; then
+                msg="An earlier version is in review in the Chrome Web Store. This version uploads after the review clears (retried every 6 hours)."
+                echo "::warning::$msg"
+                echo "Extension: waiting. $msg" >> "$GITHUB_STEP_SUMMARY"
+              elif [ "$UPLOAD" = success ] && [ "$SUBMITTED" = true ]; then
                 echo "Extension: uploaded and submitted for review. $REASON." >> "$GITHUB_STEP_SUMMARY"
               else
                 echo "Extension: upload did not finish. See the upload step." >> "$GITHUB_STEP_SUMMARY"

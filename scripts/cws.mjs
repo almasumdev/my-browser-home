@@ -27,8 +27,11 @@
 //
 // upload reads the version from the zip's manifest.json first and refuses a zip that is not
 // --want. It then sends the raw zip, waits (bounded) until the store has processed it and
-// shows the store's error details when it did not accept it. It retries only when an
-// earlier version is in review. publish submits the uploaded version for review. The
+// shows the store's error details when it did not accept it. When the store refuses
+// because an item is in review (fetchStatus does not show a first submission that is
+// pending review, so this refusal is how that case is found) it does not retry: it exits
+// with code 75 and the line wait=in-review, and the release tries again on the next
+// schedule tick. publish submits the uploaded version for review. The
 // audience is whatever the item's visibility is set to in the developer dashboard (trusted
 // testers now). If the listing is ever switched to public, the same call publishes to all.
 //
@@ -47,9 +50,8 @@ const API = 'https://chromewebstore.googleapis.com';
 const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const KEYS = ['EXTENSION_ID', 'PUBLISHER_ID', 'CLIENT_ID', 'CLIENT_SECRET', 'REFRESH_TOKEN'];
 
-const UPLOAD_ATTEMPTS = 5;
-const retryEnv = Number.parseInt(process.env.CWS_RETRY_SECONDS ?? '', 10);
-const UPLOAD_RETRY_SECONDS = Number.isFinite(retryEnv) && retryEnv >= 0 ? retryEnv : 120;
+// Exit code of `upload` when the store refuses because an item is in review (EX_TEMPFAIL).
+export const EXIT_IN_REVIEW = 75;
 const PROCESS_POLLS = 30;
 const pollEnv = Number.parseInt(process.env.CWS_POLL_SECONDS ?? '', 10);
 const PROCESS_POLL_SECONDS = Number.isFinite(pollEnv) && pollEnv >= 0 ? pollEnv : 10;
@@ -322,8 +324,9 @@ function itemErrors(body) {
     .slice(0, 400);
 }
 
-// The documented "an earlier version is in review" refusal, nothing else.
-const IN_REVIEW = /ITEM_NOT_UPDATABLE|ITEM_PENDING_REVIEW|pending review/i;
+// The "an item is in review" refusal, nothing else. The store words it as HTTP 400
+// "You may not edit or publish an item that is in review."
+const IN_REVIEW = /ITEM_NOT_UPDATABLE|ITEM_PENDING_REVIEW|pending review|\bin review\b/i;
 
 class NotUpdatable extends Error {}
 
@@ -391,21 +394,18 @@ async function upload(args) {
 
   const creds = loadCreds();
   const token = await accessToken(creds);
-  // The store holds one pending version per item. An upload while an earlier one is in
-  // review is refused, so wait out a review that is just finishing, then stop. Do not
-  // bump the version: the changes would ship under a number the store never received.
-  for (let attempt = 1; attempt <= UPLOAD_ATTEMPTS; attempt += 1) {
-    try {
-      await uploadOnce(token, creds, zip, want);
-      return;
-    } catch (err) {
-      if (!(err instanceof NotUpdatable)) fail(`Upload failed. ${err instanceof Error ? err.message : ''}`);
-      if (attempt === UPLOAD_ATTEMPTS) {
-        fail(`The upload was NOT accepted: an earlier version is still in review (${err.message}). Run it again once the review clears. Do not bump the version.`);
-      }
-      console.log(`An earlier version is still in review. Retrying in ${UPLOAD_RETRY_SECONDS}s (${attempt}/${UPLOAD_ATTEMPTS}).`);
-      await sleep(UPLOAD_RETRY_SECONDS);
+  // The store holds one pending version per item. While a version is in review it refuses
+  // the upload. Do not wait for it here (reviews take days): report it and stop, then the
+  // release runs again later. Do not bump the version.
+  try {
+    await uploadOnce(token, creds, zip, want);
+  } catch (err) {
+    if (err instanceof NotUpdatable) {
+      console.log(`wait=in-review`);
+      console.error(`An earlier version is in review in the Chrome Web Store (${err.message}). v${want} was not uploaded. It uploads after the review clears.`);
+      process.exit(EXIT_IN_REVIEW);
     }
+    fail(`Upload failed. ${err instanceof Error ? err.message : ''}`);
   }
 }
 
