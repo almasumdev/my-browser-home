@@ -110,14 +110,14 @@
 .bv-fields[hidden] { display: none; }
 .bv-optional { font-weight: 400; color: var(--t2); }
 
-.bv-seg { display: flex; gap: 2px; padding: 3px; border-radius: var(--r-row); background: var(--sel); }
+.bv-seg { display: flex; gap: 2px; padding: 3px; border-radius: var(--r-row); background: var(--seg-track); }
 .bv-seg-btn {
   flex: 1 1 0; height: 34px; border: 0; border-radius: 10px; background: transparent;
   color: var(--t2); font: 600 13px/18px var(--font); cursor: pointer;
   transition: background-color var(--t-hover), color var(--t-hover);
 }
-.bv-seg-btn:hover { color: var(--t1); }
-.bv-seg-btn[aria-checked="true"] { background: var(--g-solid); color: var(--t1); box-shadow: 0 1px 2px rgba(0, 0, 0, .18); }
+.bv-seg-btn:hover { color: var(--t1); background: var(--seg-hover); }
+.bv-seg-btn[aria-checked="true"] { background: var(--seg-on); color: var(--t1); box-shadow: var(--seg-on-fx); }
 
 .bv-use-name { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 .bv-use-name:disabled { opacity: .55; cursor: default; }
