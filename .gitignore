@@ -15,3 +15,6 @@ node_modules/
 dist/
 *.zip
 .firebase/
+
+# Chrome Web Store credentials for scripts/cws.mjs (local only)
+.cws.env

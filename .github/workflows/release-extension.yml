@@ -1,0 +1,185 @@
+name: Release extension
+
+# Uploads the extension to the Chrome Web Store when the store does not have the
+# manifest.json version yet. The store decides, not the changed paths: a version that is
+# live or in review is skipped, and an older review in flight makes this run wait (green,
+# with a warning) and try again on the next schedule tick. A manifest version older than the
+# store's, a rejected or never submitted version, or an upload that was not submitted, fails
+# with the reason. Nothing is cancelled or
+# resubmitted. Called by deploy.yml after CI passes; the schedule catches up once a
+# review clears. Without the CWS_* secrets it does nothing and says so.
+on:
+  workflow_call:
+    inputs:
+      tested:
+        description: The caller already ran CI on this commit.
+        type: boolean
+        default: false
+  schedule:
+    - cron: '23 */6 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  release:
+    name: release
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment: production
+    permissions:
+      contents: write
+      actions: read
+    concurrency:
+      group: cws-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Decides whether anything below runs: the store secrets must be there, and
+      # scheduled or manual runs (no CI of their own) only release a commit whose deploy
+      # run passed ci-ok.
+      - name: Check secrets and CI
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TESTED: ${{ inputs.tested }}
+          CWS_EXTENSION_ID: ${{ secrets.CWS_EXTENSION_ID }}
+          CWS_PUBLISHER_ID: ${{ secrets.CWS_PUBLISHER_ID }}
+          CWS_CLIENT_ID: ${{ secrets.CWS_CLIENT_ID }}
+          CWS_CLIENT_SECRET: ${{ secrets.CWS_CLIENT_SECRET }}
+          CWS_REFRESH_TOKEN: ${{ secrets.CWS_REFRESH_TOKEN }}
+        run: |
+          set -euo pipefail
+          missing=''
+          for name in CWS_EXTENSION_ID CWS_PUBLISHER_ID CWS_CLIENT_ID CWS_CLIENT_SECRET CWS_REFRESH_TOKEN; do
+            if [ -z "${!name}" ]; then missing="$missing $name"; fi
+          done
+          if [ -n "$missing" ]; then
+            echo "go=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Store secrets missing in the production environment:$missing. Extension release skipped."
+            echo "Extension: skipped, missing secrets:$missing." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [ "$TESTED" = true ]; then
+            echo "go=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          ok=false
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy.yml/runs?head_sha=$GITHUB_SHA&per_page=20" --jq '.workflow_runs[].id')
+          for run in $runs; do
+            passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" \
+              --jq '[.jobs[] | select((.name | endswith("ci-ok")) and .conclusion == "success")] | length')
+            if [ "$passed" != 0 ]; then ok=true; break; fi
+          done
+          echo "go=$ok" >> "$GITHUB_OUTPUT"
+          if [ "$ok" = false ]; then
+            echo "::notice::This commit has not passed CI. Nothing released."
+            echo "Extension: this commit has not passed CI. Nothing released." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.gate.outputs.go == 'true'
+        with:
+          node-version: 22
+
+      - name: Ask the store
+        id: store
+        if: steps.gate.outputs.go == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CWS_EXTENSION_ID: ${{ secrets.CWS_EXTENSION_ID }}
+          CWS_PUBLISHER_ID: ${{ secrets.CWS_PUBLISHER_ID }}
+          CWS_CLIENT_ID: ${{ secrets.CWS_CLIENT_ID }}
+          CWS_CLIENT_SECRET: ${{ secrets.CWS_CLIENT_SECRET }}
+          CWS_REFRESH_TOKEN: ${{ secrets.CWS_REFRESH_TOKEN }}
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('./manifest.json').version")
+          # The store cannot show an upload that was never submitted. A run that uploaded
+          # but failed to submit leaves the tag ext-pending-v<version>, and that blocks
+          # another upload of the same version.
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/ext-pending-v$version" >/dev/null 2>&1; then
+            export CWS_PENDING_UPLOAD=1
+          fi
+          node scripts/cws.mjs status --want "$version"
+
+      # A version the store has but nobody submitted (or that was rejected), or one that is
+      # older than the store's, needs a person. Fail here with the reason.
+      - name: Stop when the store needs a person
+        if: steps.gate.outputs.go == 'true' && steps.store.outputs.decision == 'blocked'
+        env:
+          REASON: ${{ steps.store.outputs.reason }}
+        run: |
+          echo "::error::$REASON"
+          echo "Extension: blocked. $REASON" >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+
+      # Builds the zip, uploads it and submits it for review. The gates already ran in
+      # ci.yml on this commit (the script checks the store again and skips if it changed).
+      - name: Upload and submit
+        id: upload
+        if: steps.gate.outputs.go == 'true' && steps.store.outputs.decision == 'upload'
+        env:
+          CWS_EXTENSION_ID: ${{ secrets.CWS_EXTENSION_ID }}
+          CWS_PUBLISHER_ID: ${{ secrets.CWS_PUBLISHER_ID }}
+          CWS_CLIENT_ID: ${{ secrets.CWS_CLIENT_ID }}
+          CWS_CLIENT_SECRET: ${{ secrets.CWS_CLIENT_SECRET }}
+          CWS_REFRESH_TOKEN: ${{ secrets.CWS_REFRESH_TOKEN }}
+        run: bash scripts/release-extension.sh --skip-checks
+
+      # The upload went through but submitting for review did not. The store cannot show
+      # that, so record it. The next run then stops with a clear message instead of
+      # uploading the same version again.
+      - name: Record an upload that was not submitted
+        if: always() && steps.upload.outcome == 'failure' && steps.upload.outputs.uploaded == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.store.outputs.version }}
+        run: |
+          echo "::error::v$VERSION was uploaded but not submitted. Open the Chrome Web Store dashboard and press Submit for review."
+          echo "Extension: v$VERSION uploaded but not submitted. Press Submit for review in the dashboard." >> "$GITHUB_STEP_SUMMARY"
+          bash scripts/ci-tag.sh "ext-pending-v$VERSION" "$GITHUB_SHA"
+
+      # Only after upload and submit both succeeded (the script exits non-zero otherwise).
+      - name: Tag the release
+        if: steps.upload.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.store.outputs.version }}
+        run: bash scripts/ci-tag.sh "ext-v$VERSION" "$GITHUB_SHA"
+
+      - name: Summary
+        if: always() && steps.gate.outputs.go == 'true'
+        env:
+          DECISION: ${{ steps.store.outputs.decision }}
+          REASON: ${{ steps.store.outputs.reason }}
+          UPLOAD: ${{ steps.upload.outcome }}
+        run: |
+          case "$DECISION" in
+            upload)
+              if [ "$UPLOAD" = success ]; then
+                echo "Extension: uploaded and submitted for review. $REASON." >> "$GITHUB_STEP_SUMMARY"
+              else
+                echo "Extension: upload did not finish. See the upload step." >> "$GITHUB_STEP_SUMMARY"
+              fi
+              ;;
+            wait)
+              echo "::warning::$REASON"
+              echo "Extension: waiting. $REASON" >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            staged)
+              echo "::warning::$REASON"
+              echo "Extension: staged. $REASON" >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            skip)
+              echo "Extension: nothing to upload. $REASON." >> "$GITHUB_STEP_SUMMARY"
+              ;;
+          esac
+
+      - name: Remove the package
+        if: always()
+        run: rm -rf dist

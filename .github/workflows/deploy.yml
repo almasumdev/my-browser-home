@@ -1,0 +1,145 @@
+name: Deploy
+
+# Every push to main. `plan` finds what changed since the last successful deploy and CI
+# runs on the commit. When CI passes: Firebase (Firestore rules, hosting) for what changed,
+# then the extension release (release-extension.yml).
+#
+# One-time setup (secrets, environment, branch protection): docs/CI.md.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: changed deploys what changed since the last successful deploy, everything deploys all of it
+        type: choice
+        options: [changed, everything]
+        default: changed
+
+permissions: {}
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      rules: ${{ steps.diff.outputs.rules }}
+      hosting: ${{ steps.diff.outputs.hosting }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Find the last successful deploy
+        id: base
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SCOPE: ${{ inputs.scope }}
+        run: |
+          set -euo pipefail
+          base=''
+          if [ "$SCOPE" != everything ]; then
+            base=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy.yml/runs?branch=main&event=push&status=success&per_page=1" \
+              --jq '.workflow_runs[0].head_sha // ""')
+          fi
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+
+      - name: Work out what changed
+        id: diff
+        env:
+          BASE: ${{ steps.base.outputs.base }}
+        run: bash scripts/ci-changes.sh "$BASE" "$GITHUB_SHA"
+
+  ci:
+    name: ci
+    needs: plan
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  firebase:
+    name: firebase
+    needs: [plan, ci]
+    if: needs.ci.result == 'success' && (needs.plan.outputs.rules == 'true' || needs.plan.outputs.hosting == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+
+      # Keyless: GitHub's OIDC token is exchanged for short-lived Google credentials
+      # through Workload Identity Federation. No key is stored anywhere. The two values
+      # are variables of the production environment (docs/CI.md).
+      - name: Check Google Cloud variables
+        id: gcp
+        env:
+          WIF_PROVIDER: ${{ vars.GCP_WIF_PROVIDER }}
+          DEPLOY_SA: ${{ vars.GCP_DEPLOY_SA }}
+        run: |
+          if [ -z "$WIF_PROVIDER" ] || [ -z "$DEPLOY_SA" ]; then
+            echo "go=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::GCP_WIF_PROVIDER or GCP_DEPLOY_SA is not set in the production environment. Firebase deploy skipped."
+            echo "Firebase: skipped, GCP_WIF_PROVIDER or GCP_DEPLOY_SA is not set." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "go=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Sign in to Google Cloud
+        if: steps.gcp.outputs.go == 'true'
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SA }}
+          create_credentials_file: true
+
+      # The auth step exports GOOGLE_APPLICATION_CREDENTIALS, which firebase-tools reads.
+      - name: Deploy rules and hosting
+        if: steps.gcp.outputs.go == 'true'
+        env:
+          RULES: ${{ needs.plan.outputs.rules }}
+          HOSTING: ${{ needs.plan.outputs.hosting }}
+          FIREBASE_TOOLS_VERSION: 15.18.0
+          PROJECT: my-browser-tab
+        run: |
+          set -euo pipefail
+          only=()
+          if [ "$RULES" = true ]; then only+=(firestore:rules); fi
+          if [ "$HOSTING" = true ]; then only+=(hosting); fi
+          targets=$(IFS=,; echo "${only[*]}")
+          npx --yes "firebase-tools@$FIREBASE_TOOLS_VERSION" deploy --only "$targets" --project "$PROJECT" --non-interactive
+          echo "Firebase: deployed $targets." >> "$GITHUB_STEP_SUMMARY"
+
+  extension:
+    name: extension
+    needs: [plan, ci, firebase]
+    # Only release the extension when Firebase did not fail (skipped is fine).
+    if: >-
+      always()
+      && needs.ci.result == 'success'
+      && contains(fromJSON('["success","skipped"]'), needs.firebase.result)
+    uses: ./.github/workflows/release-extension.yml
+    with:
+      tested: true
+    # Called workflows only get the secrets the caller passes, so hand them all over.
+    secrets: inherit
+    permissions:
+      contents: write
+      actions: read

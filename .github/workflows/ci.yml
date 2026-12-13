@@ -1,0 +1,59 @@
+name: CI
+
+# The same gates as `node scripts/ci.mjs all`. No secrets. Pull requests and pushes to
+# any branch except main run it directly; deploy.yml calls it on every push to main, so
+# main is not listed here (it would run twice). The single required check is `ci-ok`.
+on:
+  pull_request:
+  push:
+    branches-ignore: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || format('ci-run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify:
+    name: verify (${{ matrix.task }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        task: [syntax, test, version, package]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+
+      # No install step: the scripts have no dependencies.
+      - name: Run ${{ matrix.task }}
+        run: node scripts/ci.mjs ${{ matrix.task }}
+
+  ci-ok:
+    name: ci-ok
+    needs: [verify]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require every job to pass
+        env:
+          RESULTS: ${{ needs.verify.result }}
+        run: |
+          echo "Job results: $RESULTS"
+          for result in $RESULTS; do
+            if [ "$result" != success ]; then
+              echo "CI did not pass." >&2
+              exit 1
+            fi
+          done
+          echo "CI passed."
