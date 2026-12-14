@@ -31,7 +31,7 @@ WHAT YOU GET
 - A glass bookmarks bar and a bookmarks popup on the new tab page, with folders.
 - A side panel with three tabs: Bookmarks, Backgrounds and Accounts. Open it from the toolbar button or with Alt+B.
 - In the side panel, save the page you are on with one click, or search all your bookmarks.
-- A Google accounts list with quick links to Gmail, Drive, Meet, Docs, Sheets, Gemini and Cloud for each account you are signed in to in Chrome.
+- A list of the Google accounts you are signed in to in Chrome, with quick links to each account's Google apps.
 
 BOOKMARKS ON ANY PAGE (OPTIONAL)
 
