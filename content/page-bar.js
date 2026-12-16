@@ -5,8 +5,10 @@
  * docs/design/PAGE-BAR-V2-PLAN.md.
  *
  * The bar lives in a closed shadow root on a popover host (a plain <div>, not a custom element: a page
- * can define a custom element name first and read its shadow root through attachInternals()). It is an
- * overlay that never pushes the page. It never reads chrome.storage and never sees a bookmark url or
+ * can define a custom element name first and read its shadow root through attachInternals()). It is docked:
+ * while it shows, the page is pushed down by the bar's height (a top margin on <html>, and the fixed or sticky
+ * elements pinned to the top moved down), so it never covers a site's own menu. See "The page moves down while
+ * the bar shows" below. It never reads chrome.storage and never sees a bookmark url or
  * host: the service worker sends ids, names and icons, and opens a bookmark from its id.
  * The Google accounts popup is the one place account names and emails arrive (only when it opens, never
  * in Incognito). They are drawn as generated content like bookmark names, and a service is opened by
@@ -69,6 +71,14 @@
   var ACC_IMAGE_MAX = 200000;
   var CLICK_SETTLE_MS = 300;  // clicks on the bar are ignored this long after it appeared under the pointer
   var SAVE_KEEP_MS = 4000;    // a page change this soon after a created bookmark does not close its bubble
+  var DOCK_MS = 180;          // the page moves down in this time: the same as the bar's slide in page-bar-css.js
+  var DOCK_EASE = "ease-out";
+  var SCAN_CAP = 300;         // elements whose position is looked at when the page is pushed
+  var SCAN_QUEUE = 3000;      // the walk never queues more than this many elements
+  var SCAN_TICK_MS = 120;     // pinned elements are looked at again at most this often while the page scrolls
+  var SCAN_FULL_MS = 1500;    // ... and the walk over the page is repeated at most this often
+  var TRANSITION_PROPS = ["transition", "transition-property", "transition-duration", "transition-timing-function", "transition-delay"];
+  var SCAN_SKIP = { SCRIPT: 1, STYLE: 1, LINK: 1, META: 1, NOSCRIPT: 1, TEMPLATE: 1, SVG: 1, IFRAME: 1, CANVAS: 1, IMG: 1, VIDEO: 1 };
   // Events that carry what is typed (InputEvent.data, the clipboard, a drag's text). A page's capture listeners
   // must not get them from the name input, so each is stopped at the window when its target is the host.
   var INPUT_GUARD_EVENTS = [
@@ -116,6 +126,10 @@
   var pageState = { known: false, savable: false, saved: null };   // saved: { id, name, folderId } of this page's bookmark
   var pageSeq = 0;            // changes with every question about the page, so late answers are dropped
   var saveBusy = false;       // a save request is running
+  var printing = false;       // between beforeprint and afterprint: the page is not pushed
+  // The page push while the bar shows. on: the page is pushed (or moving there). root: the saved inline values of <html>
+  // while anything of ours is on the page (also while it moves back). items: the elements moved, with what to put back.
+  var dock = { on: false, root: null, base: 0, push: 0, items: [], byEl: new Map(), pinned: [], timer: 0, scanTimer: 0, settleAt: 0, lastScan: 0 };
 
   var host = null;
   var shadow = null;
@@ -215,6 +229,7 @@
     if (dead) return;
     dead = true;
     clearTimers();
+    dockLeave(true);
     for (var i = 0; i < listeners.length; i++) {
       try { listeners[i][0].removeEventListener(listeners[i][1], listeners[i][2], listeners[i][3]); } catch (e) {}
     }
@@ -361,7 +376,12 @@
     ez = 1 / zoom;
     applyZoom();
     lastFitKey = "";
-    if (visible) { fit(false); if (menus) menus.place(); }
+    if (visible) {
+      // The bar changed size: the page is pushed by the new height.
+      if (dock.on) { dockLeave(true); dockEnter(); }
+      fit(false);
+      if (menus) menus.place();
+    }
   }
 
   // ===== Theme =====
@@ -736,6 +756,7 @@
 
   function unmountDom() {
     if (menus) menus.close(false, "hide");
+    dockLeave(true);
     if (host) { try { host.remove(); } catch (e) {} }
     host = shadow = wrap = bar = itemsEl = saveBtn = accBtn = optsBtn = menus = toastBox = peekEl = null;
     accCache = null;
@@ -1014,6 +1035,344 @@
     menus.close(false, "outside");
   }
 
+  // ===== The page moves down while the bar shows =====
+  // The bar is docked, not floating: while it shows, <html> gets a top margin of the bar's height, and the
+  // fixed or sticky elements pinned to the top (a site's own header) move down by the same amount, so the
+  // bar never hides a site's menu. Both use the bar's own time and easing. Everything we set is inline and is
+  // put back exactly (value and priority) when the bar hides, is turned off, goes away or the page is printed.
+  // Sites that place their header with script on every scroll may put it back under the bar.
+  function reducedMotion() {
+    try { return !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches); } catch (e) { return false; }
+  }
+
+  // [[property, inline value, priority], ...] for the given properties of el.
+  function saveInline(el, props) {
+    var saved = [];
+    for (var i = 0; i < props.length; i++) {
+      saved.push([props[i], el.style.getPropertyValue(props[i]), el.style.getPropertyPriority(props[i])]);
+    }
+    saved.hadAttr = el.hasAttribute("style");
+    return saved;
+  }
+
+  function restoreInline(el, saved) {
+    var i;
+    for (i = 0; i < saved.length; i++) el.style.removeProperty(saved[i][0]);
+    for (i = 0; i < saved.length; i++) {
+      if (saved[i][1]) el.style.setProperty(saved[i][0], saved[i][1], saved[i][2]);
+    }
+    // An element that had no style attribute gets none back (not an empty one).
+    if (saved.hadAttr === false && el.getAttribute("style") === "") el.removeAttribute("style");
+  }
+
+  // The element's own transitions with one for prop added at the end (the later entry wins for prop).
+  function transitionValue(el, prop) {
+    var mine = prop + " " + DOCK_MS + "ms " + DOCK_EASE;
+    try {
+      var cs = getComputedStyle(el);
+      var durations = String(cs.transitionDuration || "").split(",");
+      for (var i = 0; i < durations.length; i++) {
+        if (parseFloat(durations[i]) > 0 && cs.transition) return cs.transition + ", " + mine;
+      }
+    } catch (e) {}
+    return mine;
+  }
+
+  // A sticky element sticks to the nearest ancestor that scrolls. Only the page itself is under the bar.
+  function inViewportScroller(el) {
+    var n = 0;
+    for (var p = el.parentElement; p && p !== document.body && p !== document.documentElement && n < 25; p = p.parentElement, n++) {
+      var cs = getComputedStyle(p);
+      if (/auto|scroll|hidden/.test(cs.overflowX) || /auto|scroll|hidden/.test(cs.overflowY)) return false;
+    }
+    return true;
+  }
+
+  // Elements whose position is fixed, sticky or absolute in the page's top corner (a containing block that does
+  // not move with the margin of <html>): from what is under a few points of the top strip, then a walk over the
+  // page, shallow first, that looks at no more than SCAN_CAP elements. Never our own host.
+  function findPinned() {
+    var out = [];
+    var seen = new Set();
+    var checked = 0;
+    var body = document.body;
+    var html = document.documentElement;
+    var bodyStatic = true;
+    try { bodyStatic = getComputedStyle(body).position === "static" && getComputedStyle(html).position === "static"; } catch (e) {}
+    function consider(el) {
+      if (!el || el.nodeType !== 1 || seen.has(el)) return;
+      seen.add(el);
+      checked++;
+      if (el === host || el === body || el === html) return;
+      var pos = "";
+      try { pos = getComputedStyle(el).position; } catch (e) { return; }
+      if (pos === "fixed") out.push({ el: el, kind: "fixed" });
+      else if (pos === "sticky") out.push({ el: el, kind: "sticky" });
+      else if (pos === "absolute" && bodyStatic && el.offsetParent === body) out.push({ el: el, kind: "abs" });
+    }
+    var vw = viewportWidth();
+    var strip = dockStrip();
+    var xs = [0.1, 0.3, 0.5, 0.7, 0.9];
+    var ys = [2, strip / 2, strip - 2];
+    for (var yi = 0; yi < ys.length; yi++) {
+      for (var xi = 0; xi < xs.length; xi++) {
+        var stack = [];
+        try { stack = document.elementsFromPoint(Math.round(vw * xs[xi]), Math.round(ys[yi])); } catch (e) {}
+        for (var si = 0; si < stack.length && checked < SCAN_CAP / 3; si++) consider(stack[si]);
+      }
+    }
+    var queue = [];
+    var i;
+    for (i = 0; i < body.children.length; i++) queue.push(body.children[i]);
+    for (i = 0; i < html.children.length; i++) {
+      if (html.children[i] !== body && html.children[i] !== host && html.children[i].tagName !== "HEAD") queue.push(html.children[i]);
+    }
+    for (var q = 0; q < queue.length && checked < SCAN_CAP; q++) {
+      var el = queue[q];
+      consider(el);
+      if (SCAN_SKIP[el.tagName.toUpperCase()] || queue.length >= SCAN_QUEUE) continue;
+      var kids = el.children;
+      for (i = 0; i < kids.length; i++) queue.push(kids[i]);
+      if (el.shadowRoot) {
+        for (i = 0; i < el.shadowRoot.children.length; i++) queue.push(el.shadowRoot.children[i]);
+      }
+    }
+    return out;
+  }
+
+  function dockStrip() {
+    return BAR_H * ez;
+  }
+
+  // Where an element sits without our own move: { entry, item, cs, top, bottom, h } in viewport pixels, or null when it
+  // is not on screen. A sticky element is measured by where it sticks (its top offset), not by where it is now.
+  function dockMeasure(entry, item) {
+    var el = entry.el;
+    var cs;
+    try { cs = getComputedStyle(el); } catch (e) { return null; }
+    if (cs.visibility === "hidden" || cs.display === "none") return null;
+    var r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1 || r.right <= 0 || r.left >= viewportWidth()) return null;
+    if (entry.kind === "sticky") {
+      var raw = item ? item.from : cs.top;
+      var top = parseFloat(raw);
+      if (!/px$/.test(raw) || !isFinite(top) || (!item && !inViewportScroller(el))) return null;
+      return { entry: entry, item: item, cs: cs, top: top, bottom: top + r.height, h: r.height };
+    }
+    var shifted = item ? item.push : 0;
+    var t = r.top - shifted;
+    var b = r.bottom - shifted;
+    // An absolute element is placed from the page's top corner, so its place does not change with the scroll.
+    if (entry.kind === "abs") { t += window.scrollY; b += window.scrollY; }
+    return { entry: entry, item: item, cs: cs, top: t, bottom: b, h: r.height };
+  }
+
+  // What to set on a measured element so it clears the bar: { prop, from, to }, or null.
+  function dockDescribe(m, push) {
+    if (m.entry.kind === "sticky") {
+      // Where it sticks moves down, so it sticks under the bar and moves with the page when it does not stick.
+      return { prop: "top", from: m.cs.top, to: (m.top + push) + "px" };
+    }
+    var v = String(m.cs.translate || "none").trim();
+    if (v === "" || v === "none") return { prop: "translate", from: "none", to: "0px " + push + "px" };
+    if (v.indexOf("(") !== -1) return null;
+    var parts = v.split(/\s+/);
+    if (parts.length === 1) parts.push(push + "px");
+    else parts[1] = "calc(" + parts[1] + " + " + push + "px)";
+    return { prop: "translate", from: v, to: parts.join(" ") };
+  }
+
+  // Which pinned elements move. First the ones the bar would cover. A fixed element of full height (a modal, a
+  // backdrop) stays and the bar covers its top. Then the ones that start right under those (a side menu that
+  // hangs below a header), so they keep their place against it. Returns { adds, drops }: what to move now, and
+  // the fixed elements moved earlier that no longer need it.
+  function dockPlan(found, strip, push) {
+    var vh = window.innerHeight;
+    var list = [];
+    var i;
+    for (i = 0; i < found.length; i++) {
+      if (!found[i].el.isConnected) continue;
+      var m = dockMeasure(found[i], dock.byEl.get(found[i].el) || null);
+      if (m) list.push(m);
+    }
+    var lowest = -1;
+    for (i = 0; i < list.length; i++) {
+      var tall = list[i].entry.kind === "fixed" && list[i].h >= 0.9 * vh;
+      list[i].pick = list[i].top < strip - 1 && list[i].bottom > 0 && !tall;
+      if (list[i].pick && list[i].entry.kind !== "abs") lowest = Math.max(lowest, list[i].bottom);
+    }
+    if (lowest > 0) {
+      lowest = Math.min(lowest, strip + 200);
+      for (i = 0; i < list.length; i++) {
+        if (!list[i].pick && list[i].entry.kind !== "abs" && list[i].top >= strip - 1 && list[i].top <= lowest + 16) list[i].pick = true;
+      }
+    }
+    var adds = [];
+    var drops = [];
+    for (i = 0; i < list.length; i++) {
+      if (list[i].item) {
+        if (!list[i].pick && list[i].entry.kind === "fixed") drops.push(list[i].item);
+      } else if (list[i].pick) {
+        var want = dockDescribe(list[i], push);
+        if (want) adds.push({ entry: list[i].entry, want: want });
+      }
+    }
+    return { adds: dockNested(adds), drops: drops };
+  }
+
+  // Drops an element that sits inside another one that moves (it goes along with it). Moving a fixed
+  // element makes it the containing block of the fixed elements inside it.
+  function dockNested(adds) {
+    var out = [];
+    for (var i = 0; i < adds.length; i++) {
+      var inside = false;
+      if (adds[i].want.prop === "translate") {
+        for (var j = 0; j < adds.length && !inside; j++) {
+          inside = j !== i && adds[j].want.prop === "translate" && adds[j].entry.el !== adds[i].entry.el && adds[j].entry.el.contains(adds[i].entry.el);
+        }
+        for (var k = 0; k < dock.items.length && !inside; k++) {
+          inside = dock.items[k].prop === "translate" && dock.items[k].el !== adds[i].entry.el && dock.items[k].el.contains(adds[i].entry.el);
+        }
+      }
+      if (!inside) out.push(adds[i]);
+    }
+    return out;
+  }
+
+  function dockAdd(entry, want, animate) {
+    var el = entry.el;
+    var item = {
+      el: el, prop: want.prop, from: want.from, to: want.to, push: dock.push,
+      saved: saveInline(el, [want.prop].concat(TRANSITION_PROPS))
+    };
+    var trans = transitionValue(el, want.prop);
+    dock.items.push(item);
+    dock.byEl.set(el, item);
+    el.style.setProperty("transition", animate ? trans : "none", "important");
+    el.style.setProperty(want.prop, want.to, "important");
+    if (!animate) {
+      void el.offsetWidth;
+      restoreInline(el, item.saved.slice(1));
+    }
+  }
+
+  function dockRemove(item) {
+    try { restoreInline(item.el, item.saved); } catch (e) {}
+    dock.byEl.delete(item.el);
+    var at = dock.items.indexOf(item);
+    if (at !== -1) dock.items.splice(at, 1);
+  }
+
+  function dockEnter() {
+    if (dock.on || !host || printing) return;
+    var root = document.documentElement;
+    if (!root || !document.body) return;
+    if (dock.root) dockFinish();
+    var animate = !reducedMotion();
+    var strip = dockStrip();
+    var push = strip / htmlZoom();
+    var base = parseFloat(getComputedStyle(root).marginTop) || 0;
+    var rootTransition = transitionValue(root, "margin-top");
+    dock.on = true;
+    dock.base = base;
+    dock.push = push;
+    dock.root = saveInline(root, ["margin-top", "overflow-anchor"].concat(TRANSITION_PROPS));
+    var rs = root.style;
+    // A margin that moves the page would be undone by scroll anchoring, which keeps the content where it was.
+    rs.setProperty("overflow-anchor", "none", "important");
+    rs.setProperty("transition", "none", "important");
+    // First the end state, to see what sits under the bar and what the page looks like beneath it.
+    rs.setProperty("margin-top", (base + push) + "px", "important");
+    void root.offsetHeight;
+    var found = findPinned();
+    dock.pinned = found;
+    var adds = dockPlan(found, strip, push).adds;
+    // The bar's colours follow what ends up under it, which is the page without its pinned headers.
+    var trial = [];
+    for (var m = 0; m < adds.length; m++) {
+      var tel = adds[m].entry.el;
+      trial.push([tel, saveInline(tel, [adds[m].want.prop].concat(TRANSITION_PROPS))]);
+      tel.style.setProperty("transition", "none", "important");
+      tel.style.setProperty(adds[m].want.prop, adds[m].want.to, "important");
+    }
+    void root.offsetHeight;
+    pickTheme();
+    for (var n = 0; n < trial.length; n++) restoreInline(trial[n][0], trial[n][1]);
+    // Then back to the start, and on to the end with the transition.
+    rs.setProperty("margin-top", base + "px", "important");
+    void root.offsetHeight;
+    if (animate) rs.setProperty("transition", rootTransition, "important");
+    rs.setProperty("margin-top", (base + push) + "px", "important");
+    for (var a = 0; a < adds.length; a++) dockAdd(adds[a].entry, adds[a].want, animate);
+    dock.lastScan = performance.now();
+    dock.settleAt = dock.lastScan + (animate ? DOCK_MS + 40 : 0);
+  }
+
+  // immediate: put the page back at once (the bar is removed, or the page is printed).
+  function dockLeave(immediate) {
+    if (!dock.on && !dock.root) return;
+    var wasOn = dock.on;
+    dock.on = false;
+    if (dock.scanTimer) { clearTimeout(dock.scanTimer); dock.scanTimer = 0; }
+    if (immediate || !dock.root || reducedMotion()) { dockFinish(); return; }
+    if (!wasOn) return;
+    document.documentElement.style.setProperty("margin-top", dock.base + "px", "important");
+    for (var i = 0; i < dock.items.length; i++) {
+      dock.items[i].el.style.setProperty(dock.items[i].prop, dock.items[i].from, "important");
+    }
+    if (dock.timer) clearTimeout(dock.timer);
+    dock.timer = setTimeout(dockFinish, DOCK_MS + 60);
+  }
+
+  // Puts every inline value back as the page had it.
+  function dockFinish() {
+    if (dock.timer) { clearTimeout(dock.timer); dock.timer = 0; }
+    if (dock.scanTimer) { clearTimeout(dock.scanTimer); dock.scanTimer = 0; }
+    var root = document.documentElement;
+    if (root && dock.root) { try { restoreInline(root, dock.root); } catch (e) {} }
+    for (var i = 0; i < dock.items.length; i++) {
+      try { restoreInline(dock.items[i].el, dock.items[i].saved); } catch (e) {}
+    }
+    dock.items = [];
+    dock.byEl = new Map();
+    dock.pinned = [];
+    dock.root = null;
+    dock.on = false;
+  }
+
+  // The page scrolled or changed while it is pushed: a fixed header that appears now is moved too, one that went is let go.
+  function scheduleDockRefresh(ms) {
+    if (!dock.on || dock.scanTimer || dead) return;
+    var wait = Math.max(ms || SCAN_TICK_MS, dock.settleAt - performance.now() + 10);
+    dock.scanTimer = setTimeout(function () {
+      dock.scanTimer = 0;
+      dockRefresh();
+    }, wait);
+  }
+
+  function dockRefresh() {
+    if (!dock.on || dead || !dock.root) return;
+    var now = performance.now();
+    if (now < dock.settleAt) { scheduleDockRefresh(0); return; }
+    var strip = dockStrip();
+    var i;
+    if (now - dock.lastScan > SCAN_FULL_MS) {
+      dock.pinned = findPinned();
+      dock.lastScan = now;
+    }
+    for (i = dock.items.length - 1; i >= 0; i--) {
+      if (!dock.items[i].el.isConnected) { dock.byEl.delete(dock.items[i].el); dock.items.splice(i, 1); }
+    }
+    var plan = dockPlan(dock.pinned, strip, dock.push);
+    for (i = 0; i < plan.drops.length; i++) dockRemove(plan.drops[i]);
+    var animate = !reducedMotion();
+    for (i = 0; i < plan.adds.length; i++) dockAdd(plan.adds[i].entry, plan.adds[i].want, animate);
+  }
+
+  function onScroll() {
+    if (dock.on) scheduleDockRefresh(SCAN_TICK_MS);
+  }
+
   // ===== Showing and hiding =====
   function reveal(focus) {
     if (dead || !armed) return false;
@@ -1029,6 +1388,7 @@
     pickTheme();
     applyZoom();
     fit(false);
+    dockEnter();
     wrap.setAttribute("data-open", "");
     if (!visible && !focus) shownAt = performance.now();
     visible = true;
@@ -1049,6 +1409,7 @@
     if (menus) menus.close(false, "hide");
     var inside = focusIsInside();
     if (wrap) wrap.removeAttribute("data-open");
+    dockLeave(false);
     if (aliveTimer) { clearInterval(aliveTimer); aliveTimer = 0; }
     if (inside) {
       if (restore) restoreFocus();
@@ -1091,6 +1452,8 @@
     cancelExit();
     cancelHide();
     if (visible || host) hide(false);
+    // Turned off or hidden on this site: the bar goes at once, so the page does not wait for the slide.
+    dockLeave(true);
     maybeUnmount();
   }
 
@@ -1717,6 +2080,8 @@
     if (menus && menus.type() === "save" && !justCreated) menus.close(false, "replace");
     markPageUnknown();
     if (visible) refreshPage();
+    // A single page app may have a new header now: look again once it has drawn.
+    if (dock.on) { dock.lastScan = 0; scheduleDockRefresh(400); }
   }
 
   function onSavedUpdate(raw) {
@@ -1995,6 +2360,7 @@
       if (visible) {
         fit(false);
         if (menus) menus.place();
+        if (dock.on) scheduleDockRefresh(SCAN_TICK_MS);
       }
     });
   }
@@ -2013,7 +2379,29 @@
 
   function onPageShow(e) {
     if (dead || !e.isTrusted) return;
-    if (e.persisted) load(false);
+    if (e.persisted) {
+      load(false);
+      if (visible) dockEnter();
+    }
+  }
+
+  // The page goes into the back/forward cache or away: it keeps none of our styles.
+  function onPageHide(e) {
+    if (dead || !e.isTrusted) return;
+    dockLeave(true);
+  }
+
+  // A printed page has no bar, so it is not pushed either.
+  function onBeforePrint(e) {
+    if (dead || !e.isTrusted) return;
+    printing = true;
+    dockLeave(true);
+  }
+
+  function onAfterPrint(e) {
+    if (dead || !e.isTrusted) return;
+    printing = false;
+    if (visible) dockEnter();
   }
 
   // ===== Start =====
@@ -2026,6 +2414,10 @@
   on(window, "mouseout", onMouseOut, { capture: true, passive: true });
   on(window, "resize", onResize, { passive: true });
   on(window, "pageshow", onPageShow);
+on(window, "pagehide", onPageHide);
+on(window, "beforeprint", onBeforePrint);
+on(window, "afterprint", onAfterPrint);
+on(window, "scroll", onScroll, { passive: true });
   on(document, "fullscreenchange", function (e) { if (e.isTrusted) queueSync(); });
   on(document, "visibilitychange", onVisibility);
   if (chrome.runtime.onMessage) chrome.runtime.onMessage.addListener(onRuntimeMessage);

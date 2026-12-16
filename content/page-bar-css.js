@@ -112,7 +112,8 @@ var PAGE_BAR_CSS = `
 .pb-wrap [tabindex="-1"]:focus:not(:focus-visible) { outline: none; }
 
 /* ===== Bar ===== */
-/* Flush with the top, left and right edges like the new tab bar: a bottom hairline and a soft shadow below. */
+/* Flush with the top, left and right edges like the new tab bar: a bottom hairline and a soft shadow below.
+   The page moves down by the bar's height in the same .18s ease-out (DOCK_MS in page-bar.js): keep them equal. */
 .pb-bar {
   position: fixed; top: 0; left: 0; right: 0; z-index: 1;
   display: flex; align-items: center; gap: 2px; height: 48px; padding: 0 6px; border-radius: 0;
