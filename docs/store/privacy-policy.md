@@ -56,6 +56,7 @@ If you leave it on, the extension adds a small script to web pages (http and htt
 
 - It never reads the content of the page. It does not read text, forms, passwords, links or images on the page.
 - It never sends information about the page to us or to anyone.
+- When you press the bookmark button, the bar saves the page's address and title to your bookmarks. They stay on your device and sync with your other bookmarks if you use sync. Nothing is sent to us.
 - It shows only your own bookmarks. To work, the extension looks at the address of the page you are on to check whether you hid the bar on that site. This check stays on your device.
 - When you choose "Hide on this site", the site name (for example example.com) is saved on your device in the hidden list. This is not saved for Incognito windows.
 - You can set the bar to "Top edge", "Always" or "Off" in the side panel, or choose "Turn off on all sites" in the bar's menu.

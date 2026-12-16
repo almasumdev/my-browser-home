@@ -1,7 +1,8 @@
 /*
  * The Glass bookmarks bar on web pages (content script, top frame of http and https pages).
- * Loaded after tab/glass/icons.js, tab/bar-fit.js, content/page-bar-core.js, content/page-bar-css.js
- * and content/page-bar-menu.js. See docs/design/PAGE-BAR-PLAN.md.
+ * Loaded after tab/glass/icons.js, tab/bar-fit.js, content/page-bar-core.js, content/page-bar-css.js,
+ * content/page-bar-menu.js and content/page-bar-save.js. See docs/design/PAGE-BAR-PLAN.md and
+ * docs/design/PAGE-BAR-V2-PLAN.md.
  *
  * The bar lives in a closed shadow root on a popover host (a plain <div>, not a custom element: a page
  * can define a custom element name first and read its shadow root through attachInternals()). It is an
@@ -10,13 +11,17 @@
  * The Google accounts popup is the one place account names and emails arrive (only when it opens, never
  * in Incognito). They are drawn as generated content like bookmark names, and a service is opened by
  * sending its key and the account's position, never a url.
+ * The bookmark button saves the page the tab is on. The service worker takes the address and title from the
+ * tab itself: this script only sends a bookmark id with a new name or folder, and never a url or a title.
+ * The name input of the save bubble holds the one piece of text that is not generated content. The input
+ * events are stopped at the window before any page script can listen (INPUT_GUARD_EVENTS).
  *
  * The closed shadow root is not a confidentiality boundary on its own. The page owns the host element,
  * so the bar also resets the host style (:host rules and inline), draws names as generated content
  * (no text nodes to find), stops events at the shadow root, and ignores clicks when the host was hidden
  * or moved (guard). See docs/design/PAGE-BAR-PLAN.md.
  *
- * At document_start only the key guard and the pointer listeners are registered. The bar itself is
+ * At document_start only the key and input guards and the pointer listeners are registered. The bar itself is
  * built after the page is idle, and in "Top edge" mode only when it is first shown. In "Top edge" mode
  * the page first gets only the mode and zoom (a lite answer) and the bookmarks come when the bar is
  * about to show.
@@ -59,6 +64,12 @@
   var ACC_MAX = 20;
   var ACC_MAX_SERVICES = 12;
   var ACC_IMAGE_MAX = 200000;
+  // Events that carry what is typed (InputEvent.data, the clipboard, a drag's text). A page's capture listeners
+  // must not get them from the name input, so each is stopped at the window when its target is the host.
+  var INPUT_GUARD_EVENTS = [
+    "beforeinput", "input", "textInput", "compositionstart", "compositionupdate", "compositionend",
+    "paste", "copy", "cut", "select", "dragstart", "selectionchange"
+  ];
   var STOPPED_EVENTS = [
     "click", "dblclick", "auxclick", "mousedown", "mouseup", "pointerdown", "pointerup",
     "contextmenu", "wheel", "focusin", "focusout", "touchstart", "touchend",
@@ -95,6 +106,9 @@
   var accCache = null;        // { at, data }: the last accounts answer, for ACC_CACHE_MS
   var accToken = 0;           // changes when the accounts popup opens or closes, so late answers are dropped
   var accView = null;         // the open accounts popup: { el, sub, body, add, token, data }
+  var pageState = { known: false, savable: false, saved: null };   // saved: { id, name, folderId } of this page's bookmark
+  var pageSeq = 0;            // changes with every question about the page, so late answers are dropped
+  var saveBusy = false;       // a save request is running
 
   var host = null;
   var shadow = null;
@@ -207,6 +221,7 @@
     accountInfo = null;
     accCache = null;
     accView = null;
+    pageState = { known: false, savable: false, saved: null };
     revealWanted = null;
     favsById.clear();
     pendingFavs = [];
@@ -563,15 +578,15 @@
     saveBtn = pbEl("button", "pb-ibtn");
     saveBtn.type = "button";
     saveBtn.tabIndex = -1;
-    saveBtn.title = "Open the bookmarks panel";
-    saveBtn.setAttribute("aria-label", "Open the bookmarks panel");
+    saveBtn.setAttribute("aria-haspopup", "dialog");
+    saveBtn.setAttribute("aria-expanded", "false");
     saveBtn.appendChild(pbIcon("bookmark", 18));
     saveBtn.addEventListener("mousedown", pbPreventDown);
     saveBtn.addEventListener("click", function (e) {
       if (!e.isTrusted || !guard()) return;
-      if (menus) menus.close(false);
-      openPanel();
+      onSaveClick(e.detail === 0);
     });
+    paintSaveBtn();
 
     // The accounts button is never built in Incognito: the popup shows account emails.
     accBtn = null;
@@ -825,7 +840,7 @@
     add.addEventListener("mousedown", pbPreventDown);
     add.addEventListener("click", function (e) {
       if (!e.isTrusted || !guard()) return;
-      openPanel();
+      onSaveClick(e.detail === 0);
     });
     box.appendChild(add);
     return box;
@@ -1007,6 +1022,7 @@
     fit(false);
     wrap.setAttribute("data-open", "");
     visible = true;
+    if (!pageState.known) refreshPage();
     cancelDwell();
     if (!aliveTimer) aliveTimer = setInterval(checkAlive, ALIVE_MS);
     if (focus) focusBar();
@@ -1060,6 +1076,7 @@
     revealWanted = null;
     accountInfo = null;
     accCache = null;
+    pageState = { known: false, savable: false, saved: null };
     cancelDwell();
     cancelExit();
     cancelHide();
@@ -1244,6 +1261,20 @@
     }
     if (e.ctrlKey || e.altKey || e.metaKey) return;
     if (toolbarKey(e, active)) e.preventDefault();
+  }
+
+  // Registered with the key guard, before any page script. An event that comes from inside the bar (its target is
+  // the host) never reaches a page's capture listeners, so InputEvent.data and the like cannot show what is typed.
+  // selectionchange fires at the document, not at the host: while the focus is in the bar it is stopped too, so a
+  // page listening for it cannot read a selection made in the name input with getSelection().
+  function onGuardInput(e) {
+    if (dead || !host) return;
+    if (e.type === "selectionchange") {
+      if (e.target === document && document.activeElement === host) e.stopImmediatePropagation();
+      return;
+    }
+    if (e.target !== host) return;
+    e.stopImmediatePropagation();
   }
 
   function toolbarKey(e, active) {
@@ -1630,6 +1661,117 @@
     return true;
   }
 
+  // ===== Saving this page =====
+  // The service worker's answer about a bookmark cleaned: { id, name, folderId }, or null. No address.
+  function cleanSaved(raw) {
+    if (!raw || typeof raw !== "object" || typeof raw.id !== "string" || !raw.id || raw.id.length > 100) return null;
+    return {
+      id: raw.id,
+      name: pbCleanName(raw.name),
+      folderId: typeof raw.folderId === "string" && raw.folderId && raw.folderId.length <= 100 ? raw.folderId : null
+    };
+  }
+
+  function paintSaveBtn() {
+    if (!saveBtn) return;
+    var saved = pageState.known && !!pageState.saved;
+    var label = saved ? "Edit bookmark" : "Bookmark this page";
+    saveBtn.title = label;
+    saveBtn.setAttribute("aria-label", label);
+    if (saved) saveBtn.setAttribute("data-saved", "");
+    else saveBtn.removeAttribute("data-saved");
+  }
+
+  function markPageUnknown() {
+    pageSeq++;
+    pageState = { known: false, savable: false, saved: null };
+    paintSaveBtn();
+  }
+
+  // Asks the service worker whether this page is saved. An answer that comes after a newer question is dropped.
+  function refreshPage() {
+    if (dead) return;
+    var seq = ++pageSeq;
+    send({ type: PAGE_BAR_GET_PAGE }).then(function (res) {
+      if (dead || seq !== pageSeq || !res || res.ok !== true) return;
+      pageState = { known: true, savable: res.savable === true, saved: res.saved ? cleanSaved(res.saved) : null };
+      paintSaveBtn();
+    });
+  }
+
+  // The tab went to another address (also inside a single page app). An open bubble closes and sends its name first.
+  function onPageChanged() {
+    if (menus && menus.type() === "save") menus.close(false, "replace");
+    markPageUnknown();
+    if (visible) refreshPage();
+  }
+
+  function onSavedUpdate(raw) {
+    var saved = cleanSaved(raw);
+    if (saved && pageState.saved && pageState.saved.id === saved.id) {
+      pageState.saved = saved;
+      paintSaveBtn();
+    }
+  }
+
+  function onSavedRemoved(id) {
+    if (pageState.saved && pageState.saved.id === id) {
+      pageSeq++;
+      pageState = { known: true, savable: pageState.savable, saved: null };
+      paintSaveBtn();
+    }
+  }
+
+  function openSaveBubble(saved, created, byKeyboard) {
+    if (!menus || !saveBtn || !visible) {
+      if (created) showToast("Bookmark added.");
+      return;
+    }
+    pbOpenSaveBubble({
+      menus: menus,
+      trigger: saveBtn,
+      saved: saved,
+      created: created,
+      folders: model ? model.folders : [],
+      byKeyboard: byKeyboard,
+      guard: guard,
+      send: send,
+      isDead: function () { return dead; },
+      rememberFocus: function () { if (host && document.activeElement !== host) prevFocus = document.activeElement; },
+      restoreFocus: restoreFocus,
+      toast: showToast,
+      openPanel: openPanel,
+      onSaved: onSavedUpdate,
+      onRemoved: onSavedRemoved
+    });
+  }
+
+  // The bookmark button: a saved page opens the bubble to edit it, any other page is saved first.
+  function onSaveClick(byKeyboard) {
+    if (saveBusy || !menus) return;
+    if (menus.isOpen() && menus.trigger() === saveBtn) { menus.close(byKeyboard, "done"); return; }
+    if (pageState.known && pageState.saved) {
+      openSaveBubble(pageState.saved, false, byKeyboard);
+      return;
+    }
+    saveBusy = true;
+    pageSeq++;
+    send({ type: PAGE_BAR_SAVE_PAGE }).then(function (res) {
+      saveBusy = false;
+      if (dead) return;
+      var saved = res && res.ok === true ? cleanSaved(res.saved) : null;
+      if (saved) {
+        pageState = { known: true, savable: true, saved: saved };
+        paintSaveBtn();
+        openSaveBubble(saved, res.created === true, byKeyboard);
+      } else if (res && res.reason === "unsupported") {
+        showToast("This page can't be bookmarked.");
+      } else {
+        showToast("Couldn't save this page. Try again.");
+      }
+    });
+  }
+
   // ===== Toast and options =====
   function showToast(text) {
     if (dead) return;
@@ -1721,6 +1863,9 @@
     indexModel();
     armed = true;
     applyZoom();
+    // A new model can mean this page was saved or removed somewhere else: ask again when the bar is up.
+    if (visible) refreshPage();
+    else markPageUnknown();
     if (built) rebuildPending = true;
     if (visible || (built && mode === "always")) {
       if (!canShow()) { revealWanted = null; hide(false); return; }
@@ -1799,6 +1944,8 @@
       setZoom(msg.zoom);
     } else if (msg.type === PAGE_BAR_TOGGLE) {
       onToggle();
+    } else if (msg.type === PAGE_BAR_PAGE_CHANGED) {
+      onPageChanged();
     }
     return false;
   }
@@ -1858,6 +2005,7 @@
   on(window, "keydown", onGuardKey, true);
   on(window, "keyup", onGuardKey, true);
   on(window, "keypress", onGuardKey, true);
+  for (var g = 0; g < INPUT_GUARD_EVENTS.length; g++) on(window, INPUT_GUARD_EVENTS[g], onGuardInput, true);
   on(window, "pointermove", onPointerMove, { capture: true, passive: true });
   on(window, "pointerdown", onWindowPointerDown, { capture: true, passive: true });
   on(window, "mouseout", onMouseOut, { capture: true, passive: true });

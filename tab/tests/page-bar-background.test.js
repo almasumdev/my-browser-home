@@ -518,6 +518,19 @@ function keysOf(value, found) {
     await ask(sv, { type: 'PAGE_BAR_SAVE_PAGE' }, pageTab('https://shop.example/three', 'Three'));
     assert('after the pages acknowledged, the next change starts a fresh outbox with seq 3', outboxOf(sv).seq === 3);
 
+    // A single page app changes its address with pushState: sender.url stays, sender.tab.url follows
+    const spa = createContext();
+    const spaTab = (url, tabUrl, title) => sender({ url, tab: { id: 3, index: 4, windowId: 9, title, url: tabUrl } });
+    res = await ask(spa, { type: 'PAGE_BAR_GET_PAGE' }, spaTab('https://www.first.example/old', 'https://www.first.example/a?x=1#z', 'First'));
+    assert('GET_PAGE follows the tab address of the same origin', res.ok === true && res.saved && res.saved.id === 'b1');
+    res = await ask(spa, { type: 'PAGE_BAR_GET_PAGE' }, spaTab('https://www.first.example/a?x=1', 'https://www.first.example/elsewhere', 'First'));
+    assert('GET_PAGE of a tab that moved to an address that is not saved reads as unsaved', res.ok === true && res.saved === null);
+    res = await ask(spa, { type: 'PAGE_BAR_GET_PAGE' }, spaTab('https://www.first.example/old', 'https://evil.example/a?x=1', 'First'));
+    assert('a tab address on another origin is ignored (a navigation is under way)', res.ok === true && res.saved === null);
+    res = await ask(spa, { type: 'PAGE_BAR_SAVE_PAGE', url: 'https://evil.example/' }, spaTab('https://shop.example/video?v=1', 'https://shop.example/video?v=2', 'Video two'));
+    assert('SAVE_PAGE saves the tab address after a pushState, not the load address', res.ok === true && res.created === true &&
+      spa.local.bookmarks.some(b => b.url === 'https://shop.example/video?v=2' && b.name === 'Video two') && !spa.local.bookmarks.some(b => b.url === 'https://shop.example/video?v=1'));
+
     // No title: the host is the name
     res = await ask(sv, { type: 'PAGE_BAR_SAVE_PAGE' }, sender({ url: 'https://www.untitled.example/p', tab: { id: 3, index: 4, windowId: 9 } }));
     assert('a page with no title is named by its host', res.ok === true && res.saved.name === 'untitled.example');

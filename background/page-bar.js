@@ -7,7 +7,7 @@
  * gets a url: opening is done here, from an id. Nothing here asks a web site for anything; icons come
  * from Chrome's own favicon store and from the icons the new tab page already stored.
  *
- * Saving a page: the address and title come from the sender (sender.url, sender.tab.title), never from
+ * Saving a page: the address and title come from the sender (sender.tab.url or sender.url, sender.tab.title), never from
  * the request. A save, edit or remove writes the bookmarks and the sync outbox in one storage.local set().
  * Account emails leave only through PAGE_BAR_GET_ACCOUNTS, and never in an Incognito tab.
  */
@@ -588,6 +588,21 @@ function pageBarOnTabRemoved(tabId) {
     pageBarPageTimers.delete(tabId);
 }
 
+// The address of the page the tab is on now. sender.url is the address the page had when it loaded: a page that
+// changes its address with history.pushState (a single page app) keeps the old one there, while sender.tab.url
+// follows. The tab address is used when it is on the same origin as sender.url (pushState cannot change the
+// origin, and a different origin means a navigation is under way, so the sender is still the old page).
+function pageBarPageUrl(sender) {
+    var url = sender.url;
+    var tabUrl = sender.tab && sender.tab.url;
+    if (typeof url !== "string" || typeof tabUrl !== "string" || tabUrl === url) return url;
+    try {
+        return new URL(tabUrl).origin === new URL(url).origin ? tabUrl : url;
+    } catch (e) {
+        return url;
+    }
+}
+
 // True for a plain web address that is safe to store: http or https, no user name or password, not longer
 // than PAGE_BAR_MAX_SAVE_URL.
 function pageBarSavableUrl(url) {
@@ -627,7 +642,7 @@ function pageBarSavedView(item, folders, url) {
 
 // True when this tab may change the bookmark: it was told about it, or the bookmark is for the tab's address.
 function pageBarMayEdit(sender, item) {
-    return pageBarIsGranted(sender.tab.id, item.id) || matchBookmarksByUrl([item], sender.url).length > 0;
+    return pageBarIsGranted(sender.tab.id, item.id) || matchBookmarksByUrl([item], pageBarPageUrl(sender)).length > 0;
 }
 
 function pageBarCleanId(id) {
@@ -942,11 +957,12 @@ function handlePageBarMessage(request, sender, sendResponse) {
 
     if (type === PAGE_BAR_GET_PAGE) {
         gated(function (state) {
-            var savable = pageBarSavableUrl(sender.url);
+            var pageUrl = pageBarPageUrl(sender);
+            var savable = pageBarSavableUrl(pageUrl);
             var saved = null;
-            var item = savable ? pageBarFindSaved(state.raw.bookmarks, sender.url) : null;
+            var item = savable ? pageBarFindSaved(state.raw.bookmarks, pageUrl) : null;
             if (item) {
-                saved = pageBarSavedView(item, state.raw.folders, sender.url);
+                saved = pageBarSavedView(item, state.raw.folders, pageUrl);
                 pageBarGrant(sender.tab.id, saved.id);
             }
             reply({ ok: true, savable: savable, saved: saved });
@@ -956,7 +972,7 @@ function handlePageBarMessage(request, sender, sendResponse) {
 
     if (type === PAGE_BAR_SAVE_PAGE) {
         // The address and title are the sender's. Nothing in the request is read.
-        var saveUrl = sender.url;
+        var saveUrl = pageBarPageUrl(sender);
         var saveTitle = sender.tab.title;
         gated(function () {
             if (!pageBarSavableUrl(saveUrl)) {
@@ -1022,7 +1038,7 @@ function handlePageBarMessage(request, sender, sendResponse) {
                 var set = { bookmarks: data.bookmarks };
                 set[SYNC_OUTBOX_KEY] = syncOutboxAdd(data.outbox, data.ack, { keys: ["bookmarks"] }, now);
                 if (hasFolder) set[PAGE_BAR_LAST_FOLDER_KEY] = updateFolder;
-                return { set: set, result: { ok: true, saved: pageBarSavedView(changed, data.folders, sender.url) } };
+                return { set: set, result: { ok: true, saved: pageBarSavedView(changed, data.folders, pageBarPageUrl(sender)) } };
             }).then(reply);
         });
         return true;

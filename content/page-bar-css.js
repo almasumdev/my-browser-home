@@ -1,6 +1,6 @@
 /*
  * Styles of the bar on web pages. One constructable stylesheet, adopted by the closed shadow root.
- * Mirrors tab/styles/tokens.css, bar.css and mail.css (the accounts popup). Change both together.
+ * Mirrors tab/styles/tokens.css, bar.css, glass.css (fields) and mail.css (the accounts popup). Change both together.
  *
  * Everything is prefixed pb- (classes) and --pb- (tokens), so nothing here can reach the page. The page
  * can still style the host element itself (it is a plain div in the page's own tree), so :host and
@@ -163,7 +163,7 @@ var PAGE_BAR_CSS = `
 /* Bookmark and folder names are drawn as generated content, not as text nodes, so a page cannot
    find them with window.find() or read them from a selection. See pbLabel in page-bar-menu.js. */
 .pb-label[data-t]::before, .pb-mlabel[data-t]::before, .pb-menu-title[data-t]::before,
-.pb-acc-name[data-t]::before, .pb-acc-email[data-t]::before { content: attr(data-t); }
+.pb-acc-name[data-t]::before, .pb-acc-email[data-t]::before, .pb-select-label[data-t]::before { content: attr(data-t); }
 .pb-glyph { flex: none; color: var(--pb-fold); }
 .pb-chev { flex: none; color: var(--pb-t2); }
 .pb-chip svg, .pb-chip img { pointer-events: none; }
@@ -325,6 +325,40 @@ var PAGE_BAR_CSS = `
 .pb-btn--primary { background: var(--pb-p-bg); color: var(--pb-p-fg); border-color: transparent; }
 .pb-btn--primary:hover { background: var(--pb-p-hover); box-shadow: none; }
 
+/* ===== Bookmark bubble (mirrors the g-field look of tab/styles/glass.css) ===== */
+.pb-save { display: flex; flex-direction: column; gap: 12px; flex: 1 1 auto; min-height: 0; padding: 16px; overflow-y: auto; color: var(--pb-t1); }
+.pb-save-title { margin: 0; font: 600 16px/22px var(--pb-font); letter-spacing: -.01em; color: var(--pb-t1); }
+.pb-save-field { display: flex; flex-direction: column; gap: 6px; flex: none; }
+.pb-save-label { font: 600 12px/16px var(--pb-font); color: var(--pb-t2); }
+.pb-input {
+  display: block; width: 100%; height: 40px; margin: 0; padding: 0 12px;
+  border: 1px solid var(--pb-field-bd); border-radius: 10px; outline: none;
+  background: var(--pb-field); color: var(--pb-t1); font: 400 14px/20px var(--pb-font);
+  user-select: text; -webkit-user-select: text; -webkit-user-modify: read-write-plaintext-only;
+  transition: border-color .12s, box-shadow .12s;
+}
+.pb-input:focus { border-color: var(--pb-ring); box-shadow: 0 0 0 3px var(--pb-ring-wash); outline: none; }
+.pb-select {
+  display: flex; align-items: center; gap: 8px; width: 100%; height: 40px; padding: 0 10px 0 12px;
+  border: 1px solid var(--pb-field-bd); border-radius: 10px; background: var(--pb-field); color: var(--pb-t1);
+  font: 400 14px/20px var(--pb-font); text-align: left; cursor: pointer;
+}
+.pb-select:hover { box-shadow: inset 0 0 0 999px var(--pb-hover); }
+.pb-select[aria-expanded="true"] { border-color: var(--pb-ring); }
+.pb-select-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pb-pick {
+  flex: none; max-height: 220px; margin-top: 6px; padding: 4px; border-radius: 12px;
+  border: 1px solid var(--pb-q-bd); background: var(--pb-q-bg);
+}
+.pb-pick-row[aria-selected="true"] { background: var(--pb-sel); }
+.pb-save-foot { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex: none; margin-top: 4px; }
+.pb-link {
+  display: inline-flex; align-items: center; height: 32px; padding: 0 6px; border: 0; border-radius: 8px;
+  background: transparent; color: var(--pb-t2); font: 600 13px/18px var(--pb-font); white-space: nowrap; cursor: pointer;
+}
+.pb-save-foot .pb-link { margin: 0 auto 0 0; }
+.pb-link:hover { color: var(--pb-t1); text-decoration: underline; }
+
 /* ===== Toast ===== */
 @keyframes pb-toast-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 .pb-toast-box { position: fixed; left: 0; right: 0; bottom: 24px; z-index: 3; display: flex; justify-content: center; pointer-events: none; }
@@ -346,7 +380,7 @@ var PAGE_BAR_CSS = `
   .pb-menu, .pb-toast, .pb-fav.pb-in, .pb-mfav.pb-in { animation: none; }
   .pb-fav.pb-loading, .pb-mfav.pb-loading { animation: none; background: var(--pb-skel-hi); }
   .pb-skel { animation: none; background: var(--pb-skel-hi); }
-  .pb-chip, .pb-ibtn, .pb-mi, .pb-btn, .pb-acc-row, .pb-acc-tile { transition: none; }
+  .pb-chip, .pb-ibtn, .pb-mi, .pb-btn, .pb-acc-row, .pb-acc-tile, .pb-input { transition: none; }
 }
 
 @media print { .pb-wrap { display: none !important; } }

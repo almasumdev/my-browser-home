@@ -113,7 +113,7 @@ function pbCreateMenus(ctx) {
   // spec: { type, label, role: "dialog" | "menu", width, build(el, api), onKey(e, active), onClose(reason) }.
   // build fills el (it holds no user text as text nodes, see pbLabel). api: { close(restore, reason), place() }.
   // onKey returns true or false when it handled the key, anything else lets the menu keys go on.
-  // onClose gets "escape", "outside", "done", "replace" or "hide".
+  // onClose gets "escape", "outside", "done", "replace" or "hide", or the text the surface passed to api.close.
   function openSurface(trigger, spec, byKeyboard) {
     close(false, "replace");
     var menu = {
