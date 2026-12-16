@@ -3,11 +3,12 @@
  * Globals only. No DOM access when this file loads.
  * Needs glass/icons.js, glass/glass-ui.js and accounts-core.js loaded first. Styles are in styles/mail.css.
  *
- *   renderAccountsView(container, {onClose, onResize}) -> {refresh(), destroy()}
+ *   renderAccountsView(container, {onClose, onResize, openLink}) -> {refresh(), destroy()}
  *     Builds the header (Look again, Add account) and the list into container. The container may be a
  *     popup, a sheet or the side panel body, the view never touches anything outside it.
  *       onClose()   called after a plain click on a service link, so a popup can close itself
  *       onResize()  called after the content changed size, so a popup can re-place itself
+ *       openLink(url)  opens a plain click on a service link. Default: this page navigates to it
  *     destroy() stops late scan results from rendering into a view that is gone.
  *   gAccountAvatar(account)       the round avatar: the picture, or initials on a colour
  *   acvValidAccounts(list)        keeps only entries that have an email
@@ -116,7 +117,10 @@ function gAccountAvatar(account) {
 
 /* ===== Pieces ===== */
 
-function acvServiceLink(account, svc, onPlainClick) {
+/* openLink(url) opens a plain click in the current tab. The new tab page navigates itself, the side
+   panel passes its own that targets the active tab. Ctrl, Cmd, middle and Shift clicks keep the
+   native new tab or window behaviour of the link (target _blank). */
+function acvServiceLink(account, svc, onPlainClick, openLink) {
   var prefix = "https://accounts.google.com/AccountChooser?Email=" + encodeURIComponent(account.email) + "&continue=";
   var href = prefix + svc.targetUrl;
   if (typeof isSafeNavigationUrl === "function" && !isSafeNavigationUrl(href)) return null;
@@ -149,7 +153,11 @@ function acvServiceLink(account, svc, onPlainClick) {
   a.appendChild(gEl("span", "acv-label", svc.title));
 
   a.addEventListener("click", function (e) {
-    if (e.button === 0 && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey) onPlainClick();
+    if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    if (typeof openLink === "function") openLink(href);
+    else window.location.href = href;
+    onPlainClick();
   });
   return a;
 }
@@ -219,6 +227,7 @@ function renderAccountsView(container, opts) {
   opts = opts || {};
   var onClose = typeof opts.onClose === "function" ? opts.onClose : function () {};
   var onResize = typeof opts.onResize === "function" ? opts.onResize : function () {};
+  var openLink = typeof opts.openLink === "function" ? opts.openLink : null;
 
   var accounts = null;   /* null until storage has been read */
   var checking = false;
@@ -279,7 +288,7 @@ function renderAccountsView(container, opts) {
 
     var svcs = gEl("div", "acv-svcs");
     ACV_SERVICES.forEach(function (svc) {
-      var link = acvServiceLink(acct, svc, function () { setTimeout(onClose, 0); });
+      var link = acvServiceLink(acct, svc, function () { setTimeout(onClose, 0); }, openLink);
       if (link) svcs.appendChild(link);
     });
     li.appendChild(svcs);

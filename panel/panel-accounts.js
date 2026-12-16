@@ -1,5 +1,5 @@
 /*
- * Side panel, Accounts tab. Needs glass-ui.js, icons.js, accounts-core.js and glass/accounts-view.js.
+ * Side panel, Accounts tab. Needs glass-ui.js, icons.js, accounts-core.js, glass/accounts-view.js and panel-bookmarks.js (active tab lookup).
  * Builds #panel-accounts the first time the tab is shown: the Google accounts view inside one card.
  * When the tab is shown again it looks for accounts again, unless a look just finished. If the
  * saved list changed while the tab was hidden (the new tab page rescanned), the view is drawn again.
@@ -22,9 +22,22 @@ document.addEventListener("paneltabchange", function (e) {
   else panelAccShown();
 });
 
+// A plain click opens in the active tab of this window. With no usable tab it goes to a new one.
+async function panelAccOpenLink(url) {
+  if (!isSafeNavigationUrl(url)) return;
+  var tab = await panelBmQueryActiveTab();
+  if (tab && Number.isInteger(tab.id)) {
+    chrome.tabs.update(tab.id, { url: url }, function () {
+      if (chrome.runtime.lastError) chrome.tabs.create({ url: url });
+    });
+  } else {
+    chrome.tabs.create({ url: url });
+  }
+}
+
 function panelAccMount() {
   panelAcc.card.textContent = "";
-  panelAcc.view = renderAccountsView(panelAcc.card, {});
+  panelAcc.view = renderAccountsView(panelAcc.card, { openLink: panelAccOpenLink });
   panelAcc.touched = Date.now();
   panelAcc.stale = false;
 }
