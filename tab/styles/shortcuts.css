@@ -3,7 +3,7 @@
     flex-wrap: wrap;
     justify-content: center;
     align-content: flex-start;
-    gap: 1.25rem;
+    gap: clamp(0.5rem, 2.6dvh, 1.5rem) 1.25rem;
 }
 
 .shortcut-item {

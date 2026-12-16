@@ -1,10 +1,11 @@
 /* ===== CLOCK ===== */
+/* Vertical gaps follow the window height: 24px, 10px, 25px at 758px tall, tighter below, looser above. */
 .time-container {
-  margin-bottom: 1.5rem;
+  margin-bottom: clamp(0.5rem, 3.2dvh, 2.25rem);
 }
 
 .digital-display {
-  padding: 25px 40px;
+  padding: clamp(6px, 3.3dvh, 32px) 40px;
   position: relative;
   display: inline-block;
 }
@@ -18,7 +19,7 @@
   display: block;
   text-align: center;
   line-height: 1;
-  margin-bottom: 10px;
+  margin-bottom: clamp(2px, 1.3dvh, 14px);
   position: relative;
   z-index: 1;
 }

@@ -30,12 +30,14 @@ body {
   margin: 0;
   padding: 0;
   min-height: 100vh;
+  min-height: 100dvh;
   background: var(--color-bg);
   font-family: Arial, sans-serif;
   display: flex;
   justify-content: center;
   align-items: flex-start;
-  padding-top: calc(72px + 12vh);
+  /* The 48px bar is fixed, so reserve it. The .container sits centred in the room left under it. */
+  padding-top: var(--bar-h);
   color: var(--color-text);
   user-select: none;
 }
@@ -44,8 +46,12 @@ body {
   position: relative;
   width: 100%;
   max-width: 1280px;
-  margin: 0 auto;
-  padding: 1.5rem 1.5rem 5rem;
+  /* Auto margins centre the block in the room under the bar, and fall back to the top (so the page
+     scrolls instead of clipping) when it is taller than that room. The bottom padding is larger than
+     the top one (about 8px at 600px tall, 45px at 758px, 80px from 1000px), which lifts the block a
+     little above true centre. */
+  margin: auto;
+  padding: clamp(8px, 2.2dvh, 24px) 1.5rem clamp(12px, calc(12.7dvh - 51px), 80px);
   text-align: center;
   color: var(--color-text);
 }
@@ -61,15 +67,18 @@ input:focus-visible {
 
 @media (max-width: 480px) {
   .container {
-    padding: 1rem 0.75rem 5rem;
+    padding-inline: 0.75rem;
   }
 }
 
+/* The bar is zoomed on big screens (tokens.css), so the room reserved for it grows with it. */
 @media (min-width: 1920px) and (min-height: 1000px) {
+  body { padding-top: calc(var(--bar-h) * 1.1); }
   .container { zoom: 1.15; }
 }
 
 @media (min-width: 2400px) and (min-height: 1300px) {
+  body { padding-top: calc(var(--bar-h) * 1.25); }
   .container { zoom: 1.35; }
 }
 
