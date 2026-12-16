@@ -76,6 +76,7 @@ function load(html, stored) {
     }
   };
   vm.createContext(context);
+  vm.runInContext(fs.readFileSync('tab/accounts-services.js', 'utf8'), context);
   vm.runInContext(fs.readFileSync('tab/accounts-core.js', 'utf8'), context);
   return { context, saves, get store() { return store; } };
 }

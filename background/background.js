@@ -1,4 +1,4 @@
-importScripts('../tab/utils.js', '../tab/sync-auth.js', '../tab/bookmarks-store.js', '../tab/sync-outbox.js', '../tab/favicon-core.js', '../tab/page-bar-model.js', '../content/page-bar-core.js', '../background/page-bar.js');
+importScripts('../tab/utils.js', '../tab/sync-auth.js', '../tab/bookmarks-store.js', '../tab/sync-outbox.js', '../tab/accounts-services.js', '../tab/favicon-core.js', '../tab/page-bar-model.js', '../content/page-bar-core.js', '../background/page-bar.js');
 
 var CLIENT_ID = "692720523871-cd6v5ba5ancrjj92iljqhhcr7vrbl8sn.apps.googleusercontent.com";
 

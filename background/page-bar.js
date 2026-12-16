@@ -1,10 +1,15 @@
 /*
  * Service worker side of the bar on web pages. Loaded by background.js with importScripts, after
- * utils.js, sync-auth.js, bookmarks-store.js, favicon-core.js, page-bar-model.js and page-bar-core.js.
+ * utils.js, sync-auth.js, bookmarks-store.js, sync-outbox.js, accounts-services.js, favicon-core.js,
+ * page-bar-model.js and page-bar-core.js.
  *
  * The content script runs inside web pages, so it gets ids, names, hosts and icons only. It never
  * gets a url: opening is done here, from an id. Nothing here asks a web site for anything; icons come
  * from Chrome's own favicon store and from the icons the new tab page already stored.
+ *
+ * Saving a page: the address and title come from the sender (sender.url, sender.tab.title), never from
+ * the request. A save, edit or remove writes the bookmarks and the sync outbox in one storage.local set().
+ * Account emails leave only through PAGE_BAR_GET_ACCOUNTS, and never in an Incognito tab.
  */
 
 var PAGE_BAR_BROADCAST_DEBOUNCE_MS = 400;
@@ -25,6 +30,14 @@ var PAGE_BAR_WEB_URL_PATTERNS = ["http://*/*", "https://*/*"];
 var PAGE_BAR_OPEN_LIMIT = 120;          // tab opens one page may ask for ...
 var PAGE_BAR_OPEN_WINDOW_MS = 10000;    // ... in this time
 var PAGE_BAR_OPEN_LOG_MAX_TABS = 200;
+var PAGE_BAR_WRITE_LIMIT = 20;          // saves, edits and removes one tab may ask for ...
+var PAGE_BAR_WRITE_WINDOW_MS = 60000;   // ... in this time
+var PAGE_BAR_MAX_GRANTS = 20;           // bookmark ids one tab may edit without a matching address
+var PAGE_BAR_MAX_GRANT_TABS = 200;
+var PAGE_BAR_MAX_ACCOUNTS = 20;
+var PAGE_BAR_MAX_ACCOUNT_IMAGE = 150000;
+var PAGE_BAR_MAX_ACCOUNT_NAME = 100;
+var PAGE_BAR_PAGE_CHANGED_DEBOUNCE_MS = 250;
 
 // ===== Senders =====
 
@@ -36,7 +49,7 @@ function isPageBarSender(sender) {
 }
 
 // ===== Data cache =====
-// { raw: { bookmarks, folders, localLinks }, settings, model }. Dropped when storage changes.
+// { raw: { bookmarks, folders, localLinks }, settings, accounts, model }. Dropped when storage changes.
 var pageBarState = null;
 var pageBarGeneration = 0;
 var pageBarLoading = null;
@@ -83,7 +96,7 @@ function pageBarLoad() {
     if (pageBarState) return Promise.resolve(pageBarState);
     if (pageBarLoading) return pageBarLoading;
     var generation = pageBarGeneration;
-    var keys = ["bookmarks", "bookmarkFolders", BOOKMARK_LOCAL_LINKS_STORAGE_KEY, PAGE_BAR_SETTINGS_KEY];
+    var keys = ["bookmarks", "bookmarkFolders", BOOKMARK_LOCAL_LINKS_STORAGE_KEY, PAGE_BAR_SETTINGS_KEY, MAIL_STORAGE_KEY];
     var loading = pageBarStorageGet(keys).then(function (result) {
         var state = {
             raw: {
@@ -92,6 +105,7 @@ function pageBarLoad() {
                 localLinks: normalizeLocalLinkMap(result[BOOKMARK_LOCAL_LINKS_STORAGE_KEY])
             },
             settings: pbSanitizeSettings(result[PAGE_BAR_SETTINGS_KEY]),
+            accounts: pageBarCleanAccounts(result[MAIL_STORAGE_KEY]),
             model: null
         };
         if (generation === pageBarGeneration) pageBarState = state;
@@ -134,6 +148,42 @@ function pageBarUpdateSettings(change) {
         });
     });
     pageBarSettingsChain = run.then(function () {}, function () {});
+    return run;
+}
+
+// ===== Writing bookmarks =====
+var pageBarWriteChain = Promise.resolve();
+var PAGE_BAR_WRITE_KEYS = [
+    "bookmarks", "bookmarkFolders", BOOKMARK_LOCAL_LINKS_STORAGE_KEY,
+    SYNC_OUTBOX_KEY, SYNC_OUTBOX_ACK_KEY, PAGE_BAR_LAST_FOLDER_KEY
+];
+
+// Writes run one after another. Each one reads what it needs from storage.local fresh (never the cache),
+// so it works on what the new tab page and the side panel last saved. change(data) gets
+// { bookmarks, folders, localLinks, outbox, ack, lastFolder } (a missing list is []) and returns
+// { set, result }. set is everything to store, written in ONE storage.local.set() (bookmarks and the
+// sync outbox together), or null to write nothing. Resolves to result.
+function pageBarWrite(change) {
+    var run = pageBarWriteChain.then(function () {
+        return pageBarStorageGet(PAGE_BAR_WRITE_KEYS).then(function (stored) {
+            var out = change({
+                bookmarks: Array.isArray(stored.bookmarks) ? stored.bookmarks : [],
+                folders: Array.isArray(stored.bookmarkFolders) ? stored.bookmarkFolders : [],
+                localLinks: stored[BOOKMARK_LOCAL_LINKS_STORAGE_KEY],
+                outbox: stored[SYNC_OUTBOX_KEY],
+                ack: stored[SYNC_OUTBOX_ACK_KEY],
+                lastFolder: stored[PAGE_BAR_LAST_FOLDER_KEY]
+            }) || {};
+            if (!out.set || Object.keys(out.set).length === 0) return out.result;
+            return pageBarStorageSet(out.set).then(function () {
+                // storage.onChanged does the same, but it may come after the next question.
+                pageBarInvalidate();
+                pageBarScheduleBroadcast();
+                return out.result;
+            });
+        });
+    });
+    pageBarWriteChain = run.then(function () {}, function () {});
     return run;
 }
 
@@ -395,6 +445,18 @@ function pageBarScheduleIconMirror() {
     pageBarIconMirrorTimer = setTimeout(pageBarWriteIconMirror, PAGE_BAR_ICON_SESSION_DEBOUNCE_MS);
 }
 
+// ===== The page of a tab changed =====
+var pageBarPageTimers = new Map();
+
+function pageBarSchedulePageChanged(tabId) {
+    var pending = pageBarPageTimers.get(tabId);
+    if (pending) clearTimeout(pending);
+    pageBarPageTimers.set(tabId, setTimeout(function () {
+        pageBarPageTimers.delete(tabId);
+        pageBarSendToTab(tabId, { type: PAGE_BAR_PAGE_CHANGED });
+    }, PAGE_BAR_PAGE_CHANGED_DEBOUNCE_MS));
+}
+
 // ===== Dropping stale icons =====
 function pageBarDropIcons(shouldDrop) {
     var dropped = false;
@@ -412,6 +474,11 @@ function pageBarDropOriginIcons(origin) {
 }
 
 function pageBarOnTabUpdated(tabId, changeInfo, tab) {
+    // The page of the tab changed (a new address, also inside a single page app): the bar asks again
+    // whether the new page is saved.
+    if (changeInfo && typeof changeInfo.url === "string" && /^https?:/i.test(changeInfo.url) && Number.isInteger(tabId)) {
+        pageBarSchedulePageChanged(tabId);
+    }
     if (!changeInfo || (changeInfo.favIconUrl === undefined && changeInfo.status !== "complete")) return;
     var origin = tab && typeof tab.url === "string" ? getFaviconUrlOrigin(tab.url) : "";
     if (!isFaviconNetOrigin(origin)) return;
@@ -425,7 +492,8 @@ function pageBarOnTabUpdated(tabId, changeInfo, tab) {
 // ===== Storage changes =====
 function pageBarOnStorageChanged(changes, area) {
     if (area !== "local" || !changes) return;
-    if (changes.bookmarks || changes.bookmarkFolders || changes[BOOKMARK_LOCAL_LINKS_STORAGE_KEY] || changes[PAGE_BAR_SETTINGS_KEY]) {
+    if (changes.bookmarks || changes.bookmarkFolders || changes[BOOKMARK_LOCAL_LINKS_STORAGE_KEY] || changes[PAGE_BAR_SETTINGS_KEY] ||
+        changes[MAIL_STORAGE_KEY]) {
         pageBarInvalidate();
         pageBarScheduleBroadcast();
     }
@@ -439,16 +507,27 @@ function pageBarOnStorageChanged(changes, area) {
 // A page that talks to the bar cannot make the browser open tabs without end: per tab, at most
 // PAGE_BAR_OPEN_LIMIT opens in PAGE_BAR_OPEN_WINDOW_MS. count is how many tabs this request opens.
 var pageBarOpenLog = new Map();
+var pageBarWriteLog = new Map();
+
+// logMap holds tab id -> times of the requests still inside the window. Records count requests for the
+// tab and returns true, or returns false and records nothing when that is over limit in ms.
+function pageBarAllow(logMap, tabId, count, limit, ms) {
+    var now = Date.now();
+    var list = (logMap.get(tabId) || []).filter(function (t) { return now - t < ms; });
+    if (list.length + count > limit) return false;
+    for (var i = 0; i < count; i++) list.push(now);
+    logMap.delete(tabId);
+    logMap.set(tabId, list);
+    if (logMap.size > PAGE_BAR_OPEN_LOG_MAX_TABS) logMap.delete(logMap.keys().next().value);
+    return true;
+}
 
 function pageBarAllowOpen(tabId, count) {
-    var now = Date.now();
-    var list = (pageBarOpenLog.get(tabId) || []).filter(function (t) { return now - t < PAGE_BAR_OPEN_WINDOW_MS; });
-    if (list.length + count > PAGE_BAR_OPEN_LIMIT) return false;
-    for (var i = 0; i < count; i++) list.push(now);
-    pageBarOpenLog.delete(tabId);
-    pageBarOpenLog.set(tabId, list);
-    if (pageBarOpenLog.size > PAGE_BAR_OPEN_LOG_MAX_TABS) pageBarOpenLog.delete(pageBarOpenLog.keys().next().value);
-    return true;
+    return pageBarAllow(pageBarOpenLog, tabId, count, PAGE_BAR_OPEN_LIMIT, PAGE_BAR_OPEN_WINDOW_MS);
+}
+
+function pageBarAllowWrite(tabId) {
+    return pageBarAllow(pageBarWriteLog, tabId, 1, PAGE_BAR_WRITE_LIMIT, PAGE_BAR_WRITE_WINDOW_MS);
 }
 
 function pageBarOpenTab(sender, url, where, index, done) {
@@ -472,6 +551,140 @@ function pageBarOpenTab(sender, url, where, index, done) {
 
 function pageBarNextIndex(sender) {
     return Number.isInteger(sender.tab.index) ? sender.tab.index + 1 : undefined;
+}
+
+// ===== Saving the page of a tab =====
+// Bookmark ids a tab was told about (GET_PAGE, SAVE_PAGE). The tab may edit or remove those even after
+// its address changed (single page apps). Anything else needs the bookmark's address to match the tab's.
+var pageBarGrants = new Map();
+
+function pageBarGrant(tabId, id) {
+    if (typeof id !== "string" || !id) return;
+    var list = (pageBarGrants.get(tabId) || []).filter(function (known) { return known !== id; });
+    list.push(id);
+    while (list.length > PAGE_BAR_MAX_GRANTS) list.shift();
+    pageBarGrants.delete(tabId);
+    pageBarGrants.set(tabId, list);
+    if (pageBarGrants.size > PAGE_BAR_MAX_GRANT_TABS) pageBarGrants.delete(pageBarGrants.keys().next().value);
+}
+
+function pageBarIsGranted(tabId, id) {
+    var list = pageBarGrants.get(tabId);
+    return !!list && list.indexOf(id) !== -1;
+}
+
+function pageBarUngrant(tabId, id) {
+    var list = pageBarGrants.get(tabId);
+    if (!list) return;
+    var next = list.filter(function (known) { return known !== id; });
+    if (next.length > 0) pageBarGrants.set(tabId, next);
+    else pageBarGrants.delete(tabId);
+}
+
+function pageBarOnTabRemoved(tabId) {
+    pageBarGrants.delete(tabId);
+    var pending = pageBarPageTimers.get(tabId);
+    if (pending) clearTimeout(pending);
+    pageBarPageTimers.delete(tabId);
+}
+
+// True for a plain web address that is safe to store: http or https, no user name or password, not longer
+// than PAGE_BAR_MAX_SAVE_URL.
+function pageBarSavableUrl(url) {
+    if (typeof url !== "string" || url.length > PAGE_BAR_MAX_SAVE_URL) return false;
+    if (!/^https?:\/\//i.test(url) || !isSafeNavigationUrl(url)) return false;
+    try {
+        var parsed = new URL(url);
+        return parsed.username === "" && parsed.password === "";
+    } catch (e) {
+        return false;
+    }
+}
+
+// The bookmark of a list that is saved for this address (the fragment is ignored): the first one in bar
+// order that has a text id. null when there is none.
+function pageBarFindSaved(bookmarks, url) {
+    var matches = matchBookmarksByUrl(bookmarks, url).filter(function (item) {
+        return item && typeof item.id === "string" && item.id;
+    });
+    return pageBarSorted(matches)[0] || null;
+}
+
+// The bookmark with exactly this id, first in stored order (the one applyBookmarkEdit changes), or null.
+function pageBarFindById(bookmarks, id) {
+    for (var i = 0; i < bookmarks.length; i++) {
+        if (bookmarks[i] && bookmarks[i].id === id) return bookmarks[i];
+    }
+    return null;
+}
+
+// What the bar may know of a saved page: id, name and folder (null when the folder is gone). No address.
+function pageBarSavedView(item, folders, url) {
+    var folderId = pageBarId({ id: item.folderId }) || null;
+    if (folderId && !pageBarFolderExists({ folders: folders }, folderId)) folderId = null;
+    return { id: item.id, name: pbCleanName(item.name) || getFullDomain(url), folderId: folderId };
+}
+
+// True when this tab may change the bookmark: it was told about it, or the bookmark is for the tab's address.
+function pageBarMayEdit(sender, item) {
+    return pageBarIsGranted(sender.tab.id, item.id) || matchBookmarksByUrl([item], sender.url).length > 0;
+}
+
+function pageBarCleanId(id) {
+    return typeof id === "string" && id.length >= 1 && id.length <= PAGE_BAR_MAX_ID_LENGTH;
+}
+
+// ===== Accounts =====
+// A raster data URL the bar may draw, or "". Pictures that are not stored as a data URL are left out.
+function pageBarAccountImage(value) {
+    if (typeof value !== "string") return "";
+    var image = value.trim();
+    if (image.length > PAGE_BAR_MAX_ACCOUNT_IMAGE) return "";
+    return /^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+\/]+={0,2}$/.test(image) ? image : "";
+}
+
+// The stored Google accounts as the bar may see them: at most 20, in stored order, each with a plain email.
+function pageBarCleanAccounts(value) {
+    var out = [];
+    if (!Array.isArray(value)) return out;
+    var seen = Object.create(null);
+    for (var i = 0; i < value.length && out.length < PAGE_BAR_MAX_ACCOUNTS; i++) {
+        var item = value[i];
+        if (!item || typeof item !== "object") continue;
+        var email = typeof item.email === "string" ? item.email.trim() : "";
+        if (email.length < 3 || email.length > 320 || email.indexOf("@") === -1 || /\s/.test(email) ||
+            pbCleanName(email) !== email || seen[email]) continue;
+        seen[email] = true;
+        var name = pbCleanName(typeof item.name === "string" ? item.name : "").slice(0, PAGE_BAR_MAX_ACCOUNT_NAME).trim();
+        out.push({
+            index: out.length,
+            name: name,
+            email: email,
+            initials: acvInitials(name, email),
+            color: stableColorFor(email),
+            image: pageBarAccountImage(item.image)
+        });
+    }
+    return out;
+}
+
+// djb2 of the emails, as hex. Tells the bar when the list it drew is no longer the stored one.
+function pageBarAccountsRev(accounts) {
+    var text = accounts.map(function (account) { return account.email; }).join("\n");
+    var hash = 5381;
+    for (var i = 0; i < text.length; i++) hash = (((hash << 5) + hash) + text.charCodeAt(i)) >>> 0;
+    return hash.toString(16);
+}
+
+// The service list for the accounts popup: key, title and a raster icon (or "").
+function pageBarServiceList() {
+    return Promise.all(ACV_SERVICES.map(function (svc) {
+        var override = ACV_SERVICE_ICON_OVERRIDES[svc.key];
+        var icon = override ? Promise.resolve(override) : pageBarWithTimeout(pageBarIconFor(svc.targetUrl), PAGE_BAR_ICON_WAIT_MS);
+        return icon.then(function (value) {
+            return { key: svc.key, title: svc.title, icon: typeof value === "string" ? value : "" };
+        });
+    }));
 }
 
 // ===== Messages =====
@@ -588,7 +801,17 @@ function handlePageBarMessage(request, sender, sendResponse) {
                 };
                 // lite: the page only wants the mode, the site state and the zoom. The model comes with
                 // the next request, when the bar is about to show.
-                if (enabled && request.lite !== true) answer.model = pageBarModelOf(state);
+                if (enabled && request.lite !== true) {
+                    answer.model = pageBarModelOf(state);
+                    // Only what the round avatar needs. No name and no email, and none in Incognito.
+                    if (!sender.tab.incognito && state.accounts.length > 0) {
+                        answer.account = {
+                            initials: state.accounts[0].initials,
+                            color: state.accounts[0].color,
+                            image: state.accounts[0].image
+                        };
+                    }
+                }
                 reply(answer);
             });
         }).catch(fail);
@@ -706,6 +929,194 @@ function handlePageBarMessage(request, sender, sendResponse) {
         return true;
     }
 
+    // Runs work(state) when the bar may be used on this page. Anything it throws is a failure.
+    function gated(work) {
+        pageBarLoad().then(function (state) {
+            if (!pageBarEnabledFor(state, sender)) {
+                refuse();
+                return;
+            }
+            return work(state);
+        }).catch(fail);
+    }
+
+    if (type === PAGE_BAR_GET_PAGE) {
+        gated(function (state) {
+            var savable = pageBarSavableUrl(sender.url);
+            var saved = null;
+            var item = savable ? pageBarFindSaved(state.raw.bookmarks, sender.url) : null;
+            if (item) {
+                saved = pageBarSavedView(item, state.raw.folders, sender.url);
+                pageBarGrant(sender.tab.id, saved.id);
+            }
+            reply({ ok: true, savable: savable, saved: saved });
+        });
+        return true;
+    }
+
+    if (type === PAGE_BAR_SAVE_PAGE) {
+        // The address and title are the sender's. Nothing in the request is read.
+        var saveUrl = sender.url;
+        var saveTitle = sender.tab.title;
+        gated(function () {
+            if (!pageBarSavableUrl(saveUrl)) {
+                reply({ ok: false, reason: "unsupported" });
+                return;
+            }
+            if (!pageBarAllowWrite(sender.tab.id)) {
+                reply({ ok: false, reason: "limit" });
+                return;
+            }
+            return pageBarWrite(function (data) {
+                var existing = pageBarFindSaved(data.bookmarks, saveUrl);
+                if (existing) {
+                    return { set: null, result: { ok: true, created: false, saved: pageBarSavedView(existing, data.folders, saveUrl) } };
+                }
+                var now = Date.now();
+                var last = data.lastFolder;
+                var folderId = typeof last === "string" && last && pageBarFolderExists({ folders: data.folders }, last) ? last : null;
+                var record = createBookmarkRecord(data.bookmarks, {
+                    name: pbCleanName(saveTitle) || getFullDomain(saveUrl),
+                    url: saveUrl,
+                    folderId: folderId
+                }, now);
+                data.bookmarks.push(record);
+                var set = { bookmarks: data.bookmarks };
+                set[SYNC_OUTBOX_KEY] = syncOutboxAdd(data.outbox, data.ack, { keys: ["bookmarks"] }, now);
+                return { set: set, result: { ok: true, created: true, saved: pageBarSavedView(record, data.folders, saveUrl) } };
+            }).then(function (result) {
+                if (result && result.saved) pageBarGrant(sender.tab.id, result.saved.id);
+                reply(result);
+            });
+        });
+        return true;
+    }
+
+    if (type === PAGE_BAR_UPDATE_SAVED) {
+        var updateId = request.id;
+        var hasName = request.name !== undefined;
+        var hasFolder = request.folderId !== undefined;
+        var updateName = hasName && typeof request.name === "string" ? pbCleanName(request.name) : "";
+        var updateFolder = hasFolder ? request.folderId : null;
+        if (!pageBarCleanId(updateId) || (!hasName && !hasFolder) || (hasName && !updateName) ||
+            (hasFolder && updateFolder !== null && !pageBarCleanId(updateFolder))) {
+            refuse();
+            return true;
+        }
+        gated(function () {
+            if (!pageBarAllowWrite(sender.tab.id)) {
+                reply({ ok: false, reason: "limit" });
+                return;
+            }
+            return pageBarWrite(function (data) {
+                var item = pageBarFindById(data.bookmarks, updateId);
+                if (!item || !pageBarMayEdit(sender, item)) return { set: null, result: { ok: false, reason: "gone" } };
+                if (hasFolder && updateFolder !== null && !pageBarFolderExists({ folders: data.folders }, updateFolder)) {
+                    return { set: null, result: { ok: false, reason: "folder" } };
+                }
+                var now = Date.now();
+                var fields = {};
+                if (hasName) fields.name = updateName;
+                if (hasFolder) fields.folderId = updateFolder;
+                var changed = applyBookmarkEdit(data.bookmarks, updateId, fields, now);
+                var set = { bookmarks: data.bookmarks };
+                set[SYNC_OUTBOX_KEY] = syncOutboxAdd(data.outbox, data.ack, { keys: ["bookmarks"] }, now);
+                if (hasFolder) set[PAGE_BAR_LAST_FOLDER_KEY] = updateFolder;
+                return { set: set, result: { ok: true, saved: pageBarSavedView(changed, data.folders, sender.url) } };
+            }).then(reply);
+        });
+        return true;
+    }
+
+    if (type === PAGE_BAR_REMOVE_SAVED) {
+        var removeId = request.id;
+        if (!pageBarCleanId(removeId)) {
+            refuse();
+            return true;
+        }
+        gated(function () {
+            if (!pageBarAllowWrite(sender.tab.id)) {
+                reply({ ok: false, reason: "limit" });
+                return;
+            }
+            return pageBarWrite(function (data) {
+                var item = pageBarFindById(data.bookmarks, removeId);
+                if (!item || !pageBarMayEdit(sender, item)) return { set: null, result: { ok: false, reason: "gone" } };
+                var now = Date.now();
+                removeBookmarkFromList(data.bookmarks, removeId, now);
+                var set = { bookmarks: data.bookmarks };
+                var links = normalizeLocalLinkMap(data.localLinks);
+                if (Object.prototype.hasOwnProperty.call(links, removeId)) {
+                    delete links[removeId];
+                    set[BOOKMARK_LOCAL_LINKS_STORAGE_KEY] = links;
+                }
+                set[SYNC_OUTBOX_KEY] = syncOutboxAdd(data.outbox, data.ack, { keys: ["bookmarks"], tombstones: { bookmarks: [removeId] } }, now);
+                return { set: set, result: { ok: true } };
+            }).then(function (result) {
+                if (result && result.ok) pageBarUngrant(sender.tab.id, removeId);
+                reply(result);
+            });
+        });
+        return true;
+    }
+
+    // Account emails are only ever sent by GET_ACCOUNTS, and not for Incognito tabs.
+    if (type === PAGE_BAR_GET_ACCOUNTS) {
+        if (sender.tab.incognito) {
+            reply({ ok: false, reason: "incognito" });
+            return true;
+        }
+        gated(function (state) {
+            return pageBarServiceList().then(function (services) {
+                reply({ ok: true, rev: pageBarAccountsRev(state.accounts), accounts: state.accounts, services: services });
+            });
+        });
+        return true;
+    }
+
+    if (type === PAGE_BAR_OPEN_ACCOUNT) {
+        if (sender.tab.incognito) {
+            reply({ ok: false, reason: "incognito" });
+            return true;
+        }
+        var accountWhere = request.where;
+        var accountService = request.service;
+        if (PAGE_BAR_OPEN_WHERE.indexOf(accountWhere) === -1 || typeof accountService !== "string") {
+            refuse();
+            return true;
+        }
+        gated(function (state) {
+            var url = "";
+            if (accountService === "add") {
+                url = ACV_ADD_ACCOUNT_URL;
+            } else {
+                var svc = null;
+                for (var s = 0; s < ACV_SERVICES.length; s++) {
+                    if (ACV_SERVICES[s].key === accountService) svc = ACV_SERVICES[s];
+                }
+                if (!svc || !Number.isInteger(request.index) || request.index < 0 || request.index >= state.accounts.length) {
+                    refuse();
+                    return;
+                }
+                if (request.rev !== pageBarAccountsRev(state.accounts)) {
+                    reply({ ok: false, reason: "changed" });
+                    return;
+                }
+                // The link is built from the stored email. A url in the request is never read.
+                url = acvServiceUrl(state.accounts[request.index].email, svc);
+            }
+            if (!isSafeNavigationUrl(url) || !pageBarAllowOpen(sender.tab.id, 1)) {
+                refuse();
+                return;
+            }
+            pageBarOpenTab(sender, url, accountWhere, pageBarNextIndex(sender), function (ok) {
+                if (ok) reply({ ok: true });
+                else fail();
+            });
+        });
+        return true;
+    }
+
     refuse();
     return true;
 }
@@ -719,6 +1130,7 @@ function pageBarAddListener(eventObject, listener) {
 
 pageBarAddListener(chrome.storage && chrome.storage.onChanged, pageBarOnStorageChanged);
 pageBarAddListener(chrome.tabs && chrome.tabs.onUpdated, pageBarOnTabUpdated);
+pageBarAddListener(chrome.tabs && chrome.tabs.onRemoved, pageBarOnTabRemoved);
 
 pageBarAddListener(chrome.tabs && chrome.tabs.onZoomChange, function (info) {
     if (!info || !Number.isInteger(info.tabId)) return;

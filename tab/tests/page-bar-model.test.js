@@ -176,3 +176,44 @@ assert('xhtml is allowed', show({ contentType: 'application/xhtml+xml' }) === tr
 assert('a content type with a charset is allowed', show({ contentType: 'Text/HTML; charset=utf-8' }) === true);
 assert('pdf, images and plain text are not', show({ contentType: 'application/pdf' }) === false && show({ contentType: 'image/png' }) === false && show({ contentType: 'text/plain' }) === false);
 assert('a missing content type or size is not allowed', show({ contentType: undefined }) === false && show({ width: undefined }) === false && context.pbShouldShow(null) === false);
+
+// Messages added for saving the page and the accounts popup
+const U = (code) => String.fromCharCode(code);
+assert('the new request types are recognised', ['GET_PAGE', 'SAVE_PAGE', 'UPDATE_SAVED', 'REMOVE_SAVED', 'GET_ACCOUNTS', 'OPEN_ACCOUNT'].every(t => context.isPageBarMessageType('PAGE_BAR_' + t)));
+assert('page changed is a push message, not a request', !context.isPageBarMessageType('PAGE_BAR_PAGE_CHANGED') && context.PAGE_BAR_PAGE_CHANGED === 'PAGE_BAR_PAGE_CHANGED');
+assert('the save limits and keys are defined', context.PAGE_BAR_MAX_SAVE_URL === 4096 && context.PAGE_BAR_LAST_FOLDER_KEY === 'pageBarLastFolderV1');
+
+// pbCleanName
+assert('a plain name stays the same', context.pbCleanName('My page') === 'My page');
+assert('a name is trimmed and spaces are collapsed', context.pbCleanName('  A   B \t C  ') === 'A B C');
+assert('line breaks become one space', context.pbCleanName('Line one' + U(10) + U(13) + U(10) + 'Line two') === 'Line one Line two');
+assert('control characters are removed', context.pbCleanName('A' + U(0) + 'B' + U(7) + 'C' + U(0x7F) + 'D' + U(0x85) + 'E') === 'ABCDE');
+assert('bidi override and isolate characters are removed', context.pbCleanName('a' + U(0x202A) + 'b' + U(0x202E) + 'c' + U(0x2066) + 'd' + U(0x2069) + 'e') === 'abcde');
+assert('a name of only control characters is empty', context.pbCleanName(U(0x202E) + U(1) + '  ' + U(0x2067)) === '');
+assert('a name is cut to 300 characters', context.pbCleanName('x'.repeat(500)).length === 300);
+assert('a cut name has no trailing space', context.pbCleanName('x'.repeat(299) + ' yyyy') === 'x'.repeat(299));
+assert('letters of other scripts are kept', context.pbCleanName('  éè 日本 ') === 'éè 日本');
+assert('a value that is not text gives an empty name', context.pbCleanName(undefined) === '' && context.pbCleanName(null) === '' && context.pbCleanName(5) === '' && context.pbCleanName({}) === '');
+
+// pbFolderPickList
+function pick(folders) { return JSON.stringify(context.pbFolderPickList(folders)); }
+assert('no folders gives only the top level', pick([]) === JSON.stringify([{ id: null, name: 'Bookmarks', depth: 0 }]) && pick(undefined) === pick([]));
+const pickModel = context.buildPageBarModel(raw);
+assert('folders come depth first in bar order with their depth',
+  pick(pickModel.folders) === JSON.stringify([
+    { id: null, name: 'Bookmarks', depth: 0 },
+    { id: 'f1', name: 'News', depth: 1 },
+    { id: 'f3', name: 'Deep', depth: 2 },
+    { id: 'f2', name: 'Work', depth: 1 }
+  ]));
+const deepFolders = [];
+for (let i = 0; i < 12; i++) deepFolders.push({ id: 'd' + i, name: 'D' + i, parentId: i === 0 ? null : 'd' + (i - 1) });
+const deepList = context.pbFolderPickList(deepFolders);
+assert('every folder is listed once and the depth stops at 8', deepList.length === 13 && deepList.every(f => f.depth <= 8) && deepList[12].depth === 8 && deepList[8].depth === 8 && deepList[7].depth === 7);
+assert('a loop in the folders does not hang and lists each folder at most once',
+  context.pbFolderPickList([{ id: 'la', name: 'A', parentId: 'lb' }, { id: 'lb', name: 'B', parentId: 'la' }, { id: 'ok', name: 'Fine', parentId: null }]).map(f => f.id).join() === ',ok');
+assert('a folder that is its own parent is shown at the top', context.pbFolderPickList([{ id: 's', name: 'Self', parentId: 's' }]).map(f => f.id).join() === ',s');
+assert('a folder whose parent does not exist is shown at the top', context.pbFolderPickList([{ id: 'o', name: 'Orphan', parentId: 'gone' }])[1].depth === 1);
+assert('junk entries are skipped', context.pbFolderPickList([null, 5, { name: 'No id' }, { id: '', name: 'Empty' }, { id: 'ok', name: 'Fine' }]).map(f => f.id).join() === ',ok');
+assert('a folder called __proto__ is just a folder', context.pbFolderPickList([{ id: '__proto__', name: 'P', parentId: null }, { id: 'c', name: 'C', parentId: '__proto__' }]).map(f => f.id + ':' + f.depth).join() === 'null:0,__proto__:1,c:2');
+assert('the pick list has only id, name and depth', context.pbFolderPickList([{ id: 'a', name: 'A', parentId: null, count: 3 }]).every(f => same(Object.keys(f).sort(), ['depth', 'id', 'name'])));

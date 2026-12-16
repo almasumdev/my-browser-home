@@ -11,16 +11,29 @@ var PAGE_BAR_OPEN_FOLDER = "PAGE_BAR_OPEN_FOLDER";
 var PAGE_BAR_OPEN_PANEL = "PAGE_BAR_OPEN_PANEL";
 var PAGE_BAR_HIDE_SITE = "PAGE_BAR_HIDE_SITE";
 var PAGE_BAR_TURN_OFF = "PAGE_BAR_TURN_OFF";
+var PAGE_BAR_GET_PAGE = "PAGE_BAR_GET_PAGE";
+var PAGE_BAR_SAVE_PAGE = "PAGE_BAR_SAVE_PAGE";
+var PAGE_BAR_UPDATE_SAVED = "PAGE_BAR_UPDATE_SAVED";
+var PAGE_BAR_REMOVE_SAVED = "PAGE_BAR_REMOVE_SAVED";
+var PAGE_BAR_GET_ACCOUNTS = "PAGE_BAR_GET_ACCOUNTS";
+var PAGE_BAR_OPEN_ACCOUNT = "PAGE_BAR_OPEN_ACCOUNT";
 // Service worker to tab.
 var PAGE_BAR_CHANGED = "PAGE_BAR_CHANGED";
 var PAGE_BAR_TOGGLE = "PAGE_BAR_TOGGLE";
 var PAGE_BAR_ZOOM = "PAGE_BAR_ZOOM";
+var PAGE_BAR_PAGE_CHANGED = "PAGE_BAR_PAGE_CHANGED";
 
 // Messages a content script may send. The service worker routes these to its page bar handler.
 var PAGE_BAR_REQUEST_TYPES = [
   PAGE_BAR_GET_MODEL, PAGE_BAR_GET_ICONS, PAGE_BAR_OPEN, PAGE_BAR_OPEN_FOLDER,
-  PAGE_BAR_OPEN_PANEL, PAGE_BAR_HIDE_SITE, PAGE_BAR_TURN_OFF
+  PAGE_BAR_OPEN_PANEL, PAGE_BAR_HIDE_SITE, PAGE_BAR_TURN_OFF,
+  PAGE_BAR_GET_PAGE, PAGE_BAR_SAVE_PAGE, PAGE_BAR_UPDATE_SAVED, PAGE_BAR_REMOVE_SAVED,
+  PAGE_BAR_GET_ACCOUNTS, PAGE_BAR_OPEN_ACCOUNT
 ];
+
+// Longest page address the bar saves, and where the last used folder is kept (storage.local).
+var PAGE_BAR_MAX_SAVE_URL = 4096;
+var PAGE_BAR_LAST_FOLDER_KEY = "pageBarLastFolderV1";
 
 // Values PAGE_BAR_OPEN accepts for "where".
 var PAGE_BAR_OPEN_WHERE = ["current", "new-bg", "new-fg", "window"];
@@ -120,4 +133,59 @@ function pbShouldShow(s) {
   if (!(s.width >= 480) || !(s.height >= 320)) return false;
   var type = typeof s.contentType === "string" ? s.contentType.split(";")[0].trim().toLowerCase() : "";
   return type === "text/html" || type === "application/xhtml+xml";
+}
+
+// ===== Names =====
+// A page title or a typed name made safe to store and show: line breaks become spaces, control
+// characters and bidi override characters are dropped, spaces are collapsed, at most 300 characters.
+var PAGE_BAR_MAX_CLEAN_NAME = 300;
+
+function pbCleanName(v) {
+  if (typeof v !== "string") return "";
+  return v
+    .replace(/[\t\n\r\f\v\u2028\u2029]+/g, " ")
+    .replace(/[\u0000-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, PAGE_BAR_MAX_CLEAN_NAME)
+    .trim();
+}
+
+// ===== Folder list for the save bubble =====
+var PAGE_BAR_MAX_PICK_DEPTH = 8;
+
+// folders is the model's folder list ({id, name, parentId}), in bar order. Returns
+// [{id: null, name: "Bookmarks", depth: 0}, {id, name, depth}, ...]: every folder once, depth first, each
+// level in the order it was given. Folders under the top level count as depth 1 and deeper levels as 2, 3,
+// and so on, shown at most at PAGE_BAR_MAX_PICK_DEPTH. A loop in the tree is left out.
+function pbFolderPickList(folders) {
+  var list = Array.isArray(folders) ? folders : [];
+  var known = Object.create(null);
+  var i;
+  for (i = 0; i < list.length; i++) {
+    if (list[i] && typeof list[i].id === "string" && list[i].id) known[list[i].id] = true;
+  }
+  var children = Object.create(null);
+  children[""] = [];
+  for (i = 0; i < list.length; i++) {
+    var folder = list[i];
+    if (!folder || typeof folder.id !== "string" || !folder.id) continue;
+    var parent = typeof folder.parentId === "string" && folder.parentId && known[folder.parentId] && folder.parentId !== folder.id ? folder.parentId : "";
+    if (!children[parent]) children[parent] = [];
+    children[parent].push(folder);
+  }
+  var out = [{ id: null, name: "Bookmarks", depth: 0 }];
+  var seen = Object.create(null);
+  function walk(parentId, depth) {
+    var kids = children[parentId] || [];
+    for (var k = 0; k < kids.length; k++) {
+      var id = kids[k].id;
+      if (seen[id]) continue;
+      seen[id] = true;
+      out.push({ id: id, name: typeof kids[k].name === "string" ? kids[k].name : "", depth: Math.min(depth, PAGE_BAR_MAX_PICK_DEPTH) });
+      walk(id, depth + 1);
+    }
+  }
+  walk("", 1);
+  return out;
 }

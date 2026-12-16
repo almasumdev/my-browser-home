@@ -1,6 +1,6 @@
 // Google accounts data layer: storage, normalising and the account chooser scan.
 // No top-level DOM access, so the new tab page and the side panel can both load it.
-var MAIL_STORAGE_KEY = "mailShortcuts";
+// Needs accounts-services.js (MAIL_STORAGE_KEY) loaded first.
 var pendingMailImageRequests = {};
 
 async function getMailShortcuts() {

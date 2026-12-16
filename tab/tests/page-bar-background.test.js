@@ -30,9 +30,9 @@ function folder(id, name, parentId, orderKey) {
 function createContext() {
   const log = {
     updated: [], created: [], windows: [], sent: [], panelOpen: [], fetched: [], queries: [], sessionSet: [],
-    panelOpenedSync: false, accessLevels: []
+    panelOpenedSync: false, accessLevels: [], localSets: []
   };
-  const listeners = { runtimeMessage: [], storageChanged: [], tabsUpdated: [], zoom: [], command: [] };
+  const listeners = { runtimeMessage: [], storageChanged: [], tabsUpdated: [], tabsRemoved: [], zoom: [], command: [] };
   const local = {
     bookmarks: [
       bm('b3', 'Third', 'https://third.example/c', null, 3000),
@@ -71,6 +71,7 @@ function createContext() {
         },
         set(items, cb) {
           const changes = {};
+          log.localSets.push(Object.keys(items));
           Object.keys(items).forEach(function (key) {
             changes[key] = { newValue: items[key] };
             local[key] = JSON.parse(JSON.stringify(items[key]));
@@ -101,6 +102,7 @@ function createContext() {
       sendMessage(tabId, message, options, cb) { log.sent.push({ tabId, message, options }); if (cb) cb(); },
       getZoom(tabId, cb) { cb(zoomFactor); },
       onUpdated: { addListener(fn) { listeners.tabsUpdated.push(fn); } },
+      onRemoved: { addListener(fn) { listeners.tabsRemoved.push(fn); } },
       onZoomChange: { addListener(fn) { listeners.zoom.push(fn); } }
     },
     windows: { create(info, cb) { log.windows.push(info); if (cb) cb({ id: 1 }); } },
@@ -194,7 +196,7 @@ function keysOf(value, found) {
   assert('exactly one onMessage listener', test.listeners.runtimeMessage.length === 1);
   assert('the service worker listens to storage, tab updates, zoom and commands',
     test.listeners.storageChanged.length === 1 && test.listeners.tabsUpdated.length === 1 &&
-    test.listeners.zoom.length === 1 && test.listeners.command.length === 1);
+    test.listeners.zoom.length === 1 && test.listeners.command.length === 1 && test.listeners.tabsRemoved.length === 1);
 
   // ----- GET_MODEL -----
   let res = await ask(test, { type: 'PAGE_BAR_GET_MODEL' }, sender());
@@ -218,7 +220,8 @@ function keysOf(value, found) {
   assert('an odd zoom becomes 1', res.zoom === 1);
 
   // ----- Senders -----
-  const types = ['PAGE_BAR_GET_MODEL', 'PAGE_BAR_GET_ICONS', 'PAGE_BAR_OPEN', 'PAGE_BAR_OPEN_FOLDER', 'PAGE_BAR_OPEN_PANEL', 'PAGE_BAR_HIDE_SITE', 'PAGE_BAR_TURN_OFF'];
+  const types = ['PAGE_BAR_GET_MODEL', 'PAGE_BAR_GET_ICONS', 'PAGE_BAR_OPEN', 'PAGE_BAR_OPEN_FOLDER', 'PAGE_BAR_OPEN_PANEL', 'PAGE_BAR_HIDE_SITE', 'PAGE_BAR_TURN_OFF',
+    'PAGE_BAR_GET_PAGE', 'PAGE_BAR_SAVE_PAGE', 'PAGE_BAR_UPDATE_SAVED', 'PAGE_BAR_REMOVE_SAVED', 'PAGE_BAR_GET_ACCOUNTS', 'PAGE_BAR_OPEN_ACCOUNT'];
   const refusedSenders = {
     'a frame that is not the top frame': sender({ frameId: 1 }),
     'no frame id': sender({ frameId: undefined }),
@@ -232,7 +235,7 @@ function keysOf(value, found) {
   const before = JSON.stringify(test.local);
   for (const label of Object.keys(refusedSenders)) {
     for (const type of types) {
-      const answer = await ask(test, { type, id: 'b1', where: 'current', ids: ['b1'] }, refusedSenders[label]);
+      const answer = await ask(test, { type, id: 'b1', name: 'X', where: 'current', ids: ['b1'], service: 'gmail', index: 0, rev: '1' }, refusedSenders[label]);
       if (!answer || answer.ok !== false) throw new Error('not refused: ' + type + ' from ' + label);
     }
     console.log('PASS ' + label + ' is refused for every message');
@@ -454,6 +457,334 @@ function keysOf(value, found) {
   test.listeners.command[0]('other-command', { id: 8 });
   test.listeners.command[0]('toggle-page-bar', undefined);
   assert('other commands and a missing tab do nothing', test.log.sent.length === 0);
+
+  // ----- Saving the page (v2) -----
+  {
+    const U = (code) => String.fromCharCode(code);
+    const shop = 'https://shop.example/item?id=7#reviews';
+    const pageTab = (url, title, id) => sender({ url, tab: { id: id || 3, index: 4, windowId: 9, title } });
+    const outboxOf = (t) => t.local._syncOutboxV1;
+
+    // GET_PAGE
+    const gp = createContext();
+    res = await ask(gp, { type: 'PAGE_BAR_GET_PAGE' }, pageTab('https://shop.example/item?id=7', 'Item'));
+    assert('GET_PAGE of an unsaved page is savable and not saved', res.ok === true && res.savable === true && res.saved === null);
+    res = await ask(gp, { type: 'PAGE_BAR_GET_PAGE' }, pageTab('https://u:pw@shop.example/', 'Item'));
+    assert('GET_PAGE of an address with a password is not savable', res.ok === true && res.savable === false && res.saved === null);
+    res = await ask(gp, { type: 'PAGE_BAR_GET_PAGE' }, pageTab('https://www.first.example/a?x=1#other', 'First'));
+    assert('GET_PAGE finds the saved page, hash ignored, and gives no address',
+      res.ok === true && res.savable === true && same(res.saved, { id: 'b1', name: 'First', folderId: null }) && !/first\.example/.test(JSON.stringify(res)));
+    assert('GET_PAGE writes nothing', gp.log.localSets.length === 0);
+
+    // SAVE_PAGE: address and title come from the sender
+    const sv = createContext();
+    const setsBefore = sv.log.localSets.length;
+    res = await ask(sv, { type: 'PAGE_BAR_SAVE_PAGE', url: 'https://evil.example/', title: 'Evil', name: 'Evil', folderId: 'f1' }, pageTab(shop, 'Item 7' + U(10) + '  Shop'));
+    assert('SAVE_PAGE creates a bookmark', res.ok === true && res.created === true && res.saved && typeof res.saved.id === 'string');
+    const made = sv.local.bookmarks[sv.local.bookmarks.length - 1];
+    assert('SAVE_PAGE uses the sender address (hash kept) and title, and ignores the request',
+      made.url === shop && made.name === 'Item 7 Shop' && made.folderId === null && sv.local.bookmarks.length === 9 &&
+      !JSON.stringify(sv.local.bookmarks).includes('evil.example'));
+    assert('SAVE_PAGE answers with id, name and folder, not the address', same(Object.keys(res.saved).sort(), ['folderId', 'id', 'name']) && res.saved.name === 'Item 7 Shop');
+    assert('SAVE_PAGE writes the bookmarks and the outbox in one set', sv.log.localSets.length === setsBefore + 1 &&
+      sv.log.localSets[setsBefore].indexOf('bookmarks') !== -1 && sv.log.localSets[setsBefore].indexOf('_syncOutboxV1') !== -1);
+    assert('SAVE_PAGE puts seq 1 and keys.bookmarks into the outbox', outboxOf(sv).seq === 1 && typeof outboxOf(sv).keys.bookmarks === 'number' && same(outboxOf(sv).tombstones, {}));
+    const savedId = res.saved.id;
+    res = await ask(sv, { type: 'PAGE_BAR_GET_PAGE' }, pageTab(shop, 'Item'));
+    assert('GET_PAGE sees the page just saved', res.saved && res.saved.id === savedId);
+    res = await ask(sv, { type: 'PAGE_BAR_GET_MODEL' }, sender());
+    assert('the model has the saved page', res.model.bookmarks.some(b => b.id === savedId));
+
+    // Duplicate
+    const writesBefore = sv.log.localSets.length;
+    res = await ask(sv, { type: 'PAGE_BAR_SAVE_PAGE' }, pageTab('https://shop.example/item?id=7#other', 'Item'));
+    assert('a second save of the same page (only the hash differs) writes nothing', res.ok === true && res.created === false &&
+      res.saved.id === savedId && sv.log.localSets.length === writesBefore && sv.local.bookmarks.length === 9);
+
+    // Refused addresses
+    res = await ask(sv, { type: 'PAGE_BAR_SAVE_PAGE' }, pageTab('https://user:secret@shop.example/x', 'X'));
+    assert('an address with a user name and password is refused as unsupported', res.ok === false && res.reason === 'unsupported');
+    res = await ask(sv, { type: 'PAGE_BAR_SAVE_PAGE' }, pageTab('https://user@shop.example/x', 'X'));
+    assert('an address with only a user name is refused', res.ok === false && res.reason === 'unsupported');
+    res = await ask(sv, { type: 'PAGE_BAR_SAVE_PAGE' }, pageTab('https://shop.example/' + 'a'.repeat(4090), 'X'));
+    assert('an address over 4096 characters is refused', res.ok === false && res.reason === 'unsupported');
+    res = await ask(sv, { type: 'PAGE_BAR_SAVE_PAGE' }, pageTab('https://shop.example/' + 'a'.repeat(4000), 'Long ok'));
+    assert('an address under the limit is saved', res.ok === true && res.created === true);
+    assert('refused saves wrote nothing more', sv.local.bookmarks.length === 10);
+
+    // Outbox: the seq grows until the pages acknowledge it
+    assert('a second change merges into the pending outbox with the next seq', outboxOf(sv).seq === 2 && typeof outboxOf(sv).keys.bookmarks === 'number');
+    sv.local._syncOutboxAckV1 = 2;
+    await ask(sv, { type: 'PAGE_BAR_SAVE_PAGE' }, pageTab('https://shop.example/three', 'Three'));
+    assert('after the pages acknowledged, the next change starts a fresh outbox with seq 3', outboxOf(sv).seq === 3);
+
+    // No title: the host is the name
+    res = await ask(sv, { type: 'PAGE_BAR_SAVE_PAGE' }, sender({ url: 'https://www.untitled.example/p', tab: { id: 3, index: 4, windowId: 9 } }));
+    assert('a page with no title is named by its host', res.ok === true && res.saved.name === 'untitled.example');
+
+    // A missing bookmarks key
+    const empty = createContext();
+    delete empty.local.bookmarks;
+    delete empty.local.bookmarkFolders;
+    res = await ask(empty, { type: 'PAGE_BAR_SAVE_PAGE' }, pageTab(shop, 'Item'));
+    assert('with no bookmarks key the save stores a list of one', res.ok === true && Array.isArray(empty.local.bookmarks) && empty.local.bookmarks.length === 1 && empty.local.bookmarks[0].url === shop);
+
+    // Not allowed when the bar is off or hidden here
+    const off = createContext();
+    await ask(off, { type: 'PAGE_BAR_HIDE_SITE' }, sender({ url: 'https://shop.example/home' }));
+    const hiddenBefore = JSON.stringify(off.local.bookmarks);
+    res = await ask(off, { type: 'PAGE_BAR_SAVE_PAGE' }, pageTab(shop, 'Item'));
+    assert('a site where the bar is hidden cannot save', res.ok === false && JSON.stringify(off.local.bookmarks) === hiddenBefore && !('_syncOutboxV1' in off.local));
+    res = await ask(off, { type: 'PAGE_BAR_GET_PAGE' }, pageTab(shop, 'Item'));
+    assert('a site where the bar is hidden gets no page answer', res.ok === false);
+    await ask(off, { type: 'PAGE_BAR_TURN_OFF' }, sender());
+    res = await ask(off, { type: 'PAGE_BAR_SAVE_PAGE' }, pageTab('https://other.example/', 'Other'));
+    assert('a turned off bar cannot save', res.ok === false && JSON.stringify(off.local.bookmarks) === hiddenBefore);
+    res = await ask(off, { type: 'PAGE_BAR_REMOVE_SAVED', id: 'b1' }, pageTab('https://www.first.example/a?x=1', 'First'));
+    assert('a turned off bar cannot remove', res.ok === false && off.local.bookmarks.some(b => b.id === 'b1'));
+
+    // UPDATE_SAVED
+    const up = createContext();
+    res = await ask(up, { type: 'PAGE_BAR_UPDATE_SAVED', id: 'b4', name: 'Hacked' }, pageTab('https://stranger.example/', 'S', 4));
+    assert('UPDATE of an id the tab was not told about, for another address, is refused', res.ok === false && res.reason === 'gone' && up.log.localSets.length === 0);
+    res = await ask(up, { type: 'PAGE_BAR_UPDATE_SAVED', id: 'missing', name: 'x' }, pageTab('https://stranger.example/', 'S', 4));
+    assert('UPDATE of a missing id says gone', res.ok === false && res.reason === 'gone');
+    res = await ask(up, { type: 'PAGE_BAR_UPDATE_SAVED', id: 'b4', name: 'Fine' }, pageTab('https://news.example/#section', 'N', 4));
+    assert('UPDATE is allowed when the bookmark is for the address of the tab', res.ok === true && up.local.bookmarks.find(b => b.id === 'b4').name === 'Fine');
+    await ask(up, { type: 'PAGE_BAR_GET_PAGE' }, pageTab('https://www.first.example/a?x=1', 'First', 5));
+    res = await ask(up, { type: 'PAGE_BAR_UPDATE_SAVED', id: 'b1', name: 'Renamed' }, pageTab('https://spa.example/next-view', 'Next', 5));
+    assert('UPDATE is allowed for an id the tab was told about, even after its address changed', res.ok === true && up.local.bookmarks.find(b => b.id === 'b1').name === 'Renamed');
+    res = await ask(up, { type: 'PAGE_BAR_UPDATE_SAVED', id: 'b1', name: 'Again' }, pageTab('https://spa.example/next-view', 'Next', 6));
+    assert('another tab does not share that permission', res.ok === false && res.reason === 'gone' && up.local.bookmarks.find(b => b.id === 'b1').name === 'Renamed');
+    assert('UPDATE puts a change into the outbox in the same set', up.log.localSets.every(keys => keys.indexOf('bookmarks') !== -1 && keys.indexOf('_syncOutboxV1') !== -1) && outboxOf(up).seq === 2);
+
+    // Cleaning the name
+    res = await ask(up, { type: 'PAGE_BAR_UPDATE_SAVED', id: 'b1', name: 'My' + U(7) + ' Page' + U(0x202E) + U(10) + '  Two' + U(0x2066) }, pageTab('https://www.first.example/a?x=1', 'F', 5));
+    assert('control and bidi characters and extra spaces are cleaned from a name', res.ok === true && res.saved.name === 'My Page Two' && up.local.bookmarks.find(b => b.id === 'b1').name === 'My Page Two');
+    res = await ask(up, { type: 'PAGE_BAR_UPDATE_SAVED', id: 'b1', name: 'n'.repeat(500) }, pageTab('https://www.first.example/a?x=1', 'F', 5));
+    assert('a long name is cut to 300 characters', res.ok === true && up.local.bookmarks.find(b => b.id === 'b1').name.length === 300);
+    const beforeEmpty = up.log.localSets.length;
+    res = await ask(up, { type: 'PAGE_BAR_UPDATE_SAVED', id: 'b1', name: U(0x202E) + U(1) + '   ' }, pageTab('https://www.first.example/a?x=1', 'F', 5));
+    assert('a name that is empty after cleaning is refused', res.ok === false && up.log.localSets.length === beforeEmpty);
+    res = await ask(up, { type: 'PAGE_BAR_UPDATE_SAVED', id: 'b1', name: 5 }, pageTab('https://www.first.example/a?x=1', 'F', 5));
+    assert('a name that is not text is refused', res.ok === false && up.log.localSets.length === beforeEmpty);
+    res = await ask(up, { type: 'PAGE_BAR_UPDATE_SAVED', id: 'b1' }, pageTab('https://www.first.example/a?x=1', 'F', 5));
+    assert('an update with nothing to change is refused', res.ok === false && up.log.localSets.length === beforeEmpty);
+    res = await ask(up, { type: 'PAGE_BAR_UPDATE_SAVED', id: 'x'.repeat(101), name: 'x' }, pageTab('https://www.first.example/a?x=1', 'F', 5));
+    assert('an id over 100 characters is refused', res.ok === false && up.log.localSets.length === beforeEmpty);
+
+    // Folders
+    res = await ask(up, { type: 'PAGE_BAR_UPDATE_SAVED', id: 'b1', folderId: 'nope' }, pageTab('https://www.first.example/a?x=1', 'F', 5));
+    assert('an unknown folder is refused and nothing changes', res.ok === false && up.local.bookmarks.find(b => b.id === 'b1').folderId === null && !('pageBarLastFolderV1' in up.local));
+    res = await ask(up, { type: 'PAGE_BAR_UPDATE_SAVED', id: 'b1', folderId: 'f3' }, pageTab('https://www.first.example/a?x=1', 'F', 5));
+    assert('a known folder moves the bookmark and is remembered', res.ok === true && res.saved.folderId === 'f3' &&
+      up.local.bookmarks.find(b => b.id === 'b1').folderId === 'f3' && up.local.pageBarLastFolderV1 === 'f3');
+    res = await ask(up, { type: 'PAGE_BAR_SAVE_PAGE' }, pageTab('https://fresh.example/page', 'Fresh', 5));
+    assert('the next new bookmark goes into the last used folder', res.ok === true && res.saved.folderId === 'f3' && up.local.bookmarks.find(b => b.id === res.saved.id).folderId === 'f3');
+    res = await ask(up, { type: 'PAGE_BAR_UPDATE_SAVED', id: 'b1', folderId: null }, pageTab('https://www.first.example/a?x=1', 'F', 5));
+    assert('folder null moves the bookmark to the top', res.ok === true && res.saved.folderId === null && up.local.pageBarLastFolderV1 === null);
+    up.local.pageBarLastFolderV1 = 'deleted-folder';
+    res = await ask(up, { type: 'PAGE_BAR_SAVE_PAGE' }, pageTab('https://fresh2.example/page', 'Fresh2', 5));
+    assert('a last folder that no longer exists is not used', res.ok === true && res.saved.folderId === null);
+
+    // REMOVE_SAVED
+    const rm = createContext();
+    res = await ask(rm, { type: 'PAGE_BAR_REMOVE_SAVED', id: 'b2' }, pageTab('https://stranger.example/', 'S', 4));
+    assert('REMOVE of an id for another address is refused', res.ok === false && res.reason === 'gone' && rm.log.localSets.length === 0);
+    res = await ask(rm, { type: 'PAGE_BAR_REMOVE_SAVED', id: 'b2' }, pageTab('https://second.example/b', 'Second', 4));
+    assert('REMOVE deletes the bookmark', res.ok === true && !rm.local.bookmarks.some(b => b.id === 'b2') && rm.local.bookmarks.length === 7);
+    assert('REMOVE writes a tombstone for the id in the outbox', outboxOf(rm).seq === 1 && typeof outboxOf(rm).tombstones.bookmarks.b2 === 'number' && typeof outboxOf(rm).keys.bookmarks === 'number');
+    assert('REMOVE drops the local link of that bookmark in the same set', !('b2' in rm.local._bookmarkLocalLinks) &&
+      rm.log.localSets.length === 1 && rm.log.localSets[0].indexOf('_bookmarkLocalLinks') !== -1 && rm.log.localSets[0].indexOf('bookmarks') !== -1);
+    res = await ask(rm, { type: 'PAGE_BAR_REMOVE_SAVED', id: 'b2' }, pageTab('https://second.example/b', 'Second', 4));
+    assert('removing it again says gone', res.ok === false && res.reason === 'gone');
+    res = await ask(rm, { type: 'PAGE_BAR_REMOVE_SAVED', id: 5 }, pageTab('https://second.example/b', 'Second', 4));
+    assert('REMOVE with an id that is not text is refused', res.ok === false);
+    // Save, remove, save again
+    res = await ask(rm, { type: 'PAGE_BAR_SAVE_PAGE' }, pageTab(shop, 'Item'));
+    const firstId = res.saved.id;
+    res = await ask(rm, { type: 'PAGE_BAR_REMOVE_SAVED', id: firstId }, pageTab(shop, 'Item'));
+    assert('a page saved just now can be removed by its tab', res.ok === true && !rm.local.bookmarks.some(b => b.id === firstId));
+    res = await ask(rm, { type: 'PAGE_BAR_SAVE_PAGE' }, pageTab(shop, 'Item'));
+    assert('after a remove the page can be saved again', res.ok === true && res.created === true && res.saved.id !== firstId);
+
+    // Tab closed: the permission goes
+    const gone = createContext();
+    await ask(gone, { type: 'PAGE_BAR_GET_PAGE' }, pageTab('https://www.first.example/a?x=1', 'First', 8));
+    gone.listeners.tabsRemoved[0](8);
+    res = await ask(gone, { type: 'PAGE_BAR_UPDATE_SAVED', id: 'b1', name: 'After close' }, pageTab('https://elsewhere.example/', 'E', 8));
+    assert('a closed tab loses what it was told about', res.ok === false && res.reason === 'gone');
+
+    // Write limit
+    const wl = createContext();
+    let okWrites = 0;
+    for (let i = 0; i < 20; i++) {
+      const answer = await ask(wl, { type: 'PAGE_BAR_SAVE_PAGE' }, pageTab('https://many.example/p' + i, 'P' + i, 77));
+      if (answer.ok === true && answer.created === true) okWrites++;
+    }
+    assert('20 writes in a minute from one tab are allowed', okWrites === 20 && wl.local.bookmarks.length === 28);
+    res = await ask(wl, { type: 'PAGE_BAR_SAVE_PAGE' }, pageTab('https://many.example/p20', 'P20', 77));
+    assert('the 21st write is refused with the reason limit', res.ok === false && res.reason === 'limit' && wl.local.bookmarks.length === 28);
+    res = await ask(wl, { type: 'PAGE_BAR_UPDATE_SAVED', id: 'b1', name: 'x' }, pageTab('https://www.first.example/a?x=1', 'F', 77));
+    assert('edits and removes share that limit', res.ok === false && res.reason === 'limit');
+    res = await ask(wl, { type: 'PAGE_BAR_SAVE_PAGE' }, pageTab('https://many.example/p20', 'P20', 78));
+    assert('another tab has its own write limit', res.ok === true && res.created === true);
+
+    // Writes are one after another
+    const queue = createContext();
+    const both = await Promise.all([
+      ask(queue, { type: 'PAGE_BAR_SAVE_PAGE' }, pageTab('https://q.example/1', 'Q1', 40)),
+      ask(queue, { type: 'PAGE_BAR_SAVE_PAGE' }, pageTab('https://q.example/2', 'Q2', 41))
+    ]);
+    assert('two saves at once both land', both[0].created === true && both[1].created === true && queue.local.bookmarks.length === 10 && outboxOf(queue).seq === 2);
+  }
+
+  // ----- The page of a tab changed -----
+  {
+    const pc = createContext();
+    pc.listeners.tabsUpdated[0](3, { url: 'https://spa.example/a' }, { url: 'https://spa.example/a' });
+    pc.listeners.tabsUpdated[0](3, { url: 'https://spa.example/b' }, { url: 'https://spa.example/b' });
+    assert('nothing is sent before the wait', pc.log.sent.length === 0);
+    pc.runTimers();
+    assert('quick address changes of one tab send one page changed message to the top frame',
+      same(pc.log.sent, [{ tabId: 3, message: { type: 'PAGE_BAR_PAGE_CHANGED' }, options: { frameId: 0 } }]));
+    pc.log.sent.length = 0;
+    pc.listeners.tabsUpdated[0](4, { url: 'chrome://settings/' }, { url: 'chrome://settings/' });
+    pc.listeners.tabsUpdated[0](4, { title: 'New title' }, { url: 'https://spa.example/a' });
+    pc.runTimers();
+    assert('other addresses and other changes send nothing', pc.log.sent.length === 0);
+    pc.listeners.tabsUpdated[0](6, { url: 'https://spa.example/c' }, { url: 'https://spa.example/c' });
+    pc.listeners.tabsRemoved[0](6);
+    pc.runTimers();
+    assert('a closed tab gets no message', pc.log.sent.length === 0);
+  }
+
+  // ----- Accounts -----
+  {
+    const U = (code) => String.fromCharCode(code);
+    const PNG_AVATAR = 'data:image/png;base64,AAAAAAAA';
+    const accounts = [
+      { name: 'Ann Lee', email: 'ann@example.com', image: PNG_AVATAR },
+      { name: 'Bob', email: 'bob@example.com', image: 'https://lh3.googleusercontent.com/a' },
+      { name: 'Vector', email: 'svg@example.com', image: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=' },
+      { name: 'No address sign', email: 'broken' },
+      { name: 'Spaced', email: 'a b@example.com' },
+      { name: 'Bidi', email: 'x' + U(0x202E) + '@example.com' },
+      { name: 'Twin', email: 'ann@example.com' },
+      null, 5
+    ];
+    const ac = createContext();
+    ac.local.mailShortcuts = JSON.parse(JSON.stringify(accounts));
+
+    // The model has only what the avatar needs
+    res = await ask(ac, { type: 'PAGE_BAR_GET_MODEL' }, sender());
+    assert('the full model has the first account as initials, colour and picture',
+      res.account && res.account.initials === 'AL' && res.account.color === ac.context.stableColorFor('ann@example.com') && res.account.image === PNG_AVATAR &&
+      same(Object.keys(res.account).sort(), ['color', 'image', 'initials']));
+    assert('the model answer has no account name and no email', !/ann@example|Ann Lee|bob@example/.test(JSON.stringify(res)));
+    res = await ask(ac, { type: 'PAGE_BAR_GET_MODEL', lite: true }, sender());
+    assert('the lite answer has no account', !('account' in res) && !('model' in res));
+    res = await ask(ac, { type: 'PAGE_BAR_GET_MODEL' }, sender({ tab: { id: 3, index: 4, windowId: 9, incognito: true } }));
+    assert('an Incognito tab gets no account', res.ok === true && !!res.model && !('account' in res));
+    res = await ask(createContext(), { type: 'PAGE_BAR_GET_MODEL' }, sender());
+    assert('with no accounts stored the answer has no account', res.ok === true && !('account' in res));
+
+    // GET_ACCOUNTS
+    res = await ask(ac, { type: 'PAGE_BAR_GET_ACCOUNTS' }, sender({ tab: { id: 3, index: 4, windowId: 9, incognito: true } }));
+    assert('GET_ACCOUNTS in Incognito is refused with a reason and no emails', res.ok === false && res.reason === 'incognito' && !/@/.test(JSON.stringify(res)));
+    res = await ask(ac, { type: 'PAGE_BAR_GET_ACCOUNTS' }, sender());
+    assert('GET_ACCOUNTS gives the plain accounts only', res.ok === true && res.accounts.length === 3 &&
+      same(res.accounts.map(a => a.email), ['ann@example.com', 'bob@example.com', 'svg@example.com']) &&
+      same(res.accounts.map(a => a.index), [0, 1, 2]));
+    assert('GET_ACCOUNTS accounts have name, initials, colour and a picture or ""',
+      res.accounts[0].name === 'Ann Lee' && res.accounts[0].initials === 'AL' && res.accounts[0].color === ac.context.stableColorFor('ann@example.com') &&
+      same(Object.keys(res.accounts[0]).sort(), ['color', 'email', 'image', 'index', 'initials', 'name']));
+    assert('only a raster data URL picture is passed (https and SVG are not)', res.accounts[0].image === PNG_AVATAR && res.accounts[1].image === '' && res.accounts[2].image === '');
+    assert('GET_ACCOUNTS gives the seven services with an icon or ""', res.services.length === 7 &&
+      same(res.services.map(s => s.key), ['gmail', 'drive', 'meet', 'docs', 'sheets', 'gemini', 'cloud']) &&
+      res.services.every(s => typeof s.title === 'string' && s.title && typeof s.icon === 'string' && (s.icon === '' || /^data:image\/png;base64,/.test(s.icon))) &&
+      res.services.find(s => s.key === 'docs').icon.indexOf('data:image/png;base64,') === 0 && !('targetUrl' in res.services[0]) && !('url' in res.services[0]));
+    assert('the rev is a hex string of the emails', /^[0-9a-f]+$/.test(res.rev));
+    const rev = res.rev;
+    const many = createContext();
+    many.local.mailShortcuts = Array.from({ length: 30 }, (_, i) => ({ name: 'N' + i, email: 'user' + i + '@example.com' }));
+    res = await ask(many, { type: 'PAGE_BAR_GET_ACCOUNTS' }, sender());
+    assert('at most 20 accounts are given', res.ok === true && res.accounts.length === 20);
+    res = await ask(createContext(), { type: 'PAGE_BAR_GET_ACCOUNTS' }, sender());
+    assert('no stored accounts is an empty list', res.ok === true && res.accounts.length === 0 && typeof res.rev === 'string');
+    const offAcc = createContext();
+    offAcc.local.mailShortcuts = JSON.parse(JSON.stringify(accounts));
+    await ask(offAcc, { type: 'PAGE_BAR_TURN_OFF' }, sender());
+    res = await ask(offAcc, { type: 'PAGE_BAR_GET_ACCOUNTS' }, sender());
+    assert('a turned off bar gets no accounts', res.ok === false && !/@/.test(JSON.stringify(res)));
+
+    // OPEN_ACCOUNT
+    const op = createContext();
+    op.local.mailShortcuts = JSON.parse(JSON.stringify(accounts));
+    const accRes = await ask(op, { type: 'PAGE_BAR_GET_ACCOUNTS' }, sender());
+    assert('same accounts, same rev', accRes.rev === rev);
+    const chooser = (email, target) => 'https://accounts.google.com/AccountChooser?Email=' + encodeURIComponent(email) + '&continue=' + target;
+    res = await ask(op, { type: 'PAGE_BAR_OPEN_ACCOUNT', service: 'gmail', index: 0, rev, where: 'current' }, sender());
+    assert('OPEN_ACCOUNT current updates the sender tab with the account chooser link',
+      res.ok === true && same(op.log.updated, [{ tabId: 3, url: chooser('ann@example.com', 'https://mail.google.com') }]));
+    res = await ask(op, { type: 'PAGE_BAR_OPEN_ACCOUNT', service: 'drive', index: 1, rev, where: 'new-bg' }, sender());
+    assert('OPEN_ACCOUNT new-bg opens an inactive tab next to the current one',
+      res.ok === true && same(op.log.created[0], { url: chooser('bob@example.com', 'https://drive.google.com/drive/my-drive'), active: false, openerTabId: 3, windowId: 9, index: 5 }));
+    res = await ask(op, { type: 'PAGE_BAR_OPEN_ACCOUNT', service: 'cloud', index: 0, rev, where: 'new-fg' }, sender());
+    assert('OPEN_ACCOUNT new-fg opens an active tab', res.ok === true && op.log.created[1].active === true);
+    res = await ask(op, { type: 'PAGE_BAR_OPEN_ACCOUNT', service: 'gmail', index: 0, rev, where: 'window' }, sender());
+    assert('OPEN_ACCOUNT window opens a window', res.ok === true && op.log.windows.length === 1 && op.log.windows[0].incognito === false);
+    const opened = op.log.updated.length + op.log.created.length + op.log.windows.length;
+    res = await ask(op, { type: 'PAGE_BAR_OPEN_ACCOUNT', service: 'gmail', index: 0, rev: 'abc', where: 'current' }, sender());
+    assert('a wrong rev answers changed and opens nothing', res.ok === false && res.reason === 'changed' && op.log.updated.length + op.log.created.length + op.log.windows.length === opened);
+    res = await ask(op, { type: 'PAGE_BAR_OPEN_ACCOUNT', service: 'gmail', index: 0, where: 'current' }, sender());
+    assert('a missing rev answers changed', res.ok === false && res.reason === 'changed');
+    const bad = [
+      { service: 'youtube', index: 0, rev, where: 'current' },
+      { service: 'constructor', index: 0, rev, where: 'current' },
+      { service: 5, index: 0, rev, where: 'current' },
+      { service: 'gmail', index: 3, rev, where: 'current' },
+      { service: 'gmail', index: -1, rev, where: 'current' },
+      { service: 'gmail', index: '0', rev, where: 'current' },
+      { service: 'gmail', index: 0.5, rev, where: 'current' },
+      { service: 'gmail', index: 0, rev, where: 'sideways' },
+      { service: 'gmail', index: 0, rev }
+    ];
+    for (const request of bad) {
+      res = await ask(op, Object.assign({ type: 'PAGE_BAR_OPEN_ACCOUNT' }, request), sender());
+      if (res.ok !== false) throw new Error('not refused: ' + JSON.stringify(request));
+    }
+    assert('a bad service, index or place opens nothing', op.log.updated.length + op.log.created.length + op.log.windows.length === opened);
+    res = await ask(op, { type: 'PAGE_BAR_OPEN_ACCOUNT', service: 'gmail', index: 1, rev, where: 'current', url: 'https://evil.example/', email: 'evil@evil.example', targetUrl: 'https://evil.example/' }, sender());
+    assert('a url or email in the request is ignored', res.ok === true && op.log.updated[1].url === chooser('bob@example.com', 'https://mail.google.com') && !/evil/.test(JSON.stringify(op.log)));
+    res = await ask(op, { type: 'PAGE_BAR_OPEN_ACCOUNT', service: 'add', where: 'new-fg', url: 'https://evil.example/' }, sender());
+    assert('add opens the add account page and nothing from the request', res.ok === true && op.log.created[2].url === op.context.ACV_ADD_ACCOUNT_URL && op.log.created[2].active === true);
+    res = await ask(op, { type: 'PAGE_BAR_OPEN_ACCOUNT', service: 'gmail', index: 0, rev, where: 'current' }, sender({ tab: { id: 3, index: 4, windowId: 9, incognito: true } }));
+    assert('OPEN_ACCOUNT in Incognito is refused', res.ok === false && res.reason === 'incognito');
+    res = await ask(op, { type: 'PAGE_BAR_OPEN_ACCOUNT', service: 'add', where: 'new-fg' }, sender({ tab: { id: 3, index: 4, windowId: 9, incognito: true } }));
+    assert('add in Incognito is refused too', res.ok === false && res.reason === 'incognito');
+
+    // A change of the stored accounts reaches the tabs and the next answer
+    op.log.sent.length = 0;
+    op.chrome.storage.local.set({ mailShortcuts: [{ name: 'Cy', email: 'cy@example.com' }] });
+    op.runTimers();
+    assert('a change of the accounts tells the open tabs', op.log.sent.length === 2 && op.log.sent.every(s => s.message.type === 'PAGE_BAR_CHANGED'));
+    res = await ask(op, { type: 'PAGE_BAR_GET_ACCOUNTS' }, sender());
+    assert('the next answer has the new accounts and a new rev', res.accounts.length === 1 && res.accounts[0].email === 'cy@example.com' && res.rev !== rev);
+    res = await ask(op, { type: 'PAGE_BAR_OPEN_ACCOUNT', service: 'gmail', index: 0, rev, where: 'current' }, sender());
+    assert('the old rev no longer opens anything', res.ok === false && res.reason === 'changed');
+
+    // The open limit is shared with the bar's bookmarks
+    const lim = createContext();
+    lim.local.mailShortcuts = [{ name: 'Cy', email: 'cy@example.com' }];
+    const limRes = await ask(lim, { type: 'PAGE_BAR_GET_ACCOUNTS' }, sender());
+    let allowed = 0;
+    for (let i = 0; i < 121; i++) {
+      const answer = await ask(lim, { type: 'PAGE_BAR_OPEN_ACCOUNT', service: 'gmail', index: 0, rev: limRes.rev, where: 'new-bg' }, sender());
+      if (answer.ok === true) allowed++;
+    }
+    assert('account opens count toward the 120 opens in 10 seconds', allowed === 120 && lim.log.created.length === 120);
+  }
 
   // ----- Old Chrome: missing APIs do not stop the worker -----
   const bare = {
