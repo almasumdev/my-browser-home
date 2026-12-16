@@ -1,0 +1,163 @@
+// Sync outbox. Loaded by pages and the service worker. No work at load time.
+//
+// Dirty flags and tombstones live in localStorage, which the service worker cannot
+// reach. When the worker changes bookmarks it writes the change here instead, in
+// the same chrome.storage.local set() as the data. Pages apply it to localStorage
+// (tombstones and dirty flags) before every merge, then sync as usual.
+//
+// The worker only writes SYNC_OUTBOX_KEY. Pages only write SYNC_OUTBOX_ACK_KEY.
+// Shape: { seq, keys: { bookmarks: at }, tombstones: { bookmarks: { id: at } } }
+
+var SYNC_OUTBOX_KEY = "_syncOutboxV1";
+var SYNC_OUTBOX_ACK_KEY = "_syncOutboxAckV1";
+var SYNC_OUTBOX_COLLECTIONS = ["shortcuts", "bookmarks", "bookmarkFolders"];
+var SYNC_OUTBOX_MAX_ID_LENGTH = 100;
+var SYNC_OUTBOX_MAX_IDS = 5000;
+
+var syncOutboxDrainPromise = null;
+
+function syncOutboxIsStamp(value) {
+    return typeof value === "number" && isFinite(value) && value > 0;
+}
+
+function syncOutboxIsId(id) {
+    return typeof id === "string" && id.length > 0 && id.length <= SYNC_OUTBOX_MAX_ID_LENGTH && id !== "__proto__";
+}
+
+// Keeps the newest SYNC_OUTBOX_MAX_IDS ids of one collection. Returns a new map.
+function syncOutboxCapIds(map) {
+    var ids = Object.keys(map);
+    if (ids.length <= SYNC_OUTBOX_MAX_IDS) return map;
+    ids.sort(function (a, b) { return map[b] - map[a]; });
+    var capped = {};
+    for (var i = 0; i < SYNC_OUTBOX_MAX_IDS; i++) capped[ids[i]] = map[ids[i]];
+    return capped;
+}
+
+// Returns a cleaned copy of an outbox, or null when it has no usable seq.
+function syncOutboxClean(outbox) {
+    if (!outbox || typeof outbox !== "object") return null;
+    if (typeof outbox.seq !== "number" || !isFinite(outbox.seq) || outbox.seq < 1 || Math.floor(outbox.seq) !== outbox.seq) return null;
+    var cleaned = { seq: outbox.seq, keys: {}, tombstones: {} };
+    var keys = outbox.keys && typeof outbox.keys === "object" ? outbox.keys : {};
+    var tombstones = outbox.tombstones && typeof outbox.tombstones === "object" ? outbox.tombstones : {};
+    for (var i = 0; i < SYNC_OUTBOX_COLLECTIONS.length; i++) {
+        var coll = SYNC_OUTBOX_COLLECTIONS[i];
+        if (Object.prototype.hasOwnProperty.call(keys, coll) && syncOutboxIsStamp(keys[coll])) cleaned.keys[coll] = keys[coll];
+        var source = Object.prototype.hasOwnProperty.call(tombstones, coll) ? tombstones[coll] : null;
+        if (!source || typeof source !== "object") continue;
+        var map = {};
+        var ids = Object.keys(source);
+        for (var j = 0; j < ids.length; j++) {
+            if (syncOutboxIsId(ids[j]) && syncOutboxIsStamp(source[ids[j]])) map[ids[j]] = source[ids[j]];
+        }
+        map = syncOutboxCapIds(map);
+        if (Object.keys(map).length > 0) cleaned.tombstones[coll] = map;
+    }
+    return cleaned;
+}
+
+function syncOutboxAckNumber(ack) {
+    return typeof ack === "number" && isFinite(ack) && ack > 0 ? ack : 0;
+}
+
+// Pure. Returns a new outbox with `change` added: { keys: [...], tombstones: { coll: [ids] } }.
+// A missing outbox, or one the pages already acknowledged, starts fresh.
+function syncOutboxAdd(outbox, ack, change, now) {
+    var ackNumber = syncOutboxAckNumber(ack);
+    var stamp = syncOutboxIsStamp(now) ? now : Date.now();
+    var current = syncOutboxClean(outbox);
+    var next;
+    if (!current || current.seq <= ackNumber) {
+        var oldSeq = outbox && typeof outbox === "object" && typeof outbox.seq === "number" && isFinite(outbox.seq) ? outbox.seq : 0;
+        next = { seq: Math.max(oldSeq, ackNumber) + 1, keys: {}, tombstones: {} };
+    } else {
+        next = current;
+        next.seq = current.seq + 1;
+    }
+    change = change && typeof change === "object" ? change : {};
+    var keys = Array.isArray(change.keys) ? change.keys : [];
+    for (var i = 0; i < keys.length; i++) {
+        if (SYNC_OUTBOX_COLLECTIONS.indexOf(keys[i]) === -1) continue;
+        next.keys[keys[i]] = Math.max(next.keys[keys[i]] || 0, stamp);
+    }
+    var tombstones = change.tombstones && typeof change.tombstones === "object" ? change.tombstones : {};
+    for (var c = 0; c < SYNC_OUTBOX_COLLECTIONS.length; c++) {
+        var coll = SYNC_OUTBOX_COLLECTIONS[c];
+        var ids = Object.prototype.hasOwnProperty.call(tombstones, coll) ? tombstones[coll] : null;
+        if (!Array.isArray(ids)) continue;
+        var map = next.tombstones[coll] || {};
+        for (var j = 0; j < ids.length; j++) {
+            if (!syncOutboxIsId(ids[j])) continue;
+            map[ids[j]] = Math.max(map[ids[j]] || 0, stamp);
+        }
+        map = syncOutboxCapIds(map);
+        if (Object.keys(map).length > 0) next.tombstones[coll] = map;
+    }
+    return next;
+}
+
+// Pure. A cleaned copy of the outbox when it is newer than ack, else null.
+function syncOutboxPending(outbox, ack) {
+    var cleaned = syncOutboxClean(outbox);
+    if (!cleaned) return null;
+    if (cleaned.seq <= syncOutboxAckNumber(ack)) return null;
+    return cleaned;
+}
+
+function syncOutboxStorageGet(keys) {
+    return new Promise(function (resolve, reject) {
+        chrome.storage.local.get(keys, function (items) {
+            if (chrome.runtime && chrome.runtime.lastError) reject(new Error(chrome.runtime.lastError.message));
+            else resolve(items || {});
+        });
+    });
+}
+
+function syncOutboxStorageSet(items) {
+    return new Promise(function (resolve, reject) {
+        chrome.storage.local.set(items, function () {
+            if (chrome.runtime && chrome.runtime.lastError) reject(new Error(chrome.runtime.lastError.message));
+            else resolve();
+        });
+    });
+}
+
+// Pages only. Applies a pending outbox to localStorage (tombstones, then dirty
+// flags), then writes the ack. Resolves true when something was applied, false
+// when there was nothing to do (or no localStorage, as in the service worker).
+// One run at a time. Safe to repeat: a failed run is applied again next time.
+function drainSyncOutbox() {
+    if (typeof localStorage === "undefined") return Promise.resolve(false);
+    if (typeof chrome === "undefined" || !chrome.storage || !chrome.storage.local) return Promise.resolve(false);
+    if (syncOutboxDrainPromise) return syncOutboxDrainPromise;
+    syncOutboxDrainPromise = (async function () {
+        try {
+            var stored = await syncOutboxStorageGet([SYNC_OUTBOX_KEY, SYNC_OUTBOX_ACK_KEY]);
+            var pending = syncOutboxPending(stored[SYNC_OUTBOX_KEY], stored[SYNC_OUTBOX_ACK_KEY]);
+            if (!pending) return false;
+            var coll;
+            for (var c = 0; c < SYNC_OUTBOX_COLLECTIONS.length; c++) {
+                coll = SYNC_OUTBOX_COLLECTIONS[c];
+                var map = pending.tombstones[coll];
+                if (!map) continue;
+                for (var id in map) {
+                    if (Object.prototype.hasOwnProperty.call(map, id)) addDeletedSyncTombstones(coll, [id], map[id]);
+                }
+            }
+            for (var key in pending.keys) {
+                if (Object.prototype.hasOwnProperty.call(pending.keys, key)) markSyncDirty(key);
+            }
+            var ackItems = {};
+            ackItems[SYNC_OUTBOX_ACK_KEY] = pending.seq;
+            await syncOutboxStorageSet(ackItems);
+            return true;
+        } catch (e) {
+            return false;
+        }
+    })().then(function (result) {
+        syncOutboxDrainPromise = null;
+        return result;
+    });
+    return syncOutboxDrainPromise;
+}

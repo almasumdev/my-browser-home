@@ -7,6 +7,10 @@ async function initSync() {
         syncId = currentUser.uid;
         docPath = "users/" + syncId + "/data/main";
     }
+    // Changes the service worker saved (bookmark bar button) while no page was open.
+    if (typeof drainSyncOutbox === "function") {
+        try { await drainSyncOutbox(); } catch (e) {}
+    }
     syncInitialized = true;
     if (typeof updateSyncUI === "function") updateSyncUI(currentUser);
     if (currentUser && hasDirtySyncState()) autoSync({ reason: "resume-pending" });
@@ -16,6 +20,9 @@ async function initSync() {
 
 async function buildSyncMergeState(remoteSnapshot, source) {
     source = source || "sync";
+    if (typeof drainSyncOutbox === "function") {
+        try { await drainSyncOutbox(); } catch (e) {}
+    }
     var localShortcuts = (await syncGet("shortcuts")) || [];
     var localBookmarks = (await syncGet("bookmarks")) || [];
     var localFolders = (await syncGet("bookmarkFolders")) || [];
@@ -377,6 +384,11 @@ var _SYNCED_KEYS = ["shortcuts", "bookmarks", "bookmarkFolders", "customBg"];
 if (chrome && chrome.storage && chrome.storage.onChanged) {
     chrome.storage.onChanged.addListener(function (changes, areaName) {
         if (areaName !== "local") return;
+        if (typeof SYNC_OUTBOX_KEY !== "undefined" && typeof drainSyncOutbox === "function" && changes && changes[SYNC_OUTBOX_KEY]) {
+            drainSyncOutbox().then(function (applied) {
+                if (applied) autoSync();
+            });
+        }
         var refreshDetail = buildStorageSyncUiRefreshDetail(changes);
         if (!hasSyncUiRefresh(refreshDetail)) return;
         _pendingOnChangedRefresh = mergeSyncUiRefreshDetail(_pendingOnChangedRefresh, refreshDetail);

@@ -289,6 +289,9 @@ function queuePendingRemoteDoc(data, uid, revision, reason) {
 
 async function applyRemoteDocData(d, source) {
     source = source || "pull";
+    if (typeof drainSyncOutbox === "function") {
+        try { await drainSyncOutbox(); } catch (e) {}
+    }
     if (!d) {
         lastSeenRemoteRevision = null;
         logSyncEvent(source, "empty", { docPath: docPath });

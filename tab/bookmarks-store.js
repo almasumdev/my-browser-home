@@ -327,22 +327,97 @@ function countFolderBookmarks(folderId, folders, bookmarks) {
     return count;
 }
 
+// Bookmarks in list whose link matches url (the fragment is ignored). Pure, returns an array.
+function matchBookmarksByUrl(list, url) {
+    var wanted = typeof normalizeFaviconUrl === "function" ? normalizeFaviconUrl(url) : String(url || "");
+    if (!wanted || !Array.isArray(list)) return [];
+    var matches = [];
+    for (var i = 0; i < list.length; i++) {
+        if (!list[i] || !list[i].url) continue;
+        var candidate = typeof normalizeFaviconUrl === "function" ? normalizeFaviconUrl(list[i].url) : String(list[i].url);
+        if (candidate === wanted) matches.push(list[i]);
+    }
+    return matches;
+}
+
 // Bookmarks whose link matches url (the fragment is ignored). Resolves to an array.
 async function findBookmarksByUrl(url) {
     var wanted = typeof normalizeFaviconUrl === "function" ? normalizeFaviconUrl(url) : String(url || "");
     if (!wanted) return [];
     var all = await getBookmarks();
     if (!Array.isArray(all)) return [];
-    var matches = [];
-    for (var i = 0; i < all.length; i++) {
-        if (!all[i] || !all[i].url) continue;
-        var candidate = typeof normalizeFaviconUrl === "function" ? normalizeFaviconUrl(all[i].url) : String(all[i].url);
-        if (candidate === wanted) matches.push(all[i]);
-    }
-    return matches;
+    return matchBookmarksByUrl(all, url);
 }
 
 // === Add, edit ===
+
+// Builds a new bookmark record for the list `all` (not added to it). Pure apart
+// from the id. `fields` is { name, url, folderId }; the caller validates them.
+function createBookmarkRecord(all, fields, now) {
+    var folderId = fields.folderId || null;
+    return {
+        id: crypto.randomUUID(), name: fields.name, url: fields.url,
+        folderId: folderId,
+        orderKey: getNextScopedOrderKey(all, "folderId", folderId),
+        position: 0,
+        updatedAt: now
+    };
+}
+
+// Applies an edit to the bookmark with this id inside `all`, in place. Fields left
+// undefined keep their value; a name or link that is empty after trimming is
+// ignored. Returns the item, or null when the id is not in the list. The caller
+// validates the values first.
+function applyBookmarkEdit(all, id, fields, now) {
+    if (!Array.isArray(all)) return null;
+    fields = fields || {};
+    var existing = null;
+    for (var i = 0; i < all.length; i++) {
+        if (all[i] && all[i].id === id) {
+            existing = all[i];
+            break;
+        }
+    }
+    if (!existing) return null;
+
+    if (fields.name !== undefined) {
+        var name = String(fields.name).trim();
+        if (name) existing.name = name;
+    }
+    if (fields.url !== undefined) {
+        var url = String(fields.url).trim();
+        if (url) existing.url = url;
+    }
+    existing.updatedAt = now;
+    if (fields.folderId !== undefined) {
+        var parentId = fields.folderId || null;
+        var oldParentId = existing.folderId || null;
+        if (oldParentId !== parentId) {
+            existing.folderId = parentId;
+            existing.orderKey = getNextScopedOrderKey(all, "folderId", parentId);
+            normalizeScopedItems(all, "folderId", [oldParentId, parentId], now);
+        }
+    }
+    return existing;
+}
+
+// Removes the bookmark with this id from `all`, in place, and renumbers its old
+// folder. Returns { removed, index, scope }, or null when it is not in the list.
+function removeBookmarkFromList(all, id, now) {
+    if (!Array.isArray(all) || !id) return null;
+    var index = -1;
+    for (var i = 0; i < all.length; i++) {
+        if (all[i] && all[i].id === id) {
+            index = i;
+            break;
+        }
+    }
+    if (index === -1) return null;
+    var removed = all.splice(index, 1)[0];
+    var scope = removed.folderId || null;
+    normalizeScopedItems(all, "folderId", scope, now);
+    return { removed: removed, index: index, scope: scope };
+}
 
 // Adds a bookmark locally only. The returned handle commits (marks dirty) after
 // the undo window; handle.undo() removes it again and writes a tombstone.
@@ -360,13 +435,7 @@ async function addBookmark(opts) {
 
     var all = await getBookmarks();
     if (!Array.isArray(all)) all = [];
-    var created = {
-        id: crypto.randomUUID(), name: name, url: url,
-        folderId: folderId,
-        orderKey: getNextScopedOrderKey(all, "folderId", folderId),
-        position: 0,
-        updatedAt: Date.now()
-    };
+    var created = createBookmarkRecord(all, { name: name, url: url, folderId: folderId }, Date.now());
     all.push(created);
     await setBookmarksLocalOnly(all);
     if (localUrl) await setBookmarkLocalLink(created.id, localUrl);
@@ -480,16 +549,7 @@ async function updateBookmark(bookmarkId, fields) {
     assertSafeSavedLinks(url, localUrl);
 
     var parentId = fields.folderId !== undefined ? (fields.folderId || null) : (existing.folderId || null);
-    var now = Date.now();
-    var oldParentId = existing.folderId || null;
-    existing.name = name;
-    existing.url = url;
-    existing.updatedAt = now;
-    if ((existing.folderId || null) !== parentId) {
-        existing.folderId = parentId;
-        existing.orderKey = getNextScopedOrderKey(all, "folderId", parentId);
-        normalizeScopedItems(all, "folderId", [oldParentId, parentId], now);
-    }
+    applyBookmarkEdit(all, existing.id, { name: name, url: url, folderId: parentId }, Date.now());
 
     await setBookmarks(all);
     if (fields.localUrl !== undefined) await setBookmarkLocalLink(existing.id, localUrl);
@@ -506,19 +566,12 @@ async function softDeleteBookmark(bookmarkId) {
     var all = await getBookmarks();
     if (!Array.isArray(all)) all = [];
 
-    var index = -1;
-    for (var i = 0; i < all.length; i++) {
-        if (all[i] && all[i].id === bookmarkId) {
-            index = i;
-            break;
-        }
-    }
-    if (index === -1) return null;
+    var plan = removeBookmarkFromList(all, bookmarkId, Date.now());
+    if (!plan) return null;
 
-    var removed = all.splice(index, 1)[0];
-    var snapshot = cloneBookmarkStoreValue(removed);
-    var scope = removed.folderId || null;
-    normalizeScopedItems(all, "folderId", scope, Date.now());
+    var index = plan.index;
+    var snapshot = cloneBookmarkStoreValue(plan.removed);
+    var scope = plan.scope;
     await setBookmarksLocalOnly(all);
 
     var handle = beginDeferredSyncChange({
