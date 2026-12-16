@@ -1,5 +1,5 @@
 /*
- * Folder, "N more" and options menus of the bar on web pages.
+ * Folder, "N more" and options menus of the bar on web pages, and its popup surfaces (accounts).
  * Ported from tab/scripts/bookmarks-bar.js (renderBarMenuContent, openBarMenu, reconcileBarMenu),
  * drawn inside the bar's closed shadow root. Needs tab/glass/icons.js (gIcon).
  *
@@ -7,6 +7,9 @@
  * the icons and hands them in through ctx. Nothing here runs at load time. Text is always set with
  * textContent, never as html (bookmark and folder names go through pbLabel, as data-t). Every click
  * handler asks ctx.guard() first: it is false when the page hid or moved the bar's host.
+ *
+ * A surface (openSurface) is a popup that the caller fills: it gets the same placing, outside click, Esc and
+ * key guard handling as a menu, and its content is built by the caller with the same rules.
  */
 
 var PB_MENU_PAGE = 120;       // items drawn per chunk, so a folder with thousands of bookmarks opens fast
@@ -58,7 +61,7 @@ function pbCreateMenus(ctx) {
   // ===== Open and close =====
   // root: { type: "folder", id } for a folder chip, { type: "more" } for the "N more" chip.
   function open(root, trigger, byKeyboard) {
-    close(false);
+    close(false, "replace");
     var menu = {
       type: root.type,
       rootId: root.id || null,
@@ -83,7 +86,7 @@ function pbCreateMenus(ctx) {
 
   // items: [{ label, onSelect }]. Used by the "..." button.
   function openOptions(trigger, items, byKeyboard) {
-    close(false);
+    close(false, "replace");
     var menu = {
       type: "options",
       rootId: null,
@@ -107,6 +110,38 @@ function pbCreateMenus(ctx) {
     return true;
   }
 
+  // spec: { type, label, role: "dialog" | "menu", width, build(el, api), onKey(e, active), onClose(reason) }.
+  // build fills el (it holds no user text as text nodes, see pbLabel). api: { close(restore, reason), place() }.
+  // onKey returns true or false when it handled the key, anything else lets the menu keys go on.
+  // onClose gets "escape", "outside", "done", "replace" or "hide".
+  function openSurface(trigger, spec, byKeyboard) {
+    close(false, "replace");
+    var menu = {
+      type: spec.type,
+      rootId: null,
+      path: [],
+      trigger: trigger,
+      el: pbEl("div", "pb-menu pb-pop pb-glass"),
+      scroll: null,
+      items: [],
+      rendered: 0,
+      returnTo: null,
+      align: "end",
+      surface: true,
+      width: spec.width || 280,
+      spec: spec
+    };
+    menu.el.setAttribute("role", spec.role === "menu" ? "menu" : "dialog");
+    menu.el.setAttribute("aria-label", spec.label || "");
+    current = menu;
+    spec.build(menu.el, {
+      close: function (restore, reason) { if (current === menu) close(restore, reason); },
+      place: function () { if (current === menu) place(menu); }
+    });
+    finishOpen(menu, byKeyboard);
+    return true;
+  }
+
   function finishOpen(menu, byKeyboard) {
     menu.trigger.setAttribute("aria-expanded", "true");
     ctx.wrap().appendChild(menu.el);
@@ -117,12 +152,16 @@ function pbCreateMenus(ctx) {
     ctx.onState();
   }
 
-  function close(restoreFocus) {
+  // reason: "escape", "outside", "done" (the default), "replace" or "hide". Only a surface reads it.
+  function close(restoreFocus, reason) {
     var menu = current;
     if (!menu) return;
     current = null;
     menu.el.remove();
     menu.trigger.setAttribute("aria-expanded", "false");
+    if (menu.spec && typeof menu.spec.onClose === "function") {
+      try { menu.spec.onClose(reason || "done"); } catch (e) {}
+    }
     if (restoreFocus && menu.trigger.isConnected) {
       try { menu.trigger.focus({ preventScroll: true }); } catch (e) {}
     }
@@ -134,10 +173,11 @@ function pbCreateMenus(ctx) {
     var ez = ctx.scale();
     var vp = ctx.viewport();
     var r = menu.trigger.getBoundingClientRect();
-    var width = Math.min(280, vp.w - PB_MENU_MARGIN * 2);
+    var width = Math.min(menu.width || 280, vp.w - PB_MENU_MARGIN * 2);
     var left = menu.align === "end" ? r.right / ez - width : r.left / ez;
     left = Math.max(PB_MENU_MARGIN, Math.min(left, vp.w - width - PB_MENU_MARGIN));
     var top = r.bottom / ez + 8;
+    if (menu.surface) menu.el.style.width = width + "px";
     menu.el.style.left = Math.round(left * 100) / 100 + "px";
     menu.el.style.top = Math.round(top * 100) / 100 + "px";
   }
@@ -400,9 +440,24 @@ function pbCreateMenus(ctx) {
   function handleKey(e, active) {
     var menu = current;
     if (!menu || !active || !menu.el.contains(active)) return false;
+    if (menu.spec && typeof menu.spec.onKey === "function") {
+      var used = menu.spec.onKey(e, active);
+      if (typeof used === "boolean") return used;
+    }
+    // In a text field only Escape is ours, the rest is typing.
+    if (active.tagName === "INPUT") {
+      if (e.key !== "Escape") return false;
+      close(true, "escape");
+      return true;
+    }
     if (e.ctrlKey || e.altKey || e.metaKey) return false;
     var list = buttons(menu);
     var idx = list.indexOf(active);
+    if (menu.surface && list.length > 0 && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+      var step = e.key === "ArrowRight" ? 1 : -1;
+      focusAt(menu, (idx + step + list.length) % list.length);
+      return true;
+    }
     switch (e.key) {
       case "ArrowDown":
         if (idx === list.length - 1 && menu.rendered < menu.items.length) {
@@ -432,8 +487,10 @@ function pbCreateMenus(ctx) {
         }
         return false;
       case "Escape":
+        close(true, "escape");
+        return true;
       case "Tab":
-        close(true);
+        close(true, "done");
         return true;
       default:
         return false;
@@ -445,7 +502,7 @@ function pbCreateMenus(ctx) {
   // removed on another computer moves the view up to the nearest folder that is still there.
   function reconcile() {
     var menu = current;
-    if (!menu || menu.type === "options") return;
+    if (!menu || menu.type === "options" || menu.surface) return;
     var trigger = null;
     if (menu.type === "folder") {
       if (!ctx.findFolder(menu.rootId)) {
@@ -490,8 +547,10 @@ function pbCreateMenus(ctx) {
   return {
     open: open,
     openOptions: openOptions,
+    openSurface: openSurface,
     close: close,
     isOpen: isOpen,
+    type: function () { return current ? current.type : null; },
     trigger: triggerOf,
     contains: contains,
     place: function () { if (current) place(current); },

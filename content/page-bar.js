@@ -7,6 +7,9 @@
  * can define a custom element name first and read its shadow root through attachInternals()). It is an
  * overlay that never pushes the page. It never reads chrome.storage and never sees a bookmark url or
  * host: the service worker sends ids, names and icons, and opens a bookmark from its id.
+ * The Google accounts popup is the one place account names and emails arrive (only when it opens, never
+ * in Incognito). They are drawn as generated content like bookmark names, and a service is opened by
+ * sending its key and the account's position, never a url.
  *
  * The closed shadow root is not a confidentiality boundary on its own. The page owns the host element,
  * so the bar also resets the host style (:host rules and inline), draws names as generated content
@@ -42,16 +45,20 @@
   var HIDE_MS = 600;          // the bar hides this long after the pointer leaves it
   var ABOVE_HIDE_MS = 4000;   // ... or this long when the pointer went up into the browser's tabs and stays there
   var ZONE_PX = 16;           // extra room around the bar that still counts as "on the bar"
-  var INSET = 8;
-  var BAR_H = 44;
-  var ITEMS_PAD = 8;          // horizontal padding of .pb-items (4 + 4)
+  var INSET = 0;              // the bar is flush with the top, like the new tab bar
+  var BAR_H = 48;
+  var ITEMS_PAD = 12;         // horizontal padding of .pb-items (4 + 8)
   var SEP_OUTER = 9;          // .pb-sep: 1px wide with 4px margins
   var CHIP_GAP = 2;
-  var MIN_CHIP_W = 34;        // an icon-only chip with its gap, the narrowest a chip gets
+  var MIN_CHIP_W = 38;        // an icon-only chip with its gap, the narrowest a chip gets
   var ICON_WAIT_MS = 1000;    // how long a site icon shimmers before the letter shows
   var ICON_BATCH = 4;
   var TOAST_MS = 3000;
   var ALIVE_MS = 2000;
+  var ACC_CACHE_MS = 60000;   // the accounts list is asked for again after this long
+  var ACC_MAX = 20;
+  var ACC_MAX_SERVICES = 12;
+  var ACC_IMAGE_MAX = 200000;
   var STOPPED_EVENTS = [
     "click", "dblclick", "auxclick", "mousedown", "mouseup", "pointerdown", "pointerup",
     "contextmenu", "wheel", "focusin", "focusout", "touchstart", "touchend",
@@ -84,13 +91,18 @@
   var above = false;          // the pointer left the page through the top and has not come back
   var lastTool = null;
   var loadStarted = false;
+  var accountInfo = null;     // { initials, color, image } for the round button, from the model answer. No name, no email.
+  var accCache = null;        // { at, data }: the last accounts answer, for ACC_CACHE_MS
+  var accToken = 0;           // changes when the accounts popup opens or closes, so late answers are dropped
+  var accView = null;         // the open accounts popup: { el, sub, body, add, token, data }
 
   var host = null;
   var shadow = null;
   var wrap = null;
   var bar = null;
   var itemsEl = null;
-  var panelBtn = null;
+  var saveBtn = null;
+  var accBtn = null;
   var optsBtn = null;
   var menus = null;
   var toastBox = null;
@@ -189,9 +201,12 @@
     if (observer) { try { observer.disconnect(); } catch (e) {} observer = null; }
     try { chrome.runtime.onMessage.removeListener(onRuntimeMessage); } catch (e) {}
     if (host) { try { host.remove(); } catch (e) {} }
-    host = shadow = wrap = bar = itemsEl = panelBtn = optsBtn = menus = toastBox = peekEl = null;
+    host = shadow = wrap = bar = itemsEl = saveBtn = accBtn = optsBtn = menus = toastBox = peekEl = null;
     prevFocus = null;
     model = null;
+    accountInfo = null;
+    accCache = null;
+    accView = null;
     revealWanted = null;
     favsById.clear();
     pendingFavs = [];
@@ -544,21 +559,42 @@
     bar.setAttribute("aria-label", "Bookmarks");
     bar.setAttribute("aria-orientation", "horizontal");
     itemsEl = pbEl("div", "pb-items");
-    var divider = pbEl("span", "pb-div");
-    divider.setAttribute("aria-hidden", "true");
 
-    panelBtn = pbEl("button", "pb-ibtn");
-    panelBtn.type = "button";
-    panelBtn.tabIndex = -1;
-    panelBtn.title = "Open the bookmarks panel";
-    panelBtn.setAttribute("aria-label", "Open the bookmarks panel");
-    panelBtn.appendChild(pbIcon("bookmark", 18));
-    panelBtn.addEventListener("mousedown", pbPreventDown);
-    panelBtn.addEventListener("click", function (e) {
+    saveBtn = pbEl("button", "pb-ibtn");
+    saveBtn.type = "button";
+    saveBtn.tabIndex = -1;
+    saveBtn.title = "Open the bookmarks panel";
+    saveBtn.setAttribute("aria-label", "Open the bookmarks panel");
+    saveBtn.appendChild(pbIcon("bookmark", 18));
+    saveBtn.addEventListener("mousedown", pbPreventDown);
+    saveBtn.addEventListener("click", function (e) {
       if (!e.isTrusted || !guard()) return;
       if (menus) menus.close(false);
       openPanel();
     });
+
+    // The accounts button is never built in Incognito: the popup shows account emails.
+    accBtn = null;
+    if (!isIncognito()) {
+      accBtn = pbEl("button", "pb-ibtn pb-acc-btn");
+      accBtn.type = "button";
+      accBtn.tabIndex = -1;
+      accBtn.title = "Google accounts";
+      accBtn.setAttribute("aria-label", "Google accounts");
+      accBtn.setAttribute("aria-haspopup", "dialog");
+      accBtn.setAttribute("aria-expanded", "false");
+      accBtn.addEventListener("mousedown", pbPreventDown);
+      var openAccounts = function (byKeyboard) {
+        if (menus.isOpen() && menus.trigger() === accBtn) { menus.close(false); return; }
+        openAccountsPopup(byKeyboard);
+      };
+      openers.set(accBtn, openAccounts);
+      accBtn.addEventListener("click", function (e) {
+        if (!e.isTrusted || !guard()) return;
+        openAccounts(e.detail === 0);
+      });
+      paintAccountBtn();
+    }
 
     optsBtn = pbEl("button", "pb-ibtn");
     optsBtn.type = "button";
@@ -571,9 +607,9 @@
     optsBtn.addEventListener("mousedown", pbPreventDown);
     var openOptions = function (byKeyboard) {
       if (menus.isOpen() && menus.trigger() === optsBtn) { menus.close(false); return; }
-      var items = [];
+      var items = [{ label: "Open side panel", onSelect: openPanel }];
       // Nothing is stored about a site visited in Incognito, so there is no "Hide on" there.
-      var incognito = !!(chrome.extension && chrome.extension.inIncognitoContext);
+      var incognito = isIncognito();
       if (siteName && !incognito) items.push({ label: "Hide on " + siteName, onSelect: hideSite });
       items.push({ label: "Turn off on all sites", onSelect: turnOff });
       menus.openOptions(optsBtn, items, byKeyboard);
@@ -585,8 +621,8 @@
     });
 
     bar.appendChild(itemsEl);
-    bar.appendChild(divider);
-    bar.appendChild(panelBtn);
+    bar.appendChild(saveBtn);
+    if (accBtn) bar.appendChild(accBtn);
     bar.appendChild(optsBtn);
     wrap.appendChild(bar);
     shadow.appendChild(wrap);
@@ -675,9 +711,11 @@
   }
 
   function unmountDom() {
-    if (menus) menus.close(false);
+    if (menus) menus.close(false, "hide");
     if (host) { try { host.remove(); } catch (e) {} }
-    host = shadow = wrap = bar = itemsEl = panelBtn = optsBtn = menus = toastBox = peekEl = null;
+    host = shadow = wrap = bar = itemsEl = saveBtn = accBtn = optsBtn = menus = toastBox = peekEl = null;
+    accCache = null;
+    accView = null;
     built = false;
     chipCache = [];
     emptyEl = sepEl = moreEl = null;
@@ -949,7 +987,7 @@
     if (menus.contains(t)) return;
     var trigger = menus.trigger();
     if (trigger && trigger.contains(t)) return;
-    menus.close(false);
+    menus.close(false, "outside");
   }
 
   // ===== Showing and hiding =====
@@ -982,7 +1020,7 @@
     cancelExit();
     cancelHide();
     visible = false;
-    if (menus) menus.close(false);
+    if (menus) menus.close(false, "hide");
     var inside = focusIsInside();
     if (wrap) wrap.removeAttribute("data-open");
     if (aliveTimer) { clearInterval(aliveTimer); aliveTimer = 0; }
@@ -1020,6 +1058,8 @@
   function disarm() {
     armed = false;
     revealWanted = null;
+    accountInfo = null;
+    accCache = null;
     cancelDwell();
     cancelExit();
     cancelHide();
@@ -1186,7 +1226,7 @@
 
   function onWindowPointerDown(e) {
     if (!e.isTrusted || !menus || !menus.isOpen()) return;
-    if (e.target !== host) menus.close(false);
+    if (e.target !== host) menus.close(false, "outside");
   }
 
   // ===== Keyboard =====
@@ -1239,9 +1279,355 @@
 
   // First Escape closes a menu, the next one hides the bar and gives the page its focus back.
   function escapeBar() {
-    if (menuOpen()) { menus.close(true); return; }
+    if (menuOpen()) { menus.close(true, "escape"); return; }
     if (mode === "auto") hide(true);
     else restoreFocus();
+  }
+
+  // ===== Google accounts =====
+  function isIncognito() {
+    try { return !!(chrome.extension && chrome.extension.inIncognitoContext); } catch (e) { return false; }
+  }
+
+  // A picture as a base64 data url of a raster type (never svg) and not too big. "" for anything else.
+  function rasterImage(src) {
+    if (typeof src !== "string" || src.length > ACC_IMAGE_MAX) return "";
+    return /^data:image\/(png|jpeg|gif|webp|x-icon);base64,[A-Za-z0-9+\/]+={0,2}$/.test(src) ? src : "";
+  }
+
+  function accountColor(value) {
+    return typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value) ? value : "#1d4ed8";
+  }
+
+  // What the model answer says about the first account: initials, a colour and maybe a picture.
+  function cleanAccountLook(raw) {
+    if (!raw || typeof raw !== "object" || typeof raw.initials !== "string" || !raw.initials) return null;
+    return { initials: raw.initials.slice(0, 3), color: accountColor(raw.color), image: rasterImage(raw.image) };
+  }
+
+  // The round avatar. The initials are generated content (data-t), like every name in the bar.
+  function buildAvatar(initials, color, image) {
+    var av = pbLabel("pb-av", initials);
+    av.setAttribute("aria-hidden", "true");
+    av.style.setProperty("--pb-av-bg", color);
+    if (image) {
+      var img = document.createElement("img");
+      img.alt = "";
+      img.draggable = false;
+      img.addEventListener("error", function () {
+        img.remove();
+        av.setAttribute("data-t", initials);
+      });
+      av.removeAttribute("data-t");
+      img.src = image;
+      av.appendChild(img);
+    }
+    return av;
+  }
+
+  // The account button shows the first account's avatar, or a user icon until there is one.
+  function paintAccountBtn() {
+    if (!accBtn) return;
+    var look = accountInfo;
+    accBtn.replaceChildren(look ? buildAvatar(look.initials, look.color, look.image) : pbIcon("user", 18));
+  }
+
+  // The reply of GET_ACCOUNTS cleaned, or null when it is not one.
+  function cleanAccountsReply(res) {
+    if (!res || res.ok !== true || typeof res.rev !== "string" || res.rev.length > 16) return null;
+    if (!Array.isArray(res.accounts) || !Array.isArray(res.services)) return null;
+    var services = [];
+    var i;
+    for (i = 0; i < res.services.length && services.length < ACC_MAX_SERVICES; i++) {
+      var s = res.services[i];
+      if (!s || typeof s.key !== "string" || !/^[a-z0-9]{1,20}$/.test(s.key) || typeof s.title !== "string" || !s.title) continue;
+      services.push({ key: s.key, title: cleanText(s.title, 30), icon: rasterImage(s.icon) });
+    }
+    if (services.length === 0) return null;
+    var accounts = [];
+    for (i = 0; i < res.accounts.length && accounts.length < ACC_MAX; i++) {
+      var a = res.accounts[i];
+      if (!a || !Number.isInteger(a.index) || a.index < 0 || a.index >= ACC_MAX) continue;
+      if (typeof a.email !== "string" || a.email.length < 3 || a.email.length > 320) continue;
+      accounts.push({
+        index: a.index,
+        name: cleanText(a.name, 300),
+        email: a.email,
+        initials: typeof a.initials === "string" && a.initials ? a.initials.slice(0, 3) : "?",
+        color: accountColor(a.color),
+        image: rasterImage(a.image)
+      });
+    }
+    return { rev: res.rev, accounts: accounts, services: services };
+  }
+
+  function accountsOpen(token) {
+    return !dead && token === accToken && !!menus && menus.type() === "accounts" && !!accView && accView.el.isConnected;
+  }
+
+  function openAccountsPopup(byKeyboard) {
+    if (!menus || !accBtn) return;
+    var token = ++accToken;
+    menus.openSurface(accBtn, {
+      type: "accounts",
+      label: "Google accounts",
+      role: "dialog",
+      width: 360,
+      build: function (el) {
+        accView = buildAccountsShell(el, token);
+        showAccounts(accView, false);
+      },
+      onKey: accountsKey,
+      onClose: function () {
+        if (token !== accToken) return;
+        accToken++;
+        accView = null;
+      }
+    }, byKeyboard);
+  }
+
+  function buildAccountsShell(el, token) {
+    var root = pbEl("div", "pb-acc");
+    var head = pbEl("div", "pb-acc-head");
+    var titles = pbEl("div", "pb-acc-titles");
+    titles.appendChild(pbEl("h2", "pb-acc-title", "Google accounts"));
+    var sub = pbEl("p", "pb-acc-sub");
+    titles.appendChild(sub);
+    var add = pbEl("button", "pb-btn pb-acc-add");
+    add.type = "button";
+    add.tabIndex = -1;
+    add.title = "Add account";
+    add.setAttribute("aria-label", "Add account");
+    add.appendChild(pbIcon("plus", 18));
+    add.addEventListener("mousedown", pbPreventDown);
+    add.addEventListener("click", function (e) {
+      if (!e.isTrusted || !guard()) return;
+      openAddAccount(token);
+    });
+    head.appendChild(titles);
+    head.appendChild(add);
+    var body = pbEl("div", "pb-scroll pb-acc-body");
+    root.appendChild(head);
+    root.appendChild(body);
+    el.appendChild(root);
+    return { el: el, sub: sub, body: body, add: add, token: token, data: null };
+  }
+
+  // Shows the cached list, or a skeleton while the service worker answers.
+  function showAccounts(view, force) {
+    if (!force && accCache && Date.now() - accCache.at < ACC_CACHE_MS) {
+      paintAccounts(view, accCache.data);
+      return;
+    }
+    paintSkeleton(view);
+    send({ type: PAGE_BAR_GET_ACCOUNTS }).then(function (res) {
+      if (!accountsOpen(view.token) || accView !== view) return;
+      var data = cleanAccountsReply(res);
+      if (!data) {
+        paintAccountsError(view);
+        return;
+      }
+      // An empty list is not kept: the person may sign in and look again right away.
+      accCache = data.accounts.length ? { at: Date.now(), data: data } : null;
+      paintAccounts(view, data);
+    });
+  }
+
+  // Replaces what the popup body shows. Focus that was inside it goes to the Add account button.
+  function setAccountsBody(view, nodes, busy) {
+    var had = !!(shadow && shadow.activeElement && view.el.contains(shadow.activeElement) && view.body.contains(shadow.activeElement));
+    view.body.replaceChildren.apply(view.body, nodes);
+    view.body.setAttribute("aria-busy", busy ? "true" : "false");
+    if (had) {
+      try { view.add.focus({ preventScroll: true }); } catch (e) {}
+    }
+  }
+
+  function paintSkeleton(view) {
+    view.sub.textContent = "";
+    var wrap = pbEl("div", "pb-acc-skel");
+    wrap.setAttribute("aria-hidden", "true");
+    for (var i = 0; i < 2; i++) {
+      var row = pbEl("div", "pb-acc-skel-row");
+      var top = pbEl("div", "pb-acc-top");
+      var info = pbEl("div", "pb-acc-info");
+      info.appendChild(pbEl("span", "pb-skel pb-acc-skel-bar pb-acc-skel-bar--a"));
+      info.appendChild(pbEl("span", "pb-skel pb-acc-skel-bar pb-acc-skel-bar--b"));
+      top.appendChild(pbEl("span", "pb-skel pb-acc-skel-av"));
+      top.appendChild(info);
+      row.appendChild(top);
+      var grid = pbEl("div", "pb-acc-svcs");
+      for (var j = 0; j < 7; j++) {
+        var cell = pbEl("span", "pb-acc-svc");
+        cell.appendChild(pbEl("span", "pb-skel pb-acc-skel-tile"));
+        cell.appendChild(pbEl("span", "pb-skel pb-acc-skel-label"));
+        grid.appendChild(cell);
+      }
+      row.appendChild(grid);
+      wrap.appendChild(row);
+    }
+    setAccountsBody(view, [wrap], true);
+  }
+
+  // buttons: [{ label, primary, onClick }]
+  function buildAccountsPanel(o) {
+    var box = pbEl("div", "pb-acc-panel");
+    box.setAttribute("role", "status");
+    var ico = pbEl("span", "pb-acc-panel-ico" + (o.error ? " pb-acc-panel-ico--err" : ""));
+    ico.appendChild(pbIcon(o.icon, 20));
+    box.appendChild(ico);
+    box.appendChild(pbEl("p", "pb-acc-panel-title", o.title));
+    box.appendChild(pbEl("p", "pb-acc-panel-text", o.text));
+    var row = pbEl("div", "pb-acc-panel-btns");
+    for (var i = 0; i < o.buttons.length; i++) {
+      (function (b) {
+        var btn = pbEl("button", "pb-btn" + (b.primary ? " pb-btn--primary" : ""), b.label);
+        btn.type = "button";
+        btn.tabIndex = -1;
+        btn.addEventListener("mousedown", pbPreventDown);
+        btn.addEventListener("click", function (e) {
+          if (!e.isTrusted || !guard()) return;
+          b.onClick();
+        });
+        row.appendChild(btn);
+      })(o.buttons[i]);
+    }
+    box.appendChild(row);
+    return box;
+  }
+
+  function paintAccountsError(view) {
+    view.sub.textContent = "";
+    view.data = null;
+    setAccountsBody(view, [buildAccountsPanel({
+      icon: "circle-alert",
+      error: true,
+      title: "Couldn't load your accounts.",
+      text: "Check your connection, then try again.",
+      buttons: [{ label: "Try again", primary: true, onClick: function () { if (accountsOpen(view.token)) showAccounts(view, true); } }]
+    })], false);
+  }
+
+  function paintAccounts(view, data) {
+    view.data = data;
+    var count = data.accounts.length;
+    if (count === 0) {
+      view.sub.textContent = "";
+      setAccountsBody(view, [buildAccountsPanel({
+        icon: "user",
+        title: "No Google accounts found.",
+        text: "Sign in to Google, then open a new tab to update this list.",
+        buttons: [{ label: "Sign in to Google", primary: true, onClick: function () { openAddAccount(view.token); } }]
+      })], false);
+      return;
+    }
+    view.sub.textContent = count + (count === 1 ? " account" : " accounts") + " in this browser";
+    var list = pbEl("ul", "pb-acc-list");
+    for (var i = 0; i < count; i++) list.appendChild(buildAccountRow(view, data, data.accounts[i]));
+    setAccountsBody(view, [list], false);
+  }
+
+  function buildAccountRow(view, data, acct) {
+    var li = pbEl("li", "pb-acc-row");
+    var top = pbEl("div", "pb-acc-top");
+    var info = pbEl("div", "pb-acc-info");
+    info.appendChild(pbLabel("pb-acc-name", acct.name || acct.email));
+    info.appendChild(pbLabel("pb-acc-email", acct.email));
+    top.appendChild(buildAvatar(acct.initials, acct.color, acct.image));
+    top.appendChild(info);
+    li.appendChild(top);
+    var grid = pbEl("div", "pb-acc-svcs");
+    for (var i = 0; i < data.services.length; i++) grid.appendChild(buildServiceButton(view, data, acct, data.services[i]));
+    li.appendChild(grid);
+    return li;
+  }
+
+  function buildServiceButton(view, data, acct, svc) {
+    var btn = pbEl("button", "pb-acc-svc");
+    btn.type = "button";
+    btn.tabIndex = -1;
+    btn.title = svc.title;
+    btn.setAttribute("aria-label", svc.title + ", " + acct.email);
+    var tile = pbEl("span", "pb-acc-tile");
+    if (svc.icon) {
+      var img = document.createElement("img");
+      img.className = "pb-acc-ico";
+      img.alt = "";
+      img.draggable = false;
+      img.addEventListener("error", function () {
+        tile.replaceChildren(pbEl("span", "pb-acc-letter", svc.title.charAt(0)));
+      });
+      img.src = svc.icon;
+      tile.appendChild(img);
+    } else {
+      tile.appendChild(pbEl("span", "pb-acc-letter", svc.title.charAt(0)));
+    }
+    btn.appendChild(tile);
+    btn.appendChild(pbEl("span", "pb-acc-label", svc.title));
+    btn.addEventListener("mousedown", pbPreventDown);
+    btn.addEventListener("click", function (e) {
+      if (!e.isTrusted || !guard()) return;
+      openAccountService(view, data, acct, svc, pbDisposition(e), e.detail === 0);
+    });
+    btn.addEventListener("auxclick", function (e) {
+      if (!e.isTrusted || e.button !== 1 || !guard()) return;
+      e.preventDefault();
+      openAccountService(view, data, acct, svc, "new-bg", false);
+    });
+    return btn;
+  }
+
+  // The service worker builds the link from the stored email. Only the service key, the account's
+  // position, the list's revision and where to open it go over.
+  function openAccountService(view, data, acct, svc, where, byKeyboard) {
+    send({ type: PAGE_BAR_OPEN_ACCOUNT, service: svc.key, index: acct.index, rev: data.rev, where: where }).then(function (res) {
+      if (dead) return;
+      if (res && res.ok === true) {
+        if (where === "current" && accountsOpen(view.token)) menus.close(byKeyboard, "done");
+        return;
+      }
+      if (res && res.reason === "changed") {
+        accCache = null;
+        showToast("Your accounts changed. Try again.");
+        if (accountsOpen(view.token) && accView === view) showAccounts(view, true);
+        return;
+      }
+      showToast("Couldn't open that. Try again.");
+    });
+  }
+
+  function openAddAccount(token) {
+    send({ type: PAGE_BAR_OPEN_ACCOUNT, service: "add", index: 0, rev: "", where: "new-fg" }).then(function (res) {
+      if (dead) return;
+      if (res && res.ok === true) {
+        if (accountsOpen(token)) menus.close(false, "done");
+        return;
+      }
+      showToast("Couldn't open that. Try again.");
+    });
+  }
+
+  // Up and down move between the head and the account rows, keeping the column. Anything else (and a
+  // popup with no rows) falls through to the menu's own keys.
+  function accountsKey(e, active) {
+    if ((e.key !== "ArrowDown" && e.key !== "ArrowUp") || e.ctrlKey || e.altKey || e.metaKey || !accView) return undefined;
+    var rowEls = accView.el.querySelectorAll(".pb-acc-row");
+    if (rowEls.length === 0) return undefined;
+    var rows = [[accView.add]];
+    for (var i = 0; i < rowEls.length; i++) rows.push(Array.prototype.slice.call(rowEls[i].querySelectorAll("button")));
+    var r = -1;
+    var c = -1;
+    for (var k = 0; k < rows.length && r === -1; k++) {
+      c = rows[k].indexOf(active);
+      if (c !== -1) r = k;
+    }
+    if (r === -1) return undefined;
+    var next = (r + (e.key === "ArrowDown" ? 1 : -1) + rows.length) % rows.length;
+    var target = rows[next][Math.min(c, rows[next].length - 1)];
+    if (!target) return undefined;
+    try { target.focus({ preventScroll: true }); } catch (err) {}
+    if (target.scrollIntoView) target.scrollIntoView({ block: "nearest" });
+    return true;
   }
 
   // ===== Toast and options =====
@@ -1330,6 +1716,8 @@
     asked.clear();
     iconCache.forEach(function (value, key) { if (!value) iconCache.delete(key); });
     model = cleanModel(res.model);
+    accountInfo = isIncognito() ? null : cleanAccountLook(res.account);
+    paintAccountBtn();
     indexModel();
     armed = true;
     applyZoom();
@@ -1404,6 +1792,7 @@
     if (dead || !sender || sender.id !== chrome.runtime.id || sender.tab) return false;
     if (!msg || typeof msg.type !== "string") return false;
     if (msg.type === PAGE_BAR_CHANGED) {
+      accCache = null;
       if (document.hidden) dirty = true;
       else load(false);
     } else if (msg.type === PAGE_BAR_ZOOM) {
