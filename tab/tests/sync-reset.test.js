@@ -383,6 +383,32 @@ function assert(label, condition) {
     }) && !typedDeletes.remoteWrites.some(function (write) {
         return write.path === 'users/u1/bookmarks/shared-id' && write.obj.deletedAt === typedDeleteTimestamp;
     }));
+
+    // One time copy of collections that are only in localStorage into chrome.storage.local.
+    const migrate = createSyncContext();
+    const area = { shortcuts: [{ id: 'kept-in-area' }] };
+    let areaSets = 0;
+    migrate.context.chrome.storage.local = {
+        get: function (keys, cb) {
+            const out = {};
+            keys.forEach(function (key) { if (area[key] !== undefined) out[key] = area[key]; });
+            cb(out);
+        },
+        set: function (items, cb) { areaSets++; Object.assign(area, JSON.parse(JSON.stringify(items))); cb(); }
+    };
+    migrate.localStorageData.bookmarks = JSON.stringify([{ id: 'ls-bookmark' }]);
+    migrate.localStorageData.bookmarkFolders = JSON.stringify([{ id: 'ls-folder' }]);
+    migrate.localStorageData.shortcuts = JSON.stringify([{ id: 'ls-shortcut' }]);
+    await migrate.context.initSync();
+    assert('initSync copies a bookmarks list that only localStorage has', ids(area.bookmarks) === 'ls-bookmark');
+    assert('initSync copies a folders list that only localStorage has', ids(area.bookmarkFolders) === 'ls-folder');
+    assert('initSync does not overwrite a collection chrome.storage.local already has', ids(area.shortcuts) === 'kept-in-area');
+    assert('the copy is one write', areaSets === 1);
+    const migrateAgain = createSyncContext();
+    migrateAgain.context.chrome.storage.local = migrate.context.chrome.storage.local;
+    migrateAgain.localStorageData.bookmarks = JSON.stringify([{ id: 'ls-other' }]);
+    await migrateAgain.context.initSync();
+    assert('a second run leaves the copied list alone', ids(area.bookmarks) === 'ls-bookmark' && areaSets === 1);
 })().catch(function (err) {
     console.error('FAIL ' + err.message);
     process.exit(1);

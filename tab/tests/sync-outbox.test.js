@@ -126,6 +126,12 @@ function createContext() {
   assert('add ignores unknown collections and keys', !bigAdd.tombstones.other && same(bigAdd.keys, { bookmarks: 50 }));
   const badIds = c.syncOutboxAdd(null, 0, { tombstones: { bookmarks: ['ok', '', 5, null, 'y'.repeat(101), '__proto__'] } }, 60);
   assert('add keeps only valid ids', same(badIds.tombstones, { bookmarks: { ok: 60 } }));
+  const protoIds = c.syncOutboxAdd(null, 0, { tombstones: { bookmarks: ['constructor', 'toString', 'hasOwnProperty'] } }, 70);
+  assert('ids named like Object members are kept', same(Object.keys(protoIds.tombstones.bookmarks).sort(), ['constructor', 'hasOwnProperty', 'toString']) && protoIds.tombstones.bookmarks.constructor === 70);
+  const protoAgain = c.syncOutboxAdd(protoIds, 0, { tombstones: { bookmarks: ['constructor'] } }, 80);
+  assert('such an id is updated and survives a clean copy', protoAgain.tombstones.bookmarks.constructor === 80 && protoAgain.tombstones.bookmarks.toString === 70);
+  const protoClean = c.syncOutboxPending({ seq: 1, keys: {}, tombstones: { bookmarks: JSON.parse('{"constructor":5,"valueOf":6}') } }, 0);
+  assert('pending keeps ids named like Object members', protoClean.tombstones.bookmarks.constructor === 5 && protoClean.tombstones.bookmarks.valueOf === 6);
 
   // === Drain ===
   const none = await c.drainSyncOutbox();

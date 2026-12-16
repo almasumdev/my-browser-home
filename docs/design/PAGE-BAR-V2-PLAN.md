@@ -133,8 +133,8 @@ Check: save new page, click again -> no duplicate; SPA navigation (YouTube) with
 1. No new handler reads `request.url`, `request.title` or any URL from the content script. URL/title only from `sender.url`/`sender.tab.title`; OPEN_ACCOUNT URL from stored email + `ACV_SERVICES`.
 2. Every new type behind `isPageBarSender`, `pageBarEnabledFor`, rate limits (opens and writes), and grant-or-URL-match for UPDATE/REMOVE.
 3. GET_MODEL never has an email or name; emails only in GET_ACCOUNTS; both refused in Incognito; accounts button not built there.
-4. Account names, emails, folder names, initials only as `data-t` generated content. Only text node is the name input value, cleared on close.
-5. Input-event guards registered at document_start before page scripts.
+4. Account names, emails, folder names, initials only as `data-t` generated content. Only text node is the name input value, cleared on close. The name field is a real input in the page's frame. The page it names can read or change what is typed there (selection APIs, execCommand). Event guards only reduce noise. Bookmark URLs, other bookmarks, folder names and account data are never exposed.
+5. Input-event guards registered at document_start before page scripts. They only reduce noise: the name field is readable by its own page (see 4).
 6. Every new click handler checks `isTrusted && guard()`.
 7. Avatar/icon data URLs raster only and size-capped in SW and content script.
 8. Pages write only the ack key, SW only the outbox; both under `TRUSTED_CONTEXTS`.

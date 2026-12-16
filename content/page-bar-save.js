@@ -8,9 +8,11 @@
  * sends { id, name? } or { id, folderId? } to change it, or { id } to remove it.
  *
  * The only user text on screen is the name input's value. It is a property of the input, not a text node, it is
- * set when the bubble opens and cleared when it closes, and the input events are stopped at the window in
- * content/page-bar.js (input, beforeinput, textInput, composition*, paste, copy, cut, select), so a page's
- * capture listeners never see what is typed. Folder names are drawn as generated content (pbLabel).
+ * set when the bubble opens and cleared when it closes. The name field is a real input in the page's frame.
+ * The page it names can read or change what is typed there (selection APIs, execCommand). Event guards only
+ * reduce noise: the input events are stopped at the window in content/page-bar.js (input, beforeinput,
+ * textInput, composition*, paste, copy, cut, select). Bookmark URLs, other bookmarks, folder names and account
+ * data are never exposed. Folder names are drawn as generated content (pbLabel).
  * Because those guards run first, this file does not listen for input events: it reads the value when it needs it.
  */
 

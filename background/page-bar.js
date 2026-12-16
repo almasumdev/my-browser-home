@@ -556,29 +556,46 @@ function pageBarNextIndex(sender) {
 // ===== Saving the page of a tab =====
 // Bookmark ids a tab was told about (GET_PAGE, SAVE_PAGE). The tab may edit or remove those even after
 // its address changed (single page apps). Anything else needs the bookmark's address to match the tab's.
-var pageBarGrants = new Map();
+// A grant belongs to the origin of the page that was told: when the tab goes to another origin the old ids
+// stop working there (a new page must not edit what an earlier page on that tab was told about).
+var pageBarGrants = new Map();   // tabId -> { origin, ids: [] }
 
-function pageBarGrant(tabId, id) {
-    if (typeof id !== "string" || !id) return;
-    var list = (pageBarGrants.get(tabId) || []).filter(function (known) { return known !== id; });
-    list.push(id);
-    while (list.length > PAGE_BAR_MAX_GRANTS) list.shift();
+// The origin of the sender's address, or "" when it has none.
+function pageBarSenderOrigin(sender) {
+    try {
+        var origin = new URL(sender.url).origin;
+        return typeof origin === "string" && origin !== "null" ? origin : "";
+    } catch (e) {
+        return "";
+    }
+}
+
+function pageBarGrant(sender, id) {
+    var origin = pageBarSenderOrigin(sender);
+    if (typeof id !== "string" || !id || !origin) return;
+    var tabId = sender.tab.id;
+    var entry = pageBarGrants.get(tabId);
+    var ids = entry && entry.origin === origin ? entry.ids.filter(function (known) { return known !== id; }) : [];
+    ids.push(id);
+    while (ids.length > PAGE_BAR_MAX_GRANTS) ids.shift();
     pageBarGrants.delete(tabId);
-    pageBarGrants.set(tabId, list);
+    pageBarGrants.set(tabId, { origin: origin, ids: ids });
     if (pageBarGrants.size > PAGE_BAR_MAX_GRANT_TABS) pageBarGrants.delete(pageBarGrants.keys().next().value);
 }
 
-function pageBarIsGranted(tabId, id) {
-    var list = pageBarGrants.get(tabId);
-    return !!list && list.indexOf(id) !== -1;
+function pageBarIsGranted(sender, id) {
+    var entry = pageBarGrants.get(sender.tab.id);
+    if (!entry) return false;
+    var origin = pageBarSenderOrigin(sender);
+    return !!origin && entry.origin === origin && entry.ids.indexOf(id) !== -1;
 }
 
-function pageBarUngrant(tabId, id) {
-    var list = pageBarGrants.get(tabId);
-    if (!list) return;
-    var next = list.filter(function (known) { return known !== id; });
-    if (next.length > 0) pageBarGrants.set(tabId, next);
-    else pageBarGrants.delete(tabId);
+function pageBarUngrant(sender, id) {
+    var entry = pageBarGrants.get(sender.tab.id);
+    if (!entry) return;
+    var next = entry.ids.filter(function (known) { return known !== id; });
+    if (next.length > 0) pageBarGrants.set(sender.tab.id, { origin: entry.origin, ids: next });
+    else pageBarGrants.delete(sender.tab.id);
 }
 
 function pageBarOnTabRemoved(tabId) {
@@ -642,7 +659,7 @@ function pageBarSavedView(item, folders, url) {
 
 // True when this tab may change the bookmark: it was told about it, or the bookmark is for the tab's address.
 function pageBarMayEdit(sender, item) {
-    return pageBarIsGranted(sender.tab.id, item.id) || matchBookmarksByUrl([item], pageBarPageUrl(sender)).length > 0;
+    return pageBarIsGranted(sender, item.id) || matchBookmarksByUrl([item], pageBarPageUrl(sender)).length > 0;
 }
 
 function pageBarCleanId(id) {
@@ -963,7 +980,7 @@ function handlePageBarMessage(request, sender, sendResponse) {
             var item = savable ? pageBarFindSaved(state.raw.bookmarks, pageUrl) : null;
             if (item) {
                 saved = pageBarSavedView(item, state.raw.folders, pageUrl);
-                pageBarGrant(sender.tab.id, saved.id);
+                pageBarGrant(sender, saved.id);
             }
             reply({ ok: true, savable: savable, saved: saved });
         });
@@ -973,7 +990,9 @@ function handlePageBarMessage(request, sender, sendResponse) {
     if (type === PAGE_BAR_SAVE_PAGE) {
         // The address and title are the sender's. Nothing in the request is read.
         var saveUrl = pageBarPageUrl(sender);
-        var saveTitle = sender.tab.title;
+        // When the address fell back to sender.url (the tab is on another origin, a navigation is under way),
+        // the tab's title belongs to the new page, so it is not used and the name falls back to the domain.
+        var saveTitle = typeof sender.tab.url === "string" && sender.tab.url !== saveUrl ? "" : sender.tab.title;
         gated(function () {
             if (!pageBarSavableUrl(saveUrl)) {
                 reply({ ok: false, reason: "unsupported" });
@@ -1001,7 +1020,7 @@ function handlePageBarMessage(request, sender, sendResponse) {
                 set[SYNC_OUTBOX_KEY] = syncOutboxAdd(data.outbox, data.ack, { keys: ["bookmarks"] }, now);
                 return { set: set, result: { ok: true, created: true, saved: pageBarSavedView(record, data.folders, saveUrl) } };
             }).then(function (result) {
-                if (result && result.saved) pageBarGrant(sender.tab.id, result.saved.id);
+                if (result && result.saved) pageBarGrant(sender, result.saved.id);
                 reply(result);
             });
         });
@@ -1069,7 +1088,7 @@ function handlePageBarMessage(request, sender, sendResponse) {
                 set[SYNC_OUTBOX_KEY] = syncOutboxAdd(data.outbox, data.ack, { keys: ["bookmarks"], tombstones: { bookmarks: [removeId] } }, now);
                 return { set: set, result: { ok: true } };
             }).then(function (result) {
-                if (result && result.ok) pageBarUngrant(sender.tab.id, removeId);
+                if (result && result.ok) pageBarUngrant(sender, removeId);
                 reply(result);
             });
         });

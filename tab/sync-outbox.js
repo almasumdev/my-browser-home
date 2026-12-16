@@ -24,12 +24,13 @@ function syncOutboxIsId(id) {
     return typeof id === "string" && id.length > 0 && id.length <= SYNC_OUTBOX_MAX_ID_LENGTH && id !== "__proto__";
 }
 
+// Id maps have no prototype, so an id such as "constructor" or "toString" is a plain key.
 // Keeps the newest SYNC_OUTBOX_MAX_IDS ids of one collection. Returns a new map.
 function syncOutboxCapIds(map) {
     var ids = Object.keys(map);
     if (ids.length <= SYNC_OUTBOX_MAX_IDS) return map;
     ids.sort(function (a, b) { return map[b] - map[a]; });
-    var capped = {};
+    var capped = Object.create(null);
     for (var i = 0; i < SYNC_OUTBOX_MAX_IDS; i++) capped[ids[i]] = map[ids[i]];
     return capped;
 }
@@ -46,7 +47,7 @@ function syncOutboxClean(outbox) {
         if (Object.prototype.hasOwnProperty.call(keys, coll) && syncOutboxIsStamp(keys[coll])) cleaned.keys[coll] = keys[coll];
         var source = Object.prototype.hasOwnProperty.call(tombstones, coll) ? tombstones[coll] : null;
         if (!source || typeof source !== "object") continue;
-        var map = {};
+        var map = Object.create(null);
         var ids = Object.keys(source);
         for (var j = 0; j < ids.length; j++) {
             if (syncOutboxIsId(ids[j]) && syncOutboxIsStamp(source[ids[j]])) map[ids[j]] = source[ids[j]];
@@ -86,7 +87,7 @@ function syncOutboxAdd(outbox, ack, change, now) {
         var coll = SYNC_OUTBOX_COLLECTIONS[c];
         var ids = Object.prototype.hasOwnProperty.call(tombstones, coll) ? tombstones[coll] : null;
         if (!Array.isArray(ids)) continue;
-        var map = next.tombstones[coll] || {};
+        var map = next.tombstones[coll] || Object.create(null);
         for (var j = 0; j < ids.length; j++) {
             if (!syncOutboxIsId(ids[j])) continue;
             map[ids[j]] = Math.max(map[ids[j]] || 0, stamp);

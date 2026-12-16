@@ -13,8 +13,11 @@
  * sending its key and the account's position, never a url.
  * The bookmark button saves the page the tab is on. The service worker takes the address and title from the
  * tab itself: this script only sends a bookmark id with a new name or folder, and never a url or a title.
- * The name input of the save bubble holds the one piece of text that is not generated content. The input
- * events are stopped at the window before any page script can listen (INPUT_GUARD_EVENTS).
+ * The name input of the save bubble holds the one piece of text that is not generated content. The name field
+ * is a real input in the page's frame. The page it names can read or change what is typed there (selection APIs,
+ * execCommand). Event guards only reduce noise (INPUT_GUARD_EVENTS stops the input events at the window before
+ * a page script can listen). Bookmark URLs, other bookmarks, folder names and account data are never exposed.
+ * Clicks on the bar are ignored for CLICK_SETTLE_MS after it appears, so a page cannot slide it under a click.
  *
  * The closed shadow root is not a confidentiality boundary on its own. The page owns the host element,
  * so the bar also resets the host style (:host rules and inline), draws names as generated content
@@ -64,6 +67,8 @@
   var ACC_MAX = 20;
   var ACC_MAX_SERVICES = 12;
   var ACC_IMAGE_MAX = 200000;
+  var CLICK_SETTLE_MS = 300;  // clicks on the bar are ignored this long after it appeared under the pointer
+  var SAVE_KEEP_MS = 4000;    // a page change this soon after a created bookmark does not close its bubble
   // Events that carry what is typed (InputEvent.data, the clipboard, a drag's text). A page's capture listeners
   // must not get them from the name input, so each is stopped at the window when its target is the host.
   var INPUT_GUARD_EVENTS = [
@@ -91,6 +96,8 @@
   var revealWanted = null;    // { focus }: a reveal that waits for the model
   var dirty = false;          // something changed while the tab was in the background
   var visible = false;
+  var shownAt = -CLICK_SETTLE_MS;   // when the bar appeared without the keyboard (performance.now), for CLICK_SETTLE_MS
+  var createdAt = 0;          // when the last save created a bookmark (performance.now), for SAVE_KEEP_MS
   var built = false;
   var rebuildPending = false;
   var theme = "dark";
@@ -699,6 +706,8 @@
   // (a click on a bar that is not really the top layer could be a trick) and the host is put back.
   function guard() {
     if (dead) return false;
+    // A page can slide the bar in under the pointer just before a click: a click this soon is not trusted.
+    if (performance.now() - shownAt < CLICK_SETTLE_MS) return false;
     if (hostIntact()) return true;
     mountHost();
     return false;
@@ -1021,6 +1030,7 @@
     applyZoom();
     fit(false);
     wrap.setAttribute("data-open", "");
+    if (!visible && !focus) shownAt = performance.now();
     visible = true;
     if (!pageState.known) refreshPage();
     cancelDwell();
@@ -1699,9 +1709,12 @@
     });
   }
 
-  // The tab went to another address (also inside a single page app). An open bubble closes and sends its name first.
+  // The tab went to another address (also inside a single page app). An open bubble closes and sends its name first,
+  // except right after a save created a bookmark: a page can change its address to hide the bubble, so for
+  // SAVE_KEEP_MS the bubble stays and keeps showing (and editing, by its id) the bookmark that was just added.
   function onPageChanged() {
-    if (menus && menus.type() === "save") menus.close(false, "replace");
+    var justCreated = createdAt > 0 && performance.now() - createdAt < SAVE_KEEP_MS;
+    if (menus && menus.type() === "save" && !justCreated) menus.close(false, "replace");
     markPageUnknown();
     if (visible) refreshPage();
   }
@@ -1751,6 +1764,7 @@
     if (saveBusy || !menus) return;
     if (menus.isOpen() && menus.trigger() === saveBtn) { menus.close(byKeyboard, "done"); return; }
     if (pageState.known && pageState.saved) {
+      createdAt = 0;
       openSaveBubble(pageState.saved, false, byKeyboard);
       return;
     }
@@ -1762,6 +1776,7 @@
       var saved = res && res.ok === true ? cleanSaved(res.saved) : null;
       if (saved) {
         pageState = { known: true, savable: true, saved: saved };
+        createdAt = res.created === true ? performance.now() : 0;
         paintSaveBtn();
         openSaveBubble(saved, res.created === true, byKeyboard);
       } else if (res && res.reason === "unsupported") {

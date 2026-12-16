@@ -531,6 +531,10 @@ function keysOf(value, found) {
     assert('SAVE_PAGE saves the tab address after a pushState, not the load address', res.ok === true && res.created === true &&
       spa.local.bookmarks.some(b => b.url === 'https://shop.example/video?v=2' && b.name === 'Video two') && !spa.local.bookmarks.some(b => b.url === 'https://shop.example/video?v=1'));
 
+    res = await ask(spa, { type: 'PAGE_BAR_SAVE_PAGE' }, spaTab('https://shop.example/titled', 'https://evil.example/other', 'Evil Title'));
+    assert('when the tab address is not used the tab title is not used either', res.ok === true && res.created === true && res.saved.name === 'shop.example' &&
+      spa.local.bookmarks.some(b => b.url === 'https://shop.example/titled' && b.name === 'shop.example'));
+
     // No title: the host is the name
     res = await ask(sv, { type: 'PAGE_BAR_SAVE_PAGE' }, sender({ url: 'https://www.untitled.example/p', tab: { id: 3, index: 4, windowId: 9 } }));
     assert('a page with no title is named by its host', res.ok === true && res.saved.name === 'untitled.example');
@@ -565,10 +569,17 @@ function keysOf(value, found) {
     res = await ask(up, { type: 'PAGE_BAR_UPDATE_SAVED', id: 'b4', name: 'Fine' }, pageTab('https://news.example/#section', 'N', 4));
     assert('UPDATE is allowed when the bookmark is for the address of the tab', res.ok === true && up.local.bookmarks.find(b => b.id === 'b4').name === 'Fine');
     await ask(up, { type: 'PAGE_BAR_GET_PAGE' }, pageTab('https://www.first.example/a?x=1', 'First', 5));
-    res = await ask(up, { type: 'PAGE_BAR_UPDATE_SAVED', id: 'b1', name: 'Renamed' }, pageTab('https://spa.example/next-view', 'Next', 5));
+    res = await ask(up, { type: 'PAGE_BAR_UPDATE_SAVED', id: 'b1', name: 'Renamed' }, pageTab('https://www.first.example/next-view', 'Next', 5));
     assert('UPDATE is allowed for an id the tab was told about, even after its address changed', res.ok === true && up.local.bookmarks.find(b => b.id === 'b1').name === 'Renamed');
-    res = await ask(up, { type: 'PAGE_BAR_UPDATE_SAVED', id: 'b1', name: 'Again' }, pageTab('https://spa.example/next-view', 'Next', 6));
+    res = await ask(up, { type: 'PAGE_BAR_UPDATE_SAVED', id: 'b1', name: 'Again' }, pageTab('https://www.first.example/next-view', 'Next', 6));
     assert('another tab does not share that permission', res.ok === false && res.reason === 'gone' && up.local.bookmarks.find(b => b.id === 'b1').name === 'Renamed');
+    const setsBeforeOrigin = up.log.localSets.length;
+    res = await ask(up, { type: 'PAGE_BAR_UPDATE_SAVED', id: 'b1', name: 'Other origin' }, pageTab('https://other-origin.example/next-view', 'Next', 5));
+    assert('the same tab on another origin cannot UPDATE what it was told about', res.ok === false && res.reason === 'gone' &&
+      up.local.bookmarks.find(b => b.id === 'b1').name === 'Renamed' && up.log.localSets.length === setsBeforeOrigin);
+    res = await ask(up, { type: 'PAGE_BAR_REMOVE_SAVED', id: 'b1' }, pageTab('https://other-origin.example/next-view', 'Next', 5));
+    assert('the same tab on another origin cannot REMOVE what it was told about', res.ok === false && res.reason === 'gone' &&
+      up.local.bookmarks.some(b => b.id === 'b1') && up.log.localSets.length === setsBeforeOrigin);
     assert('UPDATE puts a change into the outbox in the same set', up.log.localSets.every(keys => keys.indexOf('bookmarks') !== -1 && keys.indexOf('_syncOutboxV1') !== -1) && outboxOf(up).seq === 2);
 
     // Cleaning the name

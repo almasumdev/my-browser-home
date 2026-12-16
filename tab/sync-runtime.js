@@ -1,6 +1,42 @@
+// The service worker reads only chrome.storage.local, while older versions kept these lists in localStorage
+// as well. A collection that is missing from chrome.storage.local (never written there) but present in
+// localStorage is copied over once, so the bookmark bar button does not start from an empty list.
+var LOCAL_COPY_KEYS = ["bookmarks", "bookmarkFolders", "shortcuts"];
+
+async function copyLocalStorageToStorageLocal() {
+    if (typeof chrome === "undefined" || !chrome.storage || !chrome.storage.local) return;
+    if (typeof localStorage === "undefined") return;
+    var existing = await new Promise(function (resolve) {
+        chrome.storage.local.get(LOCAL_COPY_KEYS, function (items) { resolve(items || {}); });
+    });
+    var copy = {};
+    var found = false;
+    for (var i = 0; i < LOCAL_COPY_KEYS.length; i++) {
+        var key = LOCAL_COPY_KEYS[i];
+        if (existing[key] !== undefined) continue;
+        var raw = localStorage.getItem(key);
+        if (!raw) continue;
+        try {
+            var parsed = JSON.parse(raw);
+            if (!Array.isArray(parsed)) continue;
+            copy[key] = parsed;
+            found = true;
+        } catch (e) {}
+    }
+    if (!found) return;
+    if (typeof rememberLocalSyncWrite === "function") rememberLocalSyncWrite(copy);
+    await new Promise(function (resolve) {
+        chrome.storage.local.set(copy, function () {
+            if (chrome.runtime && chrome.runtime.lastError) console.warn("storage.local.set failed:", chrome.runtime.lastError.message);
+            resolve();
+        });
+    });
+}
+
 async function initSync() {
     if (initialSyncPromise) return initialSyncPromise;
     initialSyncPromise = (async function () {
+    try { await copyLocalStorageToStorageLocal(); } catch (e) {}
     var cached = JSON.parse(localStorage.getItem("_fbu") || "null");
     if (cached && cached.token) {
         currentUser = cached;
