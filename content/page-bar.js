@@ -78,6 +78,7 @@
   var SCAN_TICK_MS = 120;     // pinned elements are looked at again at most this often while the page scrolls
   var SCAN_FULL_MS = 1500;    // ... and the walk over the page is repeated at most this often
   var TRANSITION_PROPS = ["transition", "transition-property", "transition-duration", "transition-timing-function", "transition-delay"];
+  var HEADER_BAND = 64;       // a fixed element this far under the bar (a menu under a header that moved with the page) moves too
   var SCAN_SKIP = { SCRIPT: 1, STYLE: 1, LINK: 1, META: 1, NOSCRIPT: 1, TEMPLATE: 1, SVG: 1, IFRAME: 1, CANVAS: 1, IMG: 1, VIDEO: 1 };
   // Events that carry what is typed (InputEvent.data, the clipboard, a drag's text). A page's capture listeners
   // must not get them from the name input, so each is stopped at the window when its target is the host.
@@ -1162,15 +1163,53 @@
     var shifted = item ? item.push : 0;
     var t = r.top - shifted;
     var b = r.bottom - shifted;
+    var h = r.height;
+    // A raised top edge (a side drawer) shrinks the element: its bottom edge stays where it was.
+    if (item && item.prop === "top") { h = r.height + shifted; b = t + h; }
     // An absolute element is placed from the page's top corner, so its place does not change with the scroll.
     if (entry.kind === "abs") { t += window.scrollY; b += window.scrollY; }
-    return { entry: entry, item: item, cs: cs, top: t, bottom: b, h: r.height };
+    return { entry: entry, item: item, cs: cs, top: t, bottom: b, h: h, w: r.width };
+  }
+
+  // The computed value of a property is the keyword auto (getComputedStyle would give the used pixels).
+  // Without computedStyleMap the answer is "auto", which sends the element down the safe path (translate).
+  function styleIsAuto(el, prop) {
+    try { return String(el.computedStyleMap().get(prop)) === "auto"; } catch (e) { return true; }
+  }
+
+  // The element, or one around it (through shadow roots too), matches the selector.
+  function insideMatch(el, sel) {
+    for (var p = el, n = 0; p && n < 80; n++) {
+      try { if (p.nodeType === 1 && p.matches(sel)) return true; } catch (e) { return false; }
+      p = p.parentElement || (p.getRootNode && p.getRootNode().host) || null;
+    }
+    return false;
+  }
+
+  // An overlay layer of the page (Angular CDK, an open dialog or popover): what sits in it is placed by the page
+  // against what it opened from, and is never moved.
+  function inOverlayLayer(el) {
+    return insideMatch(el, ".cdk-overlay-container, .cdk-overlay-pane, dialog[open]") || insideMatch(el, "[popover]:popover-open");
+  }
+
+  // A dialog or a modal (itself or around it), or not shown at all (itself or around it: opacity 0).
+  function modalOrHidden(el) {
+    if (insideMatch(el, "[role='dialog'], [role='alertdialog'], [aria-modal='true']")) return true;
+    for (var p = el, n = 0; p && p.nodeType === 1 && n < 40; n++) {
+      try { if (getComputedStyle(p).opacity === "0") return true; } catch (e) {}
+      p = p.parentElement || (p.getRootNode && p.getRootNode().host) || null;
+    }
+    return false;
   }
 
   // What to set on a measured element so it clears the bar: { prop, from, to }, or null.
   function dockDescribe(m, push) {
     if (m.entry.kind === "sticky") {
       // Where it sticks moves down, so it sticks under the bar and moves with the page when it does not stick.
+      return { prop: "top", from: m.cs.top, to: (m.top + push) + "px" };
+    }
+    // A side drawer held by its top and bottom edges: its top edge goes down, its bottom edge stays on screen.
+    if (m.drawer && !m.item && styleIsAuto(m.entry.el, "height") && !styleIsAuto(m.entry.el, "top") && !styleIsAuto(m.entry.el, "bottom")) {
       return { prop: "top", from: m.cs.top, to: (m.top + push) + "px" };
     }
     var v = String(m.cs.translate || "none").trim();
@@ -1182,9 +1221,10 @@
     return { prop: "translate", from: v, to: parts.join(" ") };
   }
 
-  // Which pinned elements move. First the ones the bar would cover. A fixed element of full height (a modal, a
-  // backdrop) stays and the bar covers its top. Then the ones that start right under those (a side menu that
-  // hangs below a header), so they keep their place against it. Returns { adds, drops }: what to move now, and
+  // Which pinned elements move. First the ones the bar would cover. A fixed element of full height and wide (a
+  // modal, a backdrop, a splash), a dialog, a hidden one and whatever sits in an overlay layer stay: the bar covers
+  // their top. A full-height narrow one (a navigation drawer) moves. Then the ones that start right under a header
+  // (a side menu that hangs below it, a fixed menu under a header that is in the flow), so they keep their place. Returns { adds, drops }: what to move now, and
   // the fixed elements moved earlier that no longer need it.
   function dockPlan(found, strip, push) {
     var vh = window.innerHeight;
@@ -1195,17 +1235,26 @@
       var m = dockMeasure(found[i], dock.byEl.get(found[i].el) || null);
       if (m) list.push(m);
     }
+    var vw = viewportWidth();
     var lowest = -1;
     for (i = 0; i < list.length; i++) {
-      var tall = list[i].entry.kind === "fixed" && list[i].h >= 0.9 * vh;
-      list[i].pick = list[i].top < strip - 1 && list[i].bottom > 0 && !tall;
-      if (list[i].pick && list[i].entry.kind !== "abs") lowest = Math.max(lowest, list[i].bottom);
+      var c = list[i];
+      var tall = c.entry.kind === "fixed" && c.h >= 0.9 * vh;
+      // Full height but narrow (a navigation drawer or rail) is moved. Full height and wide (a modal, a backdrop,
+      // a splash), a dialog or a hidden one stays: the bar covers its top.
+      c.drawer = (tall || (c.entry.kind === "abs" && c.h >= 0.9 * vh)) && c.w < 0.6 * vw;
+      c.pick = c.top < strip - 1 && c.bottom > 0 && (!tall || (c.drawer && !modalOrHidden(c.entry.el)));
+      if (c.pick && inOverlayLayer(c.entry.el)) c.pick = false;
+      if (c.pick && !c.drawer && c.entry.kind !== "abs") lowest = Math.max(lowest, c.bottom);
     }
-    if (lowest > 0) {
-      lowest = Math.min(lowest, strip + 200);
-      for (i = 0; i < list.length; i++) {
-        if (!list[i].pick && list[i].entry.kind !== "abs" && list[i].top >= strip - 1 && list[i].top <= lowest + 16) list[i].pick = true;
-      }
+    // What starts right under a header: under what moved (its bottom edge, up to 200 px under the bar), and for a
+    // fixed element under the header band of a page whose header is in the flow (it moved with <html>).
+    var below = lowest > 0 ? Math.min(lowest, strip + 200) + 16 : -1;
+    for (i = 0; i < list.length; i++) {
+      var d = list[i];
+      if (d.pick || d.entry.kind === "abs" || d.top < strip - 1) continue;
+      var limit = d.entry.kind === "fixed" ? Math.max(below, strip + HEADER_BAND) : below;
+      if (d.top <= limit && !inOverlayLayer(d.entry.el)) d.pick = true;
     }
     var adds = [];
     var drops = [];
@@ -1220,13 +1269,22 @@
     return { adds: dockNested(adds), drops: drops };
   }
 
-  // Drops an element that sits inside another one that moves (it goes along with it). Moving a fixed
-  // element makes it the containing block of the fixed elements inside it.
+  // Drops a fixed or absolute element that sits inside another one moved by translate (it goes along with it).
+  // Moving a fixed element makes it the containing block of the fixed elements inside it.
   function dockNested(adds) {
     var out = [];
     for (var i = 0; i < adds.length; i++) {
       var inside = false;
-      if (adds[i].want.prop === "translate") {
+      // A sticky element in a fixed element that moves (a drawer's header) goes along with it: it must not move twice.
+      if (adds[i].entry.kind === "sticky") {
+        for (var s = 0; s < adds.length && !inside; s++) {
+          inside = adds[s].entry.kind === "fixed" && adds[s].entry.el.contains(adds[i].entry.el);
+        }
+        for (var u = 0; u < dock.items.length && !inside; u++) {
+          inside = dock.items[u].kind === "fixed" && dock.items[u].el.contains(adds[i].entry.el);
+        }
+      }
+      if (adds[i].entry.kind !== "sticky") {
         for (var j = 0; j < adds.length && !inside; j++) {
           inside = j !== i && adds[j].want.prop === "translate" && adds[j].entry.el !== adds[i].entry.el && adds[j].entry.el.contains(adds[i].entry.el);
         }
@@ -1242,7 +1300,7 @@
   function dockAdd(entry, want, animate) {
     var el = entry.el;
     var item = {
-      el: el, prop: want.prop, from: want.from, to: want.to, push: dock.push,
+      el: el, kind: entry.kind, prop: want.prop, from: want.from, to: want.to, push: dock.push,
       saved: saveInline(el, [want.prop].concat(TRANSITION_PROPS))
     };
     var trans = transitionValue(el, want.prop);
