@@ -130,7 +130,8 @@
   var printing = false;       // between beforeprint and afterprint: the page is not pushed
   // The page push while the bar shows. on: the page is pushed (or moving there). root: the saved inline values of <html>
   // while anything of ours is on the page (also while it moves back). items: the elements moved, with what to put back.
-  var dock = { on: false, root: null, base: 0, push: 0, items: [], byEl: new Map(), pinned: [], timer: 0, scanTimer: 0, settleAt: 0, lastScan: 0 };
+  var dock = { on: false, root: null, base: 0, push: 0, items: [], byEl: new Map(), pinned: [], timer: 0, scanTimer: 0, settleAt: 0, lastScan: 0, rootFit: [], skip: new Set() };
+  var dockObs = null;         // sees a page write the style of a moved element (or of <html>) and puts ours back on top
 
   var host = null;
   var shadow = null;
@@ -1067,8 +1068,9 @@
   }
 
   // The element's own transitions with one for prop added at the end (the later entry wins for prop).
-  function transitionValue(el, prop) {
-    var mine = prop + " " + DOCK_MS + "ms " + DOCK_EASE;
+  function transitionValue(el, props) {
+    var list = typeof props === "string" ? [props] : props;
+    var mine = list.map(function (p) { return p + " " + DOCK_MS + "ms " + DOCK_EASE; }).join(", ");
     try {
       var cs = getComputedStyle(el);
       var durations = String(cs.transitionDuration || "").split(",");
@@ -1164,8 +1166,8 @@
     var t = r.top - shifted;
     var b = r.bottom - shifted;
     var h = r.height;
-    // A raised top edge (a side drawer) shrinks the element: its bottom edge stays where it was.
-    if (item && item.prop === "top") { h = r.height + shifted; b = t + h; }
+    // A raised top edge of an element held by top and bottom (a side drawer, an app shell) shrinks it: its bottom edge stays.
+    if (item && item.prop === "top" && item.shrinks) { h = r.height + shifted; b = t + h; }
     // An absolute element is placed from the page's top corner, so its place does not change with the scroll.
     if (entry.kind === "abs") { t += window.scrollY; b += window.scrollY; }
     return { entry: entry, item: item, cs: cs, top: t, bottom: b, h: h, w: r.width };
@@ -1175,6 +1177,11 @@
   // Without computedStyleMap the answer is "auto", which sends the element down the safe path (translate).
   function styleIsAuto(el, prop) {
     try { return String(el.computedStyleMap().get(prop)) === "auto"; } catch (e) { return true; }
+  }
+
+  // The same, but false when it cannot be told.
+  function styleIsAutoStrict(el, prop) {
+    try { return String(el.computedStyleMap().get(prop)) === "auto"; } catch (e) { return false; }
   }
 
   // The element, or one around it (through shadow roots too), matches the selector.
@@ -1208,11 +1215,47 @@
       // Where it sticks moves down, so it sticks under the bar and moves with the page when it does not stick.
       return { prop: "top", from: m.cs.top, to: (m.top + push) + "px" };
     }
-    // A side drawer held by its top and bottom edges: its top edge goes down, its bottom edge stays on screen.
-    if (m.drawer && !m.item && styleIsAuto(m.entry.el, "height") && !styleIsAuto(m.entry.el, "top") && !styleIsAuto(m.entry.el, "bottom")) {
-      return { prop: "top", from: m.cs.top, to: (m.top + push) + "px" };
+    // Held from its top edge (a header, a drawer, an app shell): the top edge goes down. A transform would make it the
+    // containing block of the fixed elements inside it (a masthead, a menu), which then scroll away with the page.
+    var el = m.entry.el;
+    var topPx = parseFloat(m.cs.top);
+    if (!m.item && /px$/.test(String(m.cs.top)) && isFinite(topPx) && !styleIsAuto(el, "top")) {
+      // Held by its top and bottom edges with no height of its own: the bottom edge stays on screen, the element gets shorter.
+      var shrinks = !styleIsAuto(el, "bottom") && styleIsAuto(el, "height");
+      // As high as the window (an app shell with a height of 100%): its height is held back by the push as well, or its bottom would be cut off.
+      var extra = dockClamps(el, m.cs, m.h, push);
+      return { prop: "top", from: m.cs.top, to: (topPx + push) + "px", shrinks: shrinks || extra.length > 0, extra: extra };
     }
-    var v = String(m.cs.translate || "none").trim();
+    return dockTranslate(String(m.cs.translate || "none").trim(), push);
+  }
+
+  function wantProps(want) {
+    return [want.prop].concat((want.extra || []).map(function (x) { return x.prop; }));
+  }
+
+  function setWant(el, want) {
+    el.style.setProperty(want.prop, want.to, "important");
+    var extra = want.extra || [];
+    for (var i = 0; i < extra.length; i++) el.style.setProperty(extra[i].prop, extra[i].to, "important");
+  }
+
+  // An element as high as the window (height of 100% or 100vh, or a minimum height of that) must be shorter by the push, or the
+  // page is 48 px too high: [{ prop, from, to }], from being its present size as a number so that it can move.
+  function dockClamps(el, cs, h, push) {
+    var vh = window.innerHeight;
+    var out = [];
+    if (h < 0.9 * vh || h > vh + 3) return out;
+    var to = "calc(100vh - " + push + "px)";
+    if (!styleIsAutoStrict(el, "height")) out.push({ prop: "max-height", from: h + "px", to: to });
+    var raw = String(cs.minHeight);
+    var min = parseFloat(raw);
+    // (a percentage stays a percentage in the computed style)
+    if (isFinite(min) && (/%$/.test(raw) ? min >= 90 : (min >= 0.9 * vh && min <= vh + 3))) out.push({ prop: "min-height", from: h + "px", to: to });
+    return out;
+  }
+
+  // Moving by the translate property (the site's own transform stays as it is). From is what it is now.
+  function dockTranslate(v, push) {
     if (v === "" || v === "none") return { prop: "translate", from: "none", to: "0px " + push + "px" };
     if (v.indexOf("(") !== -1) return null;
     var parts = v.split(/\s+/);
@@ -1233,6 +1276,20 @@
     for (i = 0; i < found.length; i++) {
       if (!found[i].el.isConnected) continue;
       var m = dockMeasure(found[i], dock.byEl.get(found[i].el) || null);
+      // One that the page moved itself is left alone, until it is under the bar again.
+      if (dock.skip.has(found[i].el)) {
+        if (m && m.top < strip - 1) dock.skip.delete(found[i].el);
+        else continue;
+      }
+      // A fixed or absolute element with neither a top nor a bottom offset sits where it would in the flow: it moved
+      // with <html> already, and a move of ours would be a second one.
+      if (m && !m.item && m.entry.kind !== "sticky" && styleIsAutoStrict(m.entry.el, "top") && styleIsAutoStrict(m.entry.el, "bottom")) m = null;
+      // A fixed element that is one push lower than its own top offset says: it is held by a containing block that moved with
+      // <html> (a page that gave <html> or <body> a layout containment, a transform), so it has moved already.
+      if (m && !m.item && m.entry.kind === "fixed") {
+        var ownTop = parseFloat(m.cs.top);
+        if (/px$/.test(String(m.cs.top)) && isFinite(ownTop) && Math.abs(m.top - ownTop - push) <= 6) m = null;
+      }
       if (m) list.push(m);
     }
     var vw = viewportWidth();
@@ -1259,14 +1316,30 @@
     var adds = [];
     var drops = [];
     for (i = 0; i < list.length; i++) {
-      if (list[i].item) {
-        if (!list[i].pick && list[i].entry.kind === "fixed") drops.push(list[i].item);
+      var held = list[i].item;
+      if (held) {
+        if (!list[i].pick && list[i].entry.kind === "fixed") drops.push(held);
+        // The page moved it too (a docked widget of the page that reacts to the margin of <html>, an ancestor that became
+        // the containing block): it sits one push lower than where it started. Ours is let go, the page's move stays.
+        else if (held.top0 !== null && held.kind !== "sticky" && Math.abs(list[i].top - held.top0 - held.push) <= 6) {
+          drops.push(held);
+          dock.skip.add(held.el);
+        }
       } else if (list[i].pick) {
         var want = dockDescribe(list[i], push);
-        if (want) adds.push({ entry: list[i].entry, want: want });
+        if (want) { want.top0 = list[i].top; adds.push({ entry: list[i].entry, want: want }); }
       }
     }
-    return { adds: dockNested(adds), drops: drops };
+    adds = dockNested(adds);
+    // What moves by translate holds the fixed elements inside it: the ones moved earlier go along with it now.
+    for (i = 0; i < adds.length; i++) {
+      if (adds[i].want.prop !== "translate") continue;
+      for (var k = 0; k < dock.items.length; k++) {
+        var it = dock.items[k];
+        if (it.kind !== "fit" && it.el !== adds[i].entry.el && adds[i].entry.el.contains(it.el) && drops.indexOf(it) === -1) drops.push(it);
+      }
+    }
+    return { adds: adds, drops: drops };
   }
 
   // Drops a fixed or absolute element that sits inside another one moved by translate (it goes along with it).
@@ -1297,21 +1370,116 @@
     return out;
   }
 
+  // A page that was as high as the window grows by the push and would scroll. Walks down from <html> through the elements
+  // of window height (html, body, an app root) and returns a maximum height of the window less the push for each one that
+  // has a height of its own (100%, 100vh) or a minimum height of that. Elements held by their offsets (an absolute app root) shrink with their parent.
+  function dockFitPlan(push) {
+    var vh = window.innerHeight;
+    var out = [];
+    var queue = [document.documentElement];
+    for (var q = 0; q < queue.length && q < 80 && out.length < 12; q++) {
+      var el = queue[q];
+      if (el === host) continue;
+      var r = el.getBoundingClientRect();
+      if (Math.abs(r.height - vh) > 3 || r.bottom <= vh + 1) continue;
+      var cs;
+      try { cs = getComputedStyle(el); } catch (e) { continue; }
+      if (cs.position === "fixed" || cs.position === "absolute" || cs.display === "none" || cs.display === "contents") continue;
+      if (!dock.byEl.has(el)) {
+        var extra = dockClamps(el, cs, r.height, push);
+        if (extra.length) out.push({ entry: { el: el, kind: "fit" }, want: { prop: extra[0].prop, from: extra[0].from, to: extra[0].to, extra: extra.slice(1) } });
+      }
+      for (var i = 0; i < el.children.length; i++) queue.push(el.children[i]);
+    }
+    return out;
+  }
+
   function dockAdd(entry, want, animate) {
     var el = entry.el;
+    var extra = want.extra || [];
     var item = {
-      el: el, kind: entry.kind, prop: want.prop, from: want.from, to: want.to, push: dock.push,
-      saved: saveInline(el, [want.prop].concat(TRANSITION_PROPS))
+      el: el, kind: entry.kind, prop: want.prop, from: want.from, to: want.to, push: dock.push, shrinks: !!want.shrinks, set: "", extra: extra, top0: typeof want.top0 === "number" ? want.top0 : null,
+      saved: saveInline(el, [want.prop].concat(TRANSITION_PROPS, extra.map(function (x) { return x.prop; })))
     };
-    var trans = transitionValue(el, want.prop);
+    var trans = transitionValue(el, [want.prop].concat(extra.map(function (x) { return x.prop; })));
     dock.items.push(item);
-    dock.byEl.set(el, item);
+    if (entry.kind !== "fit") dock.byEl.set(el, item);
+    // A size has no number to start from (max-height: none) until it gets one, so that it can move.
+    var i;
+    if (extra.length) {
+      el.style.setProperty("transition", "none", "important");
+      for (i = 0; i < extra.length; i++) el.style.setProperty(extra[i].prop, extra[i].from, "important");
+      void el.offsetWidth;
+    }
     el.style.setProperty("transition", animate ? trans : "none", "important");
     el.style.setProperty(want.prop, want.to, "important");
+    for (i = 0; i < extra.length; i++) el.style.setProperty(extra[i].prop, extra[i].to, "important");
+    item.set = el.style.getPropertyValue(want.prop);
     if (!animate) {
       void el.offsetWidth;
-      restoreInline(el, item.saved.slice(1));
+      restoreInline(el, item.saved.slice(1, 1 + TRANSITION_PROPS.length));
     }
+    if (entry.kind !== "fit") dockWatch(el);
+  }
+
+  function dockWatch(el, filter) {
+    if (typeof MutationObserver !== "function") return;
+    try {
+      if (!dockObs) dockObs = new MutationObserver(dockGuard);
+      dockObs.observe(el, { attributes: true, attributeFilter: filter || ["style"] });
+    } catch (e) {}
+  }
+
+  // A page that writes the style of an element we moved (a header placed by script on every scroll, a whole new style
+  // attribute) must not undo the move: this runs before the next paint. What the page wrote is what goes back later.
+  function dockGuard(records) {
+    if (!dock.on || dead || !dock.root) return;
+    var seen = new Set();
+    for (var i = 0; i < records.length; i++) {
+      var t = records[i].target;
+      if (seen.has(t)) continue;
+      seen.add(t);
+      try {
+        if (t === document.documentElement) { dockGuardRoot(); scheduleDockRefresh(SCAN_TICK_MS); }
+        else if (t === document.body && !dock.byEl.has(t)) scheduleDockRefresh(SCAN_TICK_MS);
+        else if (dock.byEl.has(t)) dockGuardItem(dock.byEl.get(t));
+      } catch (e) {}
+    }
+  }
+
+  function dockGuardRoot() {
+    var rs = document.documentElement.style;
+    var want = (dock.base + dock.push) + "px";
+    if (rs.getPropertyValue("margin-top") !== want || rs.getPropertyPriority("margin-top") !== "important") {
+      dock.root[0] = ["margin-top", rs.getPropertyValue("margin-top"), rs.getPropertyPriority("margin-top")];
+      rs.setProperty("margin-top", want, "important");
+    }
+    if (rs.getPropertyValue("overflow-anchor") !== "none" || rs.getPropertyPriority("overflow-anchor") !== "important") {
+      dock.root[1] = ["overflow-anchor", rs.getPropertyValue("overflow-anchor"), rs.getPropertyPriority("overflow-anchor")];
+      rs.setProperty("overflow-anchor", "none", "important");
+    }
+  }
+
+  function dockGuardItem(item) {
+    var el = item.el;
+    var st = el.style;
+    var cur = st.getPropertyValue(item.prop);
+    if (cur === item.set && st.getPropertyPriority(item.prop) === "important") return;
+    // Its value (the page's) is what the element has now, ours is gone: the move starts from there.
+    item.saved[0] = [item.prop, cur, st.getPropertyPriority(item.prop)];
+    // No transition for this: nothing was drawn with the page's value, and a computed value read now would be mid-way.
+    st.setProperty("transition", "none", "important");
+    if (cur !== item.set) {
+      var from = String(getComputedStyle(el).getPropertyValue(item.prop) || "").trim();
+      if (item.prop === "top") {
+        if (/px$/.test(from) && isFinite(parseFloat(from))) { item.from = from; item.to = (parseFloat(from) + item.push) + "px"; }
+      } else {
+        var want = dockTranslate(from, item.push);
+        if (want) { item.from = want.from; item.to = want.to; }
+      }
+    }
+    st.setProperty(item.prop, item.to, "important");
+    item.set = st.getPropertyValue(item.prop);
   }
 
   function dockRemove(item) {
@@ -1330,11 +1498,13 @@
     var strip = dockStrip();
     var push = strip / htmlZoom();
     var base = parseFloat(getComputedStyle(root).marginTop) || 0;
-    var rootTransition = transitionValue(root, "margin-top");
+    // A page that does not scroll (an app that is as high as the window) must not start to scroll because of the push.
+    var fills = root.scrollHeight <= window.innerHeight + 1;
     dock.on = true;
     dock.base = base;
     dock.push = push;
-    dock.root = saveInline(root, ["margin-top", "overflow-anchor"].concat(TRANSITION_PROPS));
+    dock.root = saveInline(root, ["margin-top", "overflow-anchor", "max-height", "min-height"].concat(TRANSITION_PROPS));
+    dock.rootFit = [];
     var rs = root.style;
     // A margin that moves the page would be undone by scroll anchoring, which keeps the content where it was.
     rs.setProperty("overflow-anchor", "none", "important");
@@ -1349,21 +1519,57 @@
     var trial = [];
     for (var m = 0; m < adds.length; m++) {
       var tel = adds[m].entry.el;
-      trial.push([tel, saveInline(tel, [adds[m].want.prop].concat(TRANSITION_PROPS))]);
+      trial.push([tel, saveInline(tel, wantProps(adds[m].want).concat(TRANSITION_PROPS))]);
       tel.style.setProperty("transition", "none", "important");
-      tel.style.setProperty(adds[m].want.prop, adds[m].want.to, "important");
+      setWant(tel, adds[m].want);
     }
     void root.offsetHeight;
     pickTheme();
+    // The page has grown by the push (it was as high as the window): its elements of window height get shorter by it.
+    var fits = [];
+    if (fills && root.scrollHeight > window.innerHeight + 1) {
+      fits = dockFitPlan(push).filter(function (x) {
+        for (var k = 0; k < adds.length; k++) if (adds[k].entry.el === x.entry.el) return false;
+        return true;
+      });
+      var from = trial.length;
+      for (var f = 0; f < fits.length; f++) {
+        var fel = fits[f].entry.el;
+        trial.push([fel, saveInline(fel, wantProps(fits[f].want).concat(TRANSITION_PROPS))]);
+        fel.style.setProperty("transition", "none", "important");
+        setWant(fel, fits[f].want);
+      }
+      void root.offsetHeight;
+      // It did not help (the page is higher for another reason): leave it as it was.
+      if (fits.length && root.scrollHeight > window.innerHeight + 1) {
+        for (var u = trial.length - 1; u >= from; u--) restoreInline(trial[u][0], trial[u][1]);
+        trial.length = from;
+        fits = [];
+      }
+    }
     for (var n = 0; n < trial.length; n++) restoreInline(trial[n][0], trial[n][1]);
+    // <html> itself is held by dock.root: its maximum height moves with its margin.
+    var rootFit = [];
+    for (var h = fits.length - 1; h >= 0; h--) {
+      if (fits[h].entry.el === root) { rootFit = [{ prop: fits[h].want.prop, from: fits[h].want.from, to: fits[h].want.to }].concat(fits[h].want.extra || []); fits.splice(h, 1); }
+    }
     // Then back to the start, and on to the end with the transition.
     rs.setProperty("margin-top", base + "px", "important");
+    for (var rf = 0; rf < rootFit.length; rf++) rs.setProperty(rootFit[rf].prop, rootFit[rf].from, "important");
+    dock.rootFit = rootFit;
     void root.offsetHeight;
-    if (animate) rs.setProperty("transition", rootTransition, "important");
+    if (animate) rs.setProperty("transition", transitionValue(root, ["margin-top"].concat(rootFit.map(function (x) { return x.prop; }))), "important");
     rs.setProperty("margin-top", (base + push) + "px", "important");
+    for (var rt = 0; rt < rootFit.length; rt++) rs.setProperty(rootFit[rt].prop, rootFit[rt].to, "important");
     for (var a = 0; a < adds.length; a++) dockAdd(adds[a].entry, adds[a].want, animate);
+    for (var g = 0; g < fits.length; g++) dockAdd(fits[g].entry, fits[g].want, animate);
+    // The page may react to the push by changing <html> or <body> (a docked widget, a class): look again then.
+    dockWatch(root, ["style", "class"]);
+    dockWatch(document.body, ["style", "class"]);
     dock.lastScan = performance.now();
     dock.settleAt = dock.lastScan + (animate ? DOCK_MS + 40 : 0);
+    // Once it has settled, look again: a page may react to the push (a header that appears or is moved by the page itself).
+    scheduleDockRefresh(DOCK_MS + 120);
   }
 
   // immediate: put the page back at once (the bar is removed, or the page is printed).
@@ -1375,8 +1581,10 @@
     if (immediate || !dock.root || reducedMotion()) { dockFinish(); return; }
     if (!wasOn) return;
     document.documentElement.style.setProperty("margin-top", dock.base + "px", "important");
+    for (var r = 0; r < dock.rootFit.length; r++) document.documentElement.style.setProperty(dock.rootFit[r].prop, dock.rootFit[r].from, "important");
     for (var i = 0; i < dock.items.length; i++) {
       dock.items[i].el.style.setProperty(dock.items[i].prop, dock.items[i].from, "important");
+      for (var x = 0; x < dock.items[i].extra.length; x++) dock.items[i].el.style.setProperty(dock.items[i].extra[x].prop, dock.items[i].extra[x].from, "important");
     }
     if (dock.timer) clearTimeout(dock.timer);
     dock.timer = setTimeout(dockFinish, DOCK_MS + 60);
@@ -1387,14 +1595,17 @@
     if (dock.timer) { clearTimeout(dock.timer); dock.timer = 0; }
     if (dock.scanTimer) { clearTimeout(dock.scanTimer); dock.scanTimer = 0; }
     var root = document.documentElement;
+    if (dockObs) { try { dockObs.disconnect(); } catch (e) {} }
     if (root && dock.root) { try { restoreInline(root, dock.root); } catch (e) {} }
-    for (var i = 0; i < dock.items.length; i++) {
+    for (var i = dock.items.length - 1; i >= 0; i--) {
       try { restoreInline(dock.items[i].el, dock.items[i].saved); } catch (e) {}
     }
     dock.items = [];
     dock.byEl = new Map();
     dock.pinned = [];
     dock.root = null;
+    dock.rootFit = [];
+    dock.skip = new Set();
     dock.on = false;
   }
 
