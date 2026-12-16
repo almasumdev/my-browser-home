@@ -129,11 +129,29 @@ async function normalizeMailShortcuts(mails) {
     return { items: normalized, changed: changed };
 }
 
-// Reads the Google account chooser page and saves what it finds. Existing
-// accounts keep the order the user gave them (with name and picture refreshed);
-// new ones go at the end. Nothing is saved unless at least one account is found.
+// True when an account chooser row is signed out or its session expired. Google marks
+// those rows with a ".lrLKwc" child ("Signed out"). Class names change, so a leaf
+// element whose whole text is one of the known labels counts too.
+var SIGNED_OUT_LABEL = /^(signed out|session expired|sign in again|verify it['’]s you)$/i;
+function isSignedOutRow(el) {
+    if (!el || typeof el.querySelector !== "function") return false;
+    if (el.querySelector(".lrLKwc")) return true;
+    if (typeof el.querySelectorAll !== "function") return false;
+    var all = el.querySelectorAll("*");
+    for (var i = 0; i < all.length; i++) {
+        var node = all[i];
+        if (node.children && node.children.length > 0) continue;
+        if (SIGNED_OUT_LABEL.test(String(node.textContent || "").trim())) return true;
+    }
+    return false;
+}
+
+// Reads the Google account chooser page and saves what it finds. Signed out and
+// expired accounts are left out. Existing accounts keep the order the user gave
+// them (with name and picture refreshed); new ones go at the end. Nothing is saved
+// unless at least one account row is found.
 // Resolves to { status, accounts }:
-//   "ok"    accounts is the saved list
+//   "ok"    accounts is the saved list (empty when every listed account is signed out)
 //   "none"  the page showed no accounts, storage is untouched, accounts is the stored list
 //   "error" the request or parsing failed, storage is untouched, accounts is the stored list
 async function scanAccounts() {
@@ -147,12 +165,20 @@ async function scanAccounts() {
 
         const elements = doc.querySelectorAll('.VV3oRb.YZVTmd.SmR8');
 
+        // Rows that look like an account but are signed out or expired. They are dropped from
+        // the list, but they prove the page was parsed, so an all signed out page empties it.
+        let signedOutRows = 0;
+
         const result = Array.from(elements).map(el => {
             const nameEl = el.querySelector('.pGzURd');
             const emailEl = el.querySelector('.yAlK0b');
             const imgEl = el.querySelector('img');
 
             if (nameEl && emailEl && imgEl) {
+                if (isSignedOutRow(el)) {
+                    signedOutRows++;
+                    return null;
+                }
                 return {
                     name: nameEl.textContent.trim(),
                     email: emailEl.getAttribute('data-email') || emailEl.textContent.trim(),
@@ -166,7 +192,12 @@ async function scanAccounts() {
         if (!Array.isArray(existing)) existing = [];
 
         if (result.length === 0) {
-            return { status: "none", accounts: existing };
+            if (signedOutRows === 0) {
+                return { status: "none", accounts: existing };
+            }
+            // Accounts are listed but none is signed in: clear the stale stored list.
+            await setMailShortcuts([]);
+            return { status: "ok", accounts: [] };
         }
 
         // Preserve user-reordered list: existing accounts keep their order,

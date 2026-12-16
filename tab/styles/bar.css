@@ -2,9 +2,11 @@
 
 /* ===== Bar ===== */
 #bookmark-bar {
-  position: fixed; top: var(--bar-inset); left: var(--bar-inset); right: var(--bar-inset);
+  position: fixed; top: 0; left: 0; right: 0;
   z-index: 40; display: flex; align-items: center; gap: 2px;
-  height: var(--bar-h); padding: 0 6px; border-radius: var(--r-bar);
+  height: var(--bar-h); padding: 0 6px; border-radius: 0;
+  /* Flush with the top, left and right edges: only a bottom hairline and a soft shadow below. */
+  border-width: 0 0 1px; box-shadow: var(--g-bar-shadow);
 }
 
 .g-bar-btn {

@@ -15,7 +15,6 @@
   /* radii */
   --r-chip: 10px;      /* bar chips, menu items, icon buttons */
   --r-row: 12px;       /* list rows, fields, buttons */
-  --r-bar: 16px;       /* bar on desktop (18px at 900 and below) */
   --r-menu: 16px;
   --r-pop: 20px;
   --r-dialog: 24px;    /* dialog and bottom sheets */
@@ -33,7 +32,7 @@
   --pop-w: 360px;
   --menu-w: 280px;
   --dialog-w: 440px;
-  --pop-top: calc(var(--bar-inset) + var(--bar-h) + 8px);
+  --pop-top: calc(var(--bar-h) + 8px);
 
   /* motion */
   --ease-out: cubic-bezier(.2, .8, .2, 1);
@@ -47,7 +46,7 @@
 }
 
 @media (max-width: 900px) {
-  :root { --bar-h: 56px; --bar-inset: 8px; --hit: 44px; --row-h: 48px; --menu-item-h: 44px; --pop-w: 400px; --r-bar: 18px; }
+  :root { --bar-h: 56px; --bar-inset: 8px; --hit: 44px; --row-h: 48px; --menu-item-h: 44px; --pop-w: 400px; }
 }
 
 /* UI zoom on big screens. .container already zooms 1.15 and 1.35 there. */
@@ -66,6 +65,7 @@ body, body[data-glass="dark"] {
   --g-border: rgba(255, 255, 255, .14);
   --g-hi: inset 0 1px 0 rgba(255, 255, 255, .16);
   --g-shadow: 0 1px 2px rgba(0,0,0,.18), 0 12px 28px -8px rgba(0,0,0,.34), 0 32px 72px -24px rgba(0,0,0,.5);
+  --g-bar-shadow: 0 1px 2px rgba(0,0,0,.2), 0 8px 18px -10px rgba(0,0,0,.4);  /* flush top bar, shadow below only */
   --g-solid: #2a303c;          /* opaque surface for anything layered inside glass */
   --t1: #ffffff;
   --t2: #d6dde8;
@@ -102,6 +102,7 @@ body[data-glass="light"] {
   --g-border: rgba(255, 255, 255, .75);
   --g-hi: inset 0 1px 0 rgba(255, 255, 255, .9), 0 0 0 .5px rgba(15, 23, 42, .14);
   --g-shadow: 0 1px 2px rgba(15,23,42,.08), 0 12px 28px -8px rgba(15,23,42,.2), 0 32px 72px -24px rgba(15,23,42,.32);
+  --g-bar-shadow: 0 1px 2px rgba(15,23,42,.08), 0 8px 18px -10px rgba(15,23,42,.24);
   --g-solid: #ffffff;
   --t1: #0e1420;
   --t2: #364152;
