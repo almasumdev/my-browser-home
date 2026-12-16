@@ -41,10 +41,6 @@
 .acv-row, .acv-skel-row {
   position: relative; padding: 12px 8px 10px; border-radius: var(--r-row);
 }
-.acv-row + .acv-row, .acv-skel-row + .acv-skel-row {
-  background-image: linear-gradient(var(--line), var(--line));
-  background-size: calc(100% - 16px) 1px; background-position: center top; background-repeat: no-repeat;
-}
 .acv-row { cursor: grab; transition: background-color var(--t-hover); }
 .acv-row:active { cursor: grabbing; }
 .acv-row:hover { background-color: var(--hover); }
