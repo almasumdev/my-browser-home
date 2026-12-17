@@ -73,6 +73,9 @@
   var LOAD_SCAN_MS = 100;     // while the page loads, new elements are looked at in the same task they arrive in, at most this often
   var LOAD_TAIL_MS = 3000;    // ... and for this long after the load event
   var TRANSITION_PROPS = ["transition", "transition-property", "transition-duration", "transition-timing-function", "transition-delay"];
+  var FIT_FLOOR = 0.85;       // an element this share of the window height (or more) is looked at when the page is fitted
+  var FIT_MAX = 60;           // at most this many elements get a shorter height
+  var FIT_LOOK = 4000;        // at most this many elements are looked at, however wide the page
   var HEADER_BAND = 64;       // a fixed element this far under the bar (a menu under a header that moved with the page) moves too
   var SCAN_SKIP = { SCRIPT: 1, STYLE: 1, LINK: 1, META: 1, NOSCRIPT: 1, TEMPLATE: 1, SVG: 1, IFRAME: 1, CANVAS: 1, IMG: 1, VIDEO: 1 };
   // Events that carry what is typed (InputEvent.data, the clipboard, a drag's text). A page's capture listeners
@@ -1206,18 +1209,30 @@
   }
 
   // An element as high as the window (height of 100% or 100vh, or a minimum height of that) must be shorter by the push, or the
-  // page is 48 px too high: [{ prop, from, to }], from being its present size as a number so that it can move.
-  function dockClamps(el, cs, h, push) {
+  // page is 48 px too high: [{ prop, from, to }], from being its present size as a number so that it can move. It is as high as
+  // the window from floor (a share of the window height, 0.9 when not given) up to the window height. A size that is a little
+  // under the window (a 100vh parent with padding around it) loses the push as well, and keeps the part it was short by.
+  function dockClamps(el, cs, h, push, floor) {
     var vh = window.innerHeight;
     var out = [];
-    if (h < 0.9 * vh || h > vh + 3) return out;
-    var to = "calc(100vh - " + push + "px)";
-    if (!styleIsAutoStrict(el, "height")) out.push({ prop: "max-height", from: h + "px", to: to });
+    var low = (floor || 0.9) * vh;
+    if (h < low || h > vh + 3) return out;
+    if (!styleIsAutoStrict(el, "height")) out.push({ prop: "max-height", from: h + "px", to: dockLess(push + vh - h) });
     var raw = String(cs.minHeight);
     var min = parseFloat(raw);
+    if (!isFinite(min)) return out;
     // (a percentage stays a percentage in the computed style)
-    if (isFinite(min) && (/%$/.test(raw) ? min >= 90 : (min >= 0.9 * vh && min <= vh + 3))) out.push({ prop: "min-height", from: h + "px", to: to });
+    if (/%$/.test(raw)) {
+      if (min >= 90) out.push({ prop: "min-height", from: h + "px", to: dockLess(push + vh - h) });
+    } else if (min >= low && min <= vh + 3) {
+      out.push({ prop: "min-height", from: min + "px", to: dockLess(push + vh - min) });
+    }
     return out;
+  }
+
+  // The window height less n px, as a value that follows the window when it is resized.
+  function dockLess(n) {
+    return "calc(100vh - " + (Math.round(n * 100) / 100) + "px)";
   }
 
   // Moving by the translate property (the site's own transform stays as it is). From is what it is now.
@@ -1336,26 +1351,33 @@
     return out;
   }
 
-  // A page that was as high as the window grows by the push and would scroll. Walks down from <html> through the elements
-  // of window height (html, body, an app root) and returns a maximum height of the window less the push for each one that
-  // has a height of its own (100%, 100vh) or a minimum height of that. Elements held by their offsets (an absolute app root) shrink with their parent.
+  // A page that was as high as the window grows by the push and would scroll. Walks down from <html> through every in-flow
+  // element that is nearly as high as the window (html, body, an app root and the wrappers of a deep app, at any depth; the
+  // shorter ones are not looked into, which keeps the walk small) and returns a shorter height for each one that has a height
+  // of its own (100%, 100vh) or a minimum height of that (100vh, calc(100dvh - x), inherit of such). They are meant to be set
+  // together: one alone leaves the others holding the page up. Elements held by their offsets (an absolute app root) shrink with their parent.
   function dockFitPlan(push) {
     var vh = window.innerHeight;
+    var sy = window.scrollY || 0;
     var out = [];
     var queue = [document.documentElement];
-    for (var q = 0; q < queue.length && q < 80 && out.length < 12; q++) {
+    var looked = 0;
+    for (var q = 0; q < queue.length && out.length < FIT_MAX; q++) {
       var el = queue[q];
       if (el === host) continue;
-      var r = el.getBoundingClientRect();
-      if (Math.abs(r.height - vh) > 3 || r.bottom <= vh + 1) continue;
       var cs;
       try { cs = getComputedStyle(el); } catch (e) { continue; }
       if (cs.position === "fixed" || cs.position === "absolute" || cs.display === "none" || cs.display === "contents") continue;
       if (!dock.byEl.has(el)) {
-        var extra = dockClamps(el, cs, r.height, push);
+        var extra = dockClamps(el, cs, el.getBoundingClientRect().height, push, FIT_FLOOR);
         if (extra.length) out.push({ entry: { el: el, kind: "fit" }, want: { prop: extra[0].prop, from: extra[0].from, to: extra[0].to, extra: extra.slice(1) } });
       }
-      for (var i = 0; i < el.children.length; i++) queue.push(el.children[i]);
+      for (var i = 0; i < el.children.length && looked < FIT_LOOK; i++, looked++) {
+        var c = el.children[i];
+        if (SCAN_SKIP[c.tagName]) continue;
+        var r = c.getBoundingClientRect();
+        if (r.height >= FIT_FLOOR * vh && r.height <= vh + 3 && r.bottom + sy > vh + 1) queue.push(c);
+      }
     }
     return out;
   }
