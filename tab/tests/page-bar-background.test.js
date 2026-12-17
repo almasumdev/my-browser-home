@@ -200,7 +200,7 @@ function keysOf(value, found) {
 
   // ----- GET_MODEL -----
   let res = await ask(test, { type: 'PAGE_BAR_GET_MODEL' }, sender());
-  assert('GET_MODEL answers a content script', res && res.ok === true && res.mode === 'auto' && res.siteHidden === false);
+  assert('GET_MODEL answers a content script', res && res.ok === true && res.mode === 'always' && res.siteHidden === false);
   assert('GET_MODEL gives the host of the page without www.', res.site === 'example.org');
   assert('GET_MODEL gives the page zoom', res.zoom === 1.25);
   assert('GET_MODEL gives the model', res.model && res.model.bookmarks.length === 7 && res.model.folders.length === 2);
@@ -210,7 +210,7 @@ function keysOf(value, found) {
   assert('the model has no link at all', !/first\.example|second\.example|local\.example|third\.example|news\.example/.test(modelText));
   assert('the model has no host key', !keysOf(res, []).some(k => k === 'host'));
   const lite = await ask(test, { type: 'PAGE_BAR_GET_MODEL', lite: true }, sender());
-  assert('GET_MODEL lite gives the mode, site, state and zoom, and no model', lite.ok === true && lite.mode === 'auto' && lite.site === 'example.org' &&
+  assert('GET_MODEL lite gives the mode, site, state and zoom, and no model', lite.ok === true && lite.mode === 'always' && lite.site === 'example.org' &&
     lite.siteHidden === false && lite.zoom === 1.25 && !('model' in lite));
   const notLite = await ask(test, { type: 'PAGE_BAR_GET_MODEL', lite: 'yes' }, sender());
   assert('only lite true skips the model', notLite.ok === true && !!notLite.model);
@@ -400,9 +400,13 @@ function keysOf(value, found) {
   test = createContext();
   res = await ask(test, { type: 'PAGE_BAR_HIDE_SITE', site: 'evil.example', url: 'https://evil.example/' }, sender());
   assert('HIDE_SITE stores the host of the sender without www.', res.ok === true && res.site === 'example.org' &&
-    same(test.local.pageBarSettingsV1, { mode: 'auto', hiddenSites: ['example.org'] }));
+    same(test.local.pageBarSettingsV1, { mode: 'always', hiddenSites: ['example.org'] }));
   res = await ask(test, { type: 'PAGE_BAR_GET_MODEL' }, sender());
-  assert('a hidden site gets no model', res.ok === true && res.siteHidden === true && res.mode === 'auto' && !('model' in res));
+  assert('a hidden site gets no model', res.ok === true && res.siteHidden === true && res.mode === 'always' && !('model' in res));
+  test.local.pageBarSettingsV1 = { mode: 'auto', hiddenSites: [] };
+  res = await ask(test, { type: 'PAGE_BAR_GET_MODEL' }, sender({ url: 'https://other.example/' }));
+  assert('a stored Top edge setting (auto) from an older version counts as always', res.ok === true && res.mode === 'always' && !!res.model);
+  test.local.pageBarSettingsV1 = { mode: 'always', hiddenSites: ['example.org'] };
   res = await ask(test, { type: 'PAGE_BAR_OPEN', id: 'b1', where: 'current' }, sender());
   assert('a hidden site cannot open bookmarks', res.ok === false && test.log.updated.length === 0);
   res = await ask(test, { type: 'PAGE_BAR_OPEN_FOLDER', id: 'f1' }, sender());
@@ -416,7 +420,7 @@ function keysOf(value, found) {
   res = await ask(test, { type: 'PAGE_BAR_HIDE_SITE' }, sender({ url: 'https://News.Example.com:8080/x' }));
   assert('hidden hosts are lower case, without the port', same(test.local.pageBarSettingsV1.hiddenSites, ['example.org', 'news.example.com']));
 
-  test.local.pageBarSettingsV1 = { mode: 'auto', hiddenSites: Array.from({ length: 500 }, (_, i) => 'site' + i + '.example') };
+  test.local.pageBarSettingsV1 = { mode: 'always', hiddenSites: Array.from({ length: 500 }, (_, i) => 'site' + i + '.example') };
   res = await ask(test, { type: 'PAGE_BAR_HIDE_SITE' }, sender({ url: 'https://one-more.example/' }));
   assert('a full hide list refuses one more and keeps the old ones', res.ok === false && test.local.pageBarSettingsV1.hiddenSites.length === 500 &&
     test.local.pageBarSettingsV1.hiddenSites.indexOf('one-more.example') === -1);

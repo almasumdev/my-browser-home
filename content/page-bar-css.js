@@ -113,35 +113,22 @@ var PAGE_BAR_CSS = `
 
 /* ===== Bar ===== */
 /* Flush with the top, left and right edges like the new tab bar: a bottom hairline and a soft shadow below.
-   The page moves down by the bar's height in the same .18s ease-out (DOCK_MS in page-bar.js): keep them equal. */
+   The bar shows with no transition (it is simply there while the page loads). Only a bar that is turned on in an open page
+   gets data-anim and slides in, while the page moves down in the same .18s ease-out (DOCK_MS in page-bar.js): keep them equal. */
 .pb-bar {
   position: fixed; top: 0; left: 0; right: 0; z-index: 1;
   display: flex; align-items: center; gap: 2px; height: 48px; padding: 0 6px; border-radius: 0;
   border-width: 0 0 1px; border-color: var(--pb-bar-edge); box-shadow: var(--pb-bar-shadow);
   pointer-events: auto;
   transform: translateY(-100%); opacity: 0; visibility: hidden;
+}
+.pb-wrap[data-open] .pb-bar { transform: none; opacity: 1; visibility: visible; }
+.pb-wrap[data-anim] .pb-bar {
   transition: transform .18s ease-out, opacity .18s ease-out, visibility 0s linear .18s;
 }
-.pb-wrap[data-open] .pb-bar {
-  transform: none; opacity: 1; visibility: visible;
+.pb-wrap[data-anim][data-open] .pb-bar {
   transition: transform .18s ease-out, opacity .18s ease-out, visibility 0s;
 }
-
-/* The hint while the pointer is in the reveal band, before the bar shows. */
-.pb-peek {
-  position: fixed; top: 4px; left: 50%; width: 120px; height: 6px; margin-left: -60px; z-index: 0;
-  border-radius: 3px; pointer-events: none; opacity: 0; visibility: hidden;
-  background: var(--pb-sheen), var(--pb-tint);
-  -webkit-backdrop-filter: var(--pb-filter); backdrop-filter: var(--pb-filter);
-  border: 1px solid var(--pb-border);
-  box-shadow: var(--pb-hi), 0 1px 3px rgba(0, 0, 0, .22);
-  transition: opacity .12s ease-out, visibility 0s linear .12s;
-}
-.pb-wrap[data-peek] .pb-peek {
-  opacity: .6; visibility: visible;
-  transition: opacity .12s ease-out, visibility 0s;
-}
-.pb-wrap[data-open] .pb-peek { opacity: 0; visibility: hidden; }
 
 .pb-items {
   display: flex; align-items: center; gap: 2px; flex: 1 1 0; min-width: 0; height: 100%;
@@ -376,8 +363,7 @@ var PAGE_BAR_CSS = `
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .pb-bar, .pb-wrap[data-open] .pb-bar { transition: none; }
-  .pb-peek, .pb-wrap[data-peek] .pb-peek { transition: none; }
+  .pb-wrap[data-anim] .pb-bar, .pb-wrap[data-anim][data-open] .pb-bar { transition: none; }
   .pb-menu, .pb-toast, .pb-fav.pb-in, .pb-mfav.pb-in { animation: none; }
   .pb-fav.pb-loading, .pb-mfav.pb-loading { animation: none; background: var(--pb-skel-hi); }
   .pb-skel { animation: none; background: var(--pb-skel-hi); }

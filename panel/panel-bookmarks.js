@@ -42,11 +42,10 @@ var panelBm = {
 };
 
 var PANEL_PB_HINTS = {
-  auto: "Point at the top of a page to show it. The page moves down while it shows.",
-  always: "It stays at the top of every page and moves the page down.",
+  always: "Your bookmarks show at the top of every page. The page moves down to make room. Press Alt+Shift+M to move focus to the bar.",
   off: "The bar is off on all sites."
 };
-var PANEL_PB_LABELS = { auto: "Top edge", always: "Always", off: "Off" };
+var PANEL_PB_LABELS = { always: "On", off: "Off" };
 
 document.addEventListener("paneltabchange", function (e) {
   if (!e.detail || e.detail.tab !== "bookmarks") return;

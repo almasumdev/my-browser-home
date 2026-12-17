@@ -93,13 +93,13 @@ Tests (in `tab/tests/page-bar-background.test.js`): SAVE uses sender URL/title a
 - `accBtn`: `aria-label="Google accounts"`, `aria-haspopup="dialog"`, not built when `chrome.extension.inIncognitoContext`. Shows `res.account` cleaned in `applyAnswer` (initials <= 3 chars via `data-t`, color `^#[0-9a-f]{6}$`, image via `validImage`, no SVG, <= 200000) else `pbIcon("user",18)`. Repaints on model reload.
 - Popup: `openSurface` type `"accounts"`, width 360, aligned end. Skeleton rows; send `GET_ACCOUNTS`; render if still current (token check). Cache 60 s; drop on CHANGED.
 - Content: head "Google accounts", "N accounts in this browser" / "1 account in this browser", plus-icon button "Add account" -> OPEN_ACCOUNT `service "add"`, `where "new-fg"`. Rows: avatar, name, email via `pbLabel`, seven `button.pb-acc-svc` (title = service title, aria-label "Gmail, email"). Click `where = pbDisposition(e)`; middle click (auxclick) -> `new-bg`; close popup when `current`. `reason "changed"`: refetch + toast "Your accounts changed. Try again." Empty: "No Google accounts found." / "Sign in to Google, then open a new tab to update this list." + "Sign in to Google" button. Failure: "Couldn't load your accounts." + "Try again". Every handler starts with `isTrusted && guard()`.
-- Check: dark and light page vs new tab bar (height, hairline, chip hover); size holds at zoom 50/100/175%; fullscreen, modals, narrow widths, Top edge reveal unchanged; popup closes on Esc and outside click.
+- Check: dark and light page vs new tab bar (height, hairline, chip hover); size holds at zoom 50/100/175%; fullscreen, narrow widths; popup closes on Esc and outside click.
 
 ## Piece 4: one-click save and edit bubble (B) (needs 2 and 3)
 
 `content/page-bar.js`:
 - Input guard at document_start: window-capture listeners for `beforeinput, input, textInput, compositionstart, compositionupdate, compositionend, paste, copy, cut, select`, each `stopImmediatePropagation()` when `e.target === host` (else page capture listeners could log typed name via `InputEvent.data`).
-- `pageState = {known, savable, saved}`; `refreshPage()` sends GET_PAGE (sequence check) on reveal when unknown, after a full model load while visible, and on `PAGE_BAR_PAGE_CHANGED` (refresh if visible else mark unknown; an open save bubble closes with `"replace"`, applying the name).
+- `pageState = {known, savable, saved}`; `refreshPage()` sends GET_PAGE (sequence check) when the bar shows and it is unknown, after a full model load while visible, and on `PAGE_BAR_PAGE_CHANGED` (refresh if visible else mark unknown; an open save bubble closes with `"replace"`, applying the name).
 - `saveBtn`: label "Bookmark this page", or "Edit bookmark" + `data-saved` when saved. Click while a request runs does nothing. Saved -> open bubble in edit mode. Else SAVE_PAGE; success fills icon and opens bubble ("Bookmark added" when `created`, else "Edit bookmark"). `unsupported` -> toast "This page can't be bookmarked."; other -> "Couldn't save this page. Try again."
 - Empty state "Add this page" saves the same way.
 

@@ -149,7 +149,6 @@ function pbCreateMenus(ctx) {
     ctx.flushFavs();
     updateFade(menu.scroll);
     if (byKeyboard) focusFirstItem(menu);
-    ctx.onState();
   }
 
   // reason: "escape", "outside", "done" (the default), "replace" or "hide". Only a surface reads it.
@@ -165,7 +164,6 @@ function pbCreateMenus(ctx) {
     if (restoreFocus && menu.trigger.isConnected) {
       try { menu.trigger.focus({ preventScroll: true }); } catch (e) {}
     }
-    ctx.onState();
   }
 
   // Under the trigger, clamped to the viewport. All numbers in the bar's own (zoom compensated) units.

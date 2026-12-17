@@ -35,7 +35,7 @@ WHAT YOU GET
 
 BOOKMARKS ON ANY PAGE (OPTIONAL)
 
-Point at the top edge of a web page and your bookmarks bar slides in. Click a bookmark to open it. Press Alt+Shift+M to show or hide it.
+Your bookmarks bar shows at the top of web pages. Click a bookmark to open it. Press Alt+Shift+M to move focus to the bar. You can hide it on one site or turn it off for all sites.
 The bar only shows the bookmarks you saved. It does not read or send the content of the page you are on.
 You are in control. Hide it on a single site, set it to always show, or turn it off on all sites. It never moves the page down.
 
@@ -64,7 +64,7 @@ My Chrome Tab replaces the new tab page with a personal start page and keeps you
 
 How each part serves that purpose (use this in the "Single purpose" field, or the second paragraph as support):
 
-The new tab page is the start page: clock, search, shortcut tiles and a background photo. The bookmarks bar and bookmarks popup on that page hold your saved sites. The side panel is the same start page's tools in a panel that can sit beside any tab: it saves the current page to your bookmarks, searches them, changes the background and lists your Google accounts. The optional bar on web pages shows the same bookmarks at the top edge of other pages, so you do not have to return to the new tab to reach them. Sync keeps the same shortcuts, bookmarks and background on each of your computers. All of these work on one set of data: your shortcuts, bookmarks and settings.
+The new tab page is the start page: clock, search, shortcut tiles and a background photo. The bookmarks bar and bookmarks popup on that page hold your saved sites. The side panel is the same start page's tools in a panel that can sit beside any tab: it saves the current page to your bookmarks, searches them, changes the background and lists your Google accounts. The optional bar on web pages shows the same bookmarks at the top of other pages, so you do not have to return to the new tab to reach them. Sync keeps the same shortcuts, bookmarks and background on each of your computers. All of these work on one set of data: your shortcuts, bookmarks and settings.
 
 CHECK: the Google accounts list and Google sign-in are the parts most likely to be questioned as a second purpose. They are framed as links on your start page and as sync for the same data. If a reviewer pushes back, the accounts list is the easiest piece to remove.
 
@@ -96,7 +96,7 @@ This is used for four things.
 No other use. No page content is read or collected.
 
 **Content script on http and https pages**
-Draws the optional bookmarks bar at the top edge of web pages. It runs only in the top frame, skips the Chrome Web Store, and the user can turn it off. It never gets a bookmark address. It gets names and icons, and the background script opens a bookmark from its id.
+Draws the optional bookmarks bar at the top of web pages. It runs only in the top frame, skips the Chrome Web Store, and the user can turn it off. It never gets a bookmark address. It gets names and icons, and the background script opens a bookmark from its id.
 
 **chrome_url_overrides: newtab**
 Replaces the new tab page with the start page. This is the core feature.
@@ -132,7 +132,7 @@ The form asks what the extension collects or handles. Recommended answers:
 | Personal communications | No | |
 | Location | No | |
 | Web history | Yes (CHECK) | The addresses and titles of the user's shortcuts and bookmarks sync to Firestore. The side panel reads the active tab's address and title to offer "save this page". These are saved links and a page the user chooses to save, not a record of browsing. Ticking it is the cautious answer. Leaving it unticked is defensible. Pick one and match the privacy policy. |
-| User activity | No (CHECK) | The page bar watches the pointer near the top edge to decide when to show, on the device only, never stored or sent. No click, keystroke or scroll tracking is stored or sent. |
+| User activity | No (CHECK) | The page bar does not record or send clicks, keystrokes, pointer movement or scrolling. |
 | Website content | No | The content script never reads page text, images or links. |
 
 Certifications (all three can be ticked, all are true):
@@ -152,7 +152,7 @@ Use real-looking sample data. No personal accounts or email addresses visible. U
 2. Bookmarks popup open from the bar, showing folders and a folder menu. Caption: "Your bookmarks in folders, one click away."
 3. Side panel open beside a news site, on the Bookmarks tab, "This page" card with the Save button and the search field. Caption: "Save the page you are on and search everything you saved."
 4. Backgrounds tab in the side panel, four groups of photos, with the new tab behind in dark glass. Caption: "20 photos, with light or dark glass to match."
-5. A web page with the bookmarks bar revealed at the top edge, plus the "..." menu showing "Hide on this site" and "Turn off on all sites". Caption: "Your bookmarks at the top edge of any page. Hide or turn off anytime."
+5. A web page with the bookmarks bar at the top, plus the "..." menu showing "Hide on this site" and "Turn off on all sites". Caption: "Your bookmarks at the top of any page. Hide or turn off anytime."
 
 Optional 6th if allowed (store accepts up to 5; keep this as a swap): Accounts tab with a sample account and the Gmail, Drive, Meet, Docs, Sheets tiles (use a demo account name and email such as "Alex Sample, alex@example.com").
 

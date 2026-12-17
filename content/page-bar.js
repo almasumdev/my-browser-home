@@ -26,10 +26,12 @@
  * (no text nodes to find), stops events at the shadow root, and ignores clicks when the host was hidden
  * or moved (guard). See docs/design/PAGE-BAR-PLAN.md.
  *
- * At document_start only the key and input guards and the pointer listeners are registered. The bar itself is
- * built after the page is idle, and in "Top edge" mode only when it is first shown. In "Top edge" mode
- * the page first gets only the mode and zoom (a lite answer) and the bookmarks come when the bar is
- * about to show.
+ * The bar is permanent: it shows on every page it may show on (mode "always"), and the page is pushed down once,
+ * as early as the answer of the service worker allows, with no animation. At document_start the key and input
+ * guards are registered and the model is asked for at once. The bar is built and the page pushed in the same
+ * task as the answer arrives (or when <body> exists), so the push is there before the first paint when the
+ * service worker is quick. After that the page stays pushed: only fullscreen, print, a turned off bar or a site
+ * that was hidden remove it. A page change, a focus change, a tab switch, a resize or a new model never do.
  */
 (function () {
   "use strict";
@@ -46,15 +48,6 @@
     ["-webkit-user-modify", "read-only"]
   ];
 
-  var REVEAL_PX = 24;         // pointer inside this top band (and not rushing) reveals the bar
-  var DWELL_MS = 200;         // ... after it has been in the band this long
-  var SPEED_MS = 100;         // the pointer's speed is measured over this window
-  var SLOW_SPEED = 0.6;       // px per ms: faster than this is a pass through the band, not a visit
-  var EXIT_PX = 24;           // a pointer that leaves the page through the top from this close also reveals it
-  var EXIT_MS = 150;          // ... after this long, unless it comes back down first
-  var HIDE_MS = 600;          // the bar hides this long after the pointer leaves it
-  var ABOVE_HIDE_MS = 4000;   // ... or this long when the pointer went up into the browser's tabs and stays there
-  var ZONE_PX = 16;           // extra room around the bar that still counts as "on the bar"
   var INSET = 0;              // the bar is flush with the top, like the new tab bar
   var BAR_H = 48;
   var ITEMS_PAD = 12;         // horizontal padding of .pb-items (4 + 8)
@@ -69,14 +62,16 @@
   var ACC_MAX = 20;
   var ACC_MAX_SERVICES = 12;
   var ACC_IMAGE_MAX = 200000;
-  var CLICK_SETTLE_MS = 300;  // clicks on the bar are ignored this long after it appeared under the pointer
+  var CLICK_SETTLE_MS = 300;  // clicks on the bar are ignored this long after it appeared
   var SAVE_KEEP_MS = 4000;    // a page change this soon after a created bookmark does not close its bubble
-  var DOCK_MS = 180;          // the page moves down in this time: the same as the bar's slide in page-bar-css.js
+  var DOCK_MS = 180;          // when the bar is turned on in an open page, it moves down in this time: the bar's own slide in page-bar-css.js
   var DOCK_EASE = "ease-out";
   var SCAN_CAP = 300;         // elements whose position is looked at when the page is pushed
   var SCAN_QUEUE = 3000;      // the walk never queues more than this many elements
   var SCAN_TICK_MS = 120;     // pinned elements are looked at again at most this often while the page scrolls
   var SCAN_FULL_MS = 1500;    // ... and the walk over the page is repeated at most this often
+  var LOAD_SCAN_MS = 100;     // while the page loads, new elements are looked at in the same task they arrive in, at most this often
+  var LOAD_TAIL_MS = 3000;    // ... and for this long after the load event
   var TRANSITION_PROPS = ["transition", "transition-property", "transition-duration", "transition-timing-function", "transition-delay"];
   var HEADER_BAND = 64;       // a fixed element this far under the bar (a menu under a header that moved with the page) moves too
   var SCAN_SKIP = { SCRIPT: 1, STYLE: 1, LINK: 1, META: 1, NOSCRIPT: 1, TEMPLATE: 1, SVG: 1, IFRAME: 1, CANVAS: 1, IMG: 1, VIDEO: 1 };
@@ -96,15 +91,14 @@
   // ===== State =====
   var dead = false;
   var armed = false;          // a model is loaded and the bar may show
-  var mode = "auto";
+  var mode = "always";
   var siteName = "";
   var siteHidden = false;
   var zoom = 1;
   var ez = 1;                 // 1 / page zoom: the bar's own zoom, so it keeps its size
   var model = null;
-  var needModel = false;      // the full model is wanted (always mode, or the bar is about to show)
-  var fullPending = 0;        // full model requests that have not been answered
-  var revealWanted = null;    // { focus }: a reveal that waits for the model
+  var modelSig = "";          // the model as text: a new answer with the same text changes nothing on screen
+  var accountSig = "";
   var dirty = false;          // something changed while the tab was in the background
   var visible = false;
   var shownAt = -CLICK_SETTLE_MS;   // when the bar appeared without the keyboard (performance.now), for CLICK_SETTLE_MS
@@ -113,11 +107,6 @@
   var rebuildPending = false;
   var theme = "dark";
   var prevFocus = null;
-  var lastX = null;
-  var lastY = null;
-  var zoneSince = 0;          // when the pointer entered the reveal band (0: it is not in it)
-  var samples = [];           // recent pointer positions, for its speed
-  var above = false;          // the pointer left the page through the top and has not come back
   var lastTool = null;
   var loadStarted = false;
   var accountInfo = null;     // { initials, color, image } for the round button, from the model answer. No name, no email.
@@ -130,7 +119,7 @@
   var printing = false;       // between beforeprint and afterprint: the page is not pushed
   // The page push while the bar shows. on: the page is pushed (or moving there). root: the saved inline values of <html>
   // while anything of ours is on the page (also while it moves back). items: the elements moved, with what to put back.
-  var dock = { on: false, root: null, base: 0, push: 0, items: [], byEl: new Map(), pinned: [], timer: 0, scanTimer: 0, settleAt: 0, lastScan: 0, rootFit: [], skip: new Set() };
+  var dock = { on: false, root: null, base: 0, push: 0, items: [], byEl: new Map(), pinned: [], scanTimer: 0, settleAt: 0, lastScan: 0, lastRun: 0, fitAt: 0, fitFails: 0, rootFit: [], skip: new Set() };
   var dockObs = null;         // sees a page write the style of a moved element (or of <html>) and puts ours back on top
 
   var host = null;
@@ -143,19 +132,20 @@
   var optsBtn = null;
   var menus = null;
   var toastBox = null;
-  var peekEl = null;
 
-  var dwellTimer = 0;
-  var exitTimer = 0;
-  var hideTimer = 0;
   var toastTimer = 0;
   var aliveTimer = 0;
   var resizeQueued = false;
   var syncQueued = false;
   var loadSeq = 0;
+  var answered = false;       // the first answer of the service worker has been used
+  var bodyWatch = null;       // waits for <body>
+  var animTimer = 0;
+  var loadStop = 0;
+  var sizeObs = null;         // sees <html> or <body> change size (an app draws itself) and checks that the page does not scroll by the push
+  var loadObs = null;         // sees elements arrive while the page loads, so a header that comes late is moved before it is drawn
 
   var listeners = [];
-  var observer = null;
   var colorQuery = null;
 
   // Model, indexed by indexModel().
@@ -218,12 +208,9 @@
   }
 
   function clearTimers() {
-    if (dwellTimer) clearTimeout(dwellTimer);
-    if (exitTimer) clearTimeout(exitTimer);
-    if (hideTimer) clearTimeout(hideTimer);
     if (toastTimer) clearTimeout(toastTimer);
     if (aliveTimer) clearInterval(aliveTimer);
-    dwellTimer = exitTimer = hideTimer = toastTimer = aliveTimer = 0;
+    toastTimer = aliveTimer = 0;
   }
 
   // Removes the bar and every listener. Used when the extension was reloaded or removed under a live page.
@@ -231,22 +218,22 @@
     if (dead) return;
     dead = true;
     clearTimers();
-    dockLeave(true);
+    dockFinish();
     for (var i = 0; i < listeners.length; i++) {
       try { listeners[i][0].removeEventListener(listeners[i][1], listeners[i][2], listeners[i][3]); } catch (e) {}
     }
     listeners = [];
-    if (observer) { try { observer.disconnect(); } catch (e) {} observer = null; }
+    if (bodyWatch) { try { bodyWatch.disconnect(); } catch (e) {} bodyWatch = null; }
+    if (animTimer) { clearTimeout(animTimer); animTimer = 0; }
     try { chrome.runtime.onMessage.removeListener(onRuntimeMessage); } catch (e) {}
     if (host) { try { host.remove(); } catch (e) {} }
-    host = shadow = wrap = bar = itemsEl = saveBtn = accBtn = optsBtn = menus = toastBox = peekEl = null;
+    host = shadow = wrap = bar = itemsEl = saveBtn = accBtn = optsBtn = menus = toastBox = null;
     prevFocus = null;
     model = null;
     accountInfo = null;
     accCache = null;
     accView = null;
     pageState = { known: false, savable: false, saved: null };
-    revealWanted = null;
     favsById.clear();
     pendingFavs = [];
     chipCache = [];
@@ -257,16 +244,12 @@
     return type === "text/html" || type === "application/xhtml+xml";
   }
 
-  function hasModal() {
-    try { return !!document.querySelector(":modal"); } catch (e) { return false; }
-  }
-
   function canShow() {
     return pbShouldShow({
       mode: mode,
       siteHidden: siteHidden,
       fullscreen: !!document.fullscreenElement,
-      modal: hasModal(),
+      shown: visible,
       width: window.innerWidth,
       height: window.innerHeight,
       contentType: document.contentType
@@ -379,8 +362,8 @@
     applyZoom();
     lastFitKey = "";
     if (visible) {
-      // The bar changed size: the page is pushed by the new height.
-      if (dock.on) { dockLeave(true); dockEnter(); }
+      // The bar changed size: the page is pushed by the new height (in the same task, so nothing is drawn in between).
+      if (dock.on) { dockFinish(); dockEnter(false); }
       fit(false);
       if (menus) menus.place();
     }
@@ -595,9 +578,6 @@
 
     wrap = pbEl("div", "pb-wrap");
     wrap.setAttribute("data-theme", theme);
-    peekEl = pbEl("div", "pb-peek");
-    peekEl.setAttribute("aria-hidden", "true");
-    wrap.appendChild(peekEl);
     bar = pbEl("div", "pb-bar pb-glass");
     bar.setAttribute("role", "toolbar");
     bar.setAttribute("aria-label", "Bookmarks");
@@ -680,7 +660,6 @@
     }
     wrap.addEventListener("pointerdown", onInnerPointerDown);
     wrap.addEventListener("focusin", onInnerFocusIn);
-    wrap.addEventListener("focusout", onInnerFocusOut);
 
     menus = pbCreateMenus({
       wrap: function () { return wrap; },
@@ -696,8 +675,7 @@
       flushFavs: flushFavs,
       guard: guard,
       openBookmark: openBookmark,
-      openFolder: openFolder,
-      onState: onMenuState
+      openFolder: openFolder
     });
     applyZoom();
   }
@@ -735,14 +713,6 @@
     return false;
   }
 
-  // The top layer shows the most recently opened element last, so open it again before each reveal.
-  function promote() {
-    try {
-      if (host.matches(":popover-open")) host.hidePopover();
-      host.showPopover();
-    } catch (e) {}
-  }
-
   function ensureBuilt() {
     if (!host) createHost();
     if (!mountHost()) return false;
@@ -758,9 +728,9 @@
 
   function unmountDom() {
     if (menus) menus.close(false, "hide");
-    dockLeave(true);
+    dockFinish();
     if (host) { try { host.remove(); } catch (e) {} }
-    host = shadow = wrap = bar = itemsEl = saveBtn = accBtn = optsBtn = menus = toastBox = peekEl = null;
+    host = shadow = wrap = bar = itemsEl = saveBtn = accBtn = optsBtn = menus = toastBox = null;
     accCache = null;
     accView = null;
     built = false;
@@ -1022,12 +992,6 @@
     if (t && bar && bar.contains(t) && t.tagName === "BUTTON") setRoving(t);
   }
 
-  function onInnerFocusOut(e) {
-    if (!e.isTrusted) return;
-    // After the move: focus that left the bar altogether lets the bar hide again.
-    setTimeout(function () { if (!dead) scheduleHide(); }, 0);
-  }
-
   function onInnerPointerDown(e) {
     if (!e.isTrusted || !menus || !menus.isOpen()) return;
     var t = e.target;
@@ -1040,8 +1004,9 @@
   // ===== The page moves down while the bar shows =====
   // The bar is docked, not floating: while it shows, <html> gets a top margin of the bar's height, and the
   // fixed or sticky elements pinned to the top (a site's own header) move down by the same amount, so the
-  // bar never hides a site's menu. Both use the bar's own time and easing. Everything we set is inline and is
-  // put back exactly (value and priority) when the bar hides, is turned off, goes away or the page is printed.
+  // bar never hides a site's menu. It happens once, without animation (with the bar's own time and easing only when
+  // the bar is turned on in a page that is already open). Everything we set is inline and is put back exactly (value
+  // and priority) when the bar is turned off, goes away, in fullscreen or when the page is printed.
   // Sites that place their header with script on every scroll may put it back under the bar.
   function reducedMotion() {
     try { return !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches); } catch (e) { return false; }
@@ -1213,7 +1178,8 @@
   function dockDescribe(m, push) {
     if (m.entry.kind === "sticky") {
       // Where it sticks moves down, so it sticks under the bar and moves with the page when it does not stick.
-      return { prop: "top", from: m.cs.top, to: (m.top + push) + "px" };
+      // One as high as the window (a sidebar of height 100vh) gets shorter by the push, or its bottom would be cut off.
+      return { prop: "top", from: m.cs.top, to: (m.top + push) + "px", extra: dockClamps(m.entry.el, m.cs, m.h, push) };
     }
     // Held from its top edge (a header, a drawer, an app shell): the top edge goes down. A transform would make it the
     // containing block of the fixed elements inside it (a masthead, a menu), which then scroll away with the page.
@@ -1489,20 +1455,62 @@
     if (at !== -1) dock.items.splice(at, 1);
   }
 
-  function dockEnter() {
+  // Tries the maximum heights of dockFitPlan on a page that is too high by the push, and returns them when the page
+  // fits again. Nothing stays set: they are set, measured and set back. skip: elements that are in the plan already.
+  function dockFitTrial(push, skip) {
+    var root = document.documentElement;
+    var fits = dockFitPlan(push).filter(function (x) { return skip.indexOf(x.entry.el) === -1; });
+    if (!fits.length) return [];
+    var trial = [];
+    for (var f = 0; f < fits.length; f++) {
+      var fel = fits[f].entry.el;
+      trial.push([fel, saveInline(fel, wantProps(fits[f].want).concat(TRANSITION_PROPS))]);
+      fel.style.setProperty("transition", "none", "important");
+      setWant(fel, fits[f].want);
+    }
+    void root.offsetHeight;
+    // It did not help (the page is higher for another reason): leave it as it was.
+    var helped = root.scrollHeight <= window.innerHeight + 1;
+    for (var u = trial.length - 1; u >= 0; u--) restoreInline(trial[u][0], trial[u][1]);
+    return helped ? fits : [];
+  }
+
+  // The page scrolls now and would not without the push: true.
+  function scrollsOnlyByPush(root, push) {
+    var sh = root.scrollHeight;
+    return sh > window.innerHeight + 1 && sh - push <= window.innerHeight + 1;
+  }
+
+  // Sets the fits that dockFitTrial gave. <html> itself is held by dock.root: its maximum height moves with its margin.
+  function dockApplyFits(fits, animate) {
+    var rs = document.documentElement.style;
+    for (var g = 0; g < fits.length; g++) {
+      var want = fits[g].want;
+      if (fits[g].entry.el === document.documentElement) {
+        var list = [{ prop: want.prop, from: want.from, to: want.to }].concat(want.extra || []);
+        for (var r = 0; r < list.length; r++) {
+          dock.rootFit.push(list[r]);
+          rs.setProperty(list[r].prop, list[r].to, "important");
+        }
+      } else {
+        dockAdd(fits[g].entry, want, animate);
+      }
+    }
+  }
+
+  function dockEnter(animate) {
     if (dock.on || !host || printing) return;
     var root = document.documentElement;
     if (!root || !document.body) return;
     if (dock.root) dockFinish();
-    var animate = !reducedMotion();
+    animate = !!animate && !reducedMotion();
     var strip = dockStrip();
     var push = strip / htmlZoom();
     var base = parseFloat(getComputedStyle(root).marginTop) || 0;
-    // A page that does not scroll (an app that is as high as the window) must not start to scroll because of the push.
-    var fills = root.scrollHeight <= window.innerHeight + 1;
     dock.on = true;
     dock.base = base;
     dock.push = push;
+    dock.fitFails = 0;
     dock.root = saveInline(root, ["margin-top", "overflow-anchor", "max-height", "min-height"].concat(TRANSITION_PROPS));
     dock.rootFit = [];
     var rs = root.style;
@@ -1525,27 +1533,11 @@
     }
     void root.offsetHeight;
     pickTheme();
-    // The page has grown by the push (it was as high as the window): its elements of window height get shorter by it.
+    // A page that was as high as the window has grown by the push: its elements of window height get shorter by it.
     var fits = [];
-    if (fills && root.scrollHeight > window.innerHeight + 1) {
-      fits = dockFitPlan(push).filter(function (x) {
-        for (var k = 0; k < adds.length; k++) if (adds[k].entry.el === x.entry.el) return false;
-        return true;
-      });
-      var from = trial.length;
-      for (var f = 0; f < fits.length; f++) {
-        var fel = fits[f].entry.el;
-        trial.push([fel, saveInline(fel, wantProps(fits[f].want).concat(TRANSITION_PROPS))]);
-        fel.style.setProperty("transition", "none", "important");
-        setWant(fel, fits[f].want);
-      }
-      void root.offsetHeight;
-      // It did not help (the page is higher for another reason): leave it as it was.
-      if (fits.length && root.scrollHeight > window.innerHeight + 1) {
-        for (var u = trial.length - 1; u >= from; u--) restoreInline(trial[u][0], trial[u][1]);
-        trial.length = from;
-        fits = [];
-      }
+    if (scrollsOnlyByPush(root, push)) {
+      var moved = adds.map(function (x) { return x.entry.el; });
+      fits = dockFitTrial(push, moved);
     }
     for (var n = 0; n < trial.length; n++) restoreInline(trial[n][0], trial[n][1]);
     // <html> itself is held by dock.root: its maximum height moves with its margin.
@@ -1553,49 +1545,41 @@
     for (var h = fits.length - 1; h >= 0; h--) {
       if (fits[h].entry.el === root) { rootFit = [{ prop: fits[h].want.prop, from: fits[h].want.from, to: fits[h].want.to }].concat(fits[h].want.extra || []); fits.splice(h, 1); }
     }
-    // Then back to the start, and on to the end with the transition.
-    rs.setProperty("margin-top", base + "px", "important");
-    for (var rf = 0; rf < rootFit.length; rf++) rs.setProperty(rootFit[rf].prop, rootFit[rf].from, "important");
     dock.rootFit = rootFit;
-    void root.offsetHeight;
-    if (animate) rs.setProperty("transition", transitionValue(root, ["margin-top"].concat(rootFit.map(function (x) { return x.prop; }))), "important");
+    if (animate) {
+      // Back to the start, and on to the end with the transition.
+      rs.setProperty("margin-top", base + "px", "important");
+      for (var rf = 0; rf < rootFit.length; rf++) rs.setProperty(rootFit[rf].prop, rootFit[rf].from, "important");
+      void root.offsetHeight;
+      rs.setProperty("transition", transitionValue(root, ["margin-top"].concat(rootFit.map(function (x) { return x.prop; }))), "important");
+    }
     rs.setProperty("margin-top", (base + push) + "px", "important");
     for (var rt = 0; rt < rootFit.length; rt++) rs.setProperty(rootFit[rt].prop, rootFit[rt].to, "important");
     for (var a = 0; a < adds.length; a++) dockAdd(adds[a].entry, adds[a].want, animate);
     for (var g = 0; g < fits.length; g++) dockAdd(fits[g].entry, fits[g].want, animate);
+    if (!animate) {
+      // No transition was asked for: the page's own transitions on <html> come back, after the end state is in place.
+      void root.offsetHeight;
+      restoreInline(root, dock.root.slice(4));
+    }
     // The page may react to the push by changing <html> or <body> (a docked widget, a class): look again then.
     dockWatch(root, ["style", "class"]);
     dockWatch(document.body, ["style", "class"]);
+    watchLoad();
+    watchSize();
     dock.lastScan = performance.now();
     dock.settleAt = dock.lastScan + (animate ? DOCK_MS + 40 : 0);
     // Once it has settled, look again: a page may react to the push (a header that appears or is moved by the page itself).
-    scheduleDockRefresh(DOCK_MS + 120);
-  }
-
-  // immediate: put the page back at once (the bar is removed, or the page is printed).
-  function dockLeave(immediate) {
-    if (!dock.on && !dock.root) return;
-    var wasOn = dock.on;
-    dock.on = false;
-    if (dock.scanTimer) { clearTimeout(dock.scanTimer); dock.scanTimer = 0; }
-    if (immediate || !dock.root || reducedMotion()) { dockFinish(); return; }
-    if (!wasOn) return;
-    document.documentElement.style.setProperty("margin-top", dock.base + "px", "important");
-    for (var r = 0; r < dock.rootFit.length; r++) document.documentElement.style.setProperty(dock.rootFit[r].prop, dock.rootFit[r].from, "important");
-    for (var i = 0; i < dock.items.length; i++) {
-      dock.items[i].el.style.setProperty(dock.items[i].prop, dock.items[i].from, "important");
-      for (var x = 0; x < dock.items[i].extra.length; x++) dock.items[i].el.style.setProperty(dock.items[i].extra[x].prop, dock.items[i].extra[x].from, "important");
-    }
-    if (dock.timer) clearTimeout(dock.timer);
-    dock.timer = setTimeout(dockFinish, DOCK_MS + 60);
+    scheduleDockRefresh(animate ? DOCK_MS + 120 : SCAN_TICK_MS);
   }
 
   // Puts every inline value back as the page had it.
   function dockFinish() {
-    if (dock.timer) { clearTimeout(dock.timer); dock.timer = 0; }
     if (dock.scanTimer) { clearTimeout(dock.scanTimer); dock.scanTimer = 0; }
     var root = document.documentElement;
     if (dockObs) { try { dockObs.disconnect(); } catch (e) {} }
+    stopLoadWatch();
+    if (sizeObs) { try { sizeObs.disconnect(); } catch (e) {} sizeObs = null; }
     if (root && dock.root) { try { restoreInline(root, dock.root); } catch (e) {} }
     for (var i = dock.items.length - 1; i >= 0; i--) {
       try { restoreInline(dock.items[i].el, dock.items[i].saved); } catch (e) {}
@@ -1607,6 +1591,67 @@
     dock.rootFit = [];
     dock.skip = new Set();
     dock.on = false;
+  }
+
+  // Milliseconds since the load event of the page, or -1 when it has not happened yet.
+  function loadAge() {
+    try {
+      var nav = performance.getEntriesByType("navigation")[0];
+      if (nav && nav.loadEventEnd > 0) return Math.max(0, performance.now() - nav.loadEventEnd);
+    } catch (e) {}
+    return document.readyState === "complete" ? LOAD_TAIL_MS : -1;
+  }
+
+  // While the page loads (and LOAD_TAIL_MS after the load event, or after a page change in a single page app), elements
+  // arrive that the plan has not seen: a header or an app root that a script adds is looked at in the same task it arrives
+  // in, before the page is drawn again. ms: how long to watch, or 0 until the load event ends it.
+  function watchNew(ms) {
+    if (typeof MutationObserver !== "function" || !document.body) return;
+    if (loadStop) { clearTimeout(loadStop); loadStop = 0; }
+    if (!loadObs) {
+      try {
+        loadObs = new MutationObserver(onLoadMutations);
+        loadObs.observe(document.body, { childList: true, subtree: true });
+      } catch (e) { loadObs = null; return; }
+    }
+    if (ms > 0) loadStop = setTimeout(stopLoadWatch, ms);
+  }
+
+  function watchLoad() {
+    var age = loadAge();
+    if (age < 0) watchNew(0);
+    else if (age < LOAD_TAIL_MS) watchNew(LOAD_TAIL_MS - age);
+  }
+
+  // A change of the size of <html> or <body> is delivered after layout and before the page is drawn: a page that
+  // starts to scroll by the push because of it gets its fit in time.
+  function watchSize() {
+    if (sizeObs || typeof ResizeObserver !== "function") return;
+    try {
+      sizeObs = new ResizeObserver(function () { if (dock.on && !dead && dock.root) dockRefit(); });
+      sizeObs.observe(document.documentElement);
+      sizeObs.observe(document.body);
+    } catch (e) { sizeObs = null; }
+  }
+
+  function stopLoadWatch() {
+    if (loadStop) { clearTimeout(loadStop); loadStop = 0; }
+    if (loadObs) { try { loadObs.disconnect(); } catch (e) {} loadObs = null; }
+  }
+
+  function onLoadMutations() {
+    if (!dock.on || dead || !dock.root) return;
+    if (performance.now() - dock.lastRun < LOAD_SCAN_MS) { scheduleDockRefresh(LOAD_SCAN_MS); return; }
+    dock.lastScan = 0;
+    dockRefresh();
+  }
+
+  function onWindowLoad(e) {
+    if (!e.isTrusted || !dock.on) return;
+    if (loadObs) watchNew(LOAD_TAIL_MS);
+    // An app that draws itself after the load event is looked at once more.
+    dock.lastScan = 0;
+    scheduleDockRefresh(SCAN_TICK_MS);
   }
 
   // The page scrolled or changed while it is pushed: a fixed header that appears now is moved too, one that went is let go.
@@ -1623,9 +1668,10 @@
     if (!dock.on || dead || !dock.root) return;
     var now = performance.now();
     if (now < dock.settleAt) { scheduleDockRefresh(0); return; }
+    dock.lastRun = now;
     var strip = dockStrip();
     var i;
-    if (now - dock.lastScan > SCAN_FULL_MS) {
+    if (now - dock.lastScan > SCAN_FULL_MS || dock.lastScan === 0) {
       dock.pinned = findPinned();
       dock.lastScan = now;
     }
@@ -1634,8 +1680,19 @@
     }
     var plan = dockPlan(dock.pinned, strip, dock.push);
     for (i = 0; i < plan.drops.length; i++) dockRemove(plan.drops[i]);
-    var animate = !reducedMotion();
-    for (i = 0; i < plan.adds.length; i++) dockAdd(plan.adds[i].entry, plan.adds[i].want, animate);
+    for (i = 0; i < plan.adds.length; i++) dockAdd(plan.adds[i].entry, plan.adds[i].want, false);
+    dockRefit();
+  }
+
+  // An app that draws itself after the push (most do) is as high as the window and now scrolls by the push: its elements
+  // of window height get shorter by it, the same as for a page that was ready. At most three tries, a second apart.
+  function dockRefit() {
+    var root = document.documentElement;
+    if (dock.fitFails >= 3 || (dock.fitAt && performance.now() - dock.fitAt < 1000)) return;
+    if (!scrollsOnlyByPush(root, dock.push)) return;
+    var fits = dockFitTrial(dock.push, dock.items.map(function (x) { return x.el; }));
+    if (!fits.length) { dock.fitFails++; dock.fitAt = performance.now(); return; }
+    dockApplyFits(fits, false);
   }
 
   function onScroll() {
@@ -1643,42 +1700,56 @@
   }
 
   // ===== Showing and hiding =====
-  function reveal(focus) {
-    if (dead || !armed) return false;
+  // <body> is needed to push the page. At document_start it may not exist yet: this waits for it, once.
+  function whenBody(fn) {
+    if (document.body) { fn(); return; }
+    if (bodyWatch || typeof MutationObserver !== "function") return;
+    bodyWatch = new MutationObserver(function () {
+      if (!document.body) return;
+      bodyWatch.disconnect();
+      bodyWatch = null;
+      if (!dead) fn();
+    });
+    bodyWatch.observe(document, { childList: true, subtree: true });
+  }
+
+  // Shows the bar and pushes the page down by its height. animate is for a bar that is turned on in a page that is
+  // already open (from the side panel): the page moves down smoothly. While a page loads it is pushed at once.
+  function show(focus, animate) {
+    if (dead || !armed || printing) return false;
     if (!alive()) { teardown(); return false; }
-    if (!canShow()) return false;
-    if (!model) {
-      // A lite answer came first: the bookmarks are fetched now, and the reveal goes on when they are here.
-      wantModel(focus);
-      return false;
-    }
+    if (!canShow() || !model) return false;
+    if (!document.body) { whenBody(function () { show(focus, animate); }); return false; }
     if (!ensureBuilt()) return false;
-    promote();
+    animate = !!animate && !reducedMotion();
     pickTheme();
     applyZoom();
     fit(false);
-    dockEnter();
+    // The bar's own slide only runs when asked for: a bar that shows while the page loads is simply there.
+    if (animate) {
+      wrap.setAttribute("data-anim", "");
+      if (animTimer) clearTimeout(animTimer);
+      animTimer = setTimeout(function () { animTimer = 0; if (wrap) wrap.removeAttribute("data-anim"); }, DOCK_MS + 60);
+    } else {
+      wrap.removeAttribute("data-anim");
+    }
+    dockEnter(animate);
     wrap.setAttribute("data-open", "");
     if (!visible && !focus) shownAt = performance.now();
     visible = true;
     if (!pageState.known) refreshPage();
-    cancelDwell();
     if (!aliveTimer) aliveTimer = setInterval(checkAlive, ALIVE_MS);
     if (focus) focusBar();
-    // Revealed from above the page (the browser's tabs): it goes away again if the pointer never comes back.
-    else if (above) { cancelHide(); scheduleHide(); }
     return true;
   }
 
+  // The page and the bar go back to how they were, at once (fullscreen, a window too small for it, or the bar was removed).
   function hide(restore) {
-    cancelDwell();
-    cancelExit();
-    cancelHide();
     visible = false;
     if (menus) menus.close(false, "hide");
     var inside = focusIsInside();
-    if (wrap) wrap.removeAttribute("data-open");
-    dockLeave(false);
+    if (wrap) { wrap.removeAttribute("data-anim"); wrap.removeAttribute("data-open"); }
+    dockFinish();
     if (aliveTimer) { clearInterval(aliveTimer); aliveTimer = 0; }
     if (inside) {
       if (restore) restoreFocus();
@@ -1696,13 +1767,13 @@
     if (!alive()) teardown();
   }
 
-  // The tab may be left with the bar hidden, or the page may have changed what is allowed.
+  // Fullscreen started or ended, or the page changed what is allowed. Nothing else takes the bar away or brings it back.
   function syncVisibility() {
     syncQueued = false;
     if (dead || !armed) return;
     var ok = canShow();
     if (visible && !ok) hide(false);
-    else if (!visible && ok && mode === "always") reveal(false);
+    else if (!visible && ok) show(false, false);
   }
 
   function queueSync() {
@@ -1711,178 +1782,20 @@
     requestAnimationFrame(syncVisibility);
   }
 
+  // Turned off, or hidden on this site: the bar goes at once.
   function disarm() {
     armed = false;
-    revealWanted = null;
+    modelSig = "";
     accountInfo = null;
+    accountSig = "";
     accCache = null;
     pageState = { known: false, savable: false, saved: null };
-    cancelDwell();
-    cancelExit();
-    cancelHide();
     if (visible || host) hide(false);
-    // Turned off or hidden on this site: the bar goes at once, so the page does not wait for the slide.
-    dockLeave(true);
+    dockFinish();
     maybeUnmount();
   }
 
-  function onMenuState() {
-    if (!menuOpen()) scheduleHide();
-  }
-
   // ===== Pointer =====
-  function cancelDwell() {
-    if (dwellTimer) { clearTimeout(dwellTimer); dwellTimer = 0; }
-    zoneSince = 0;
-    setPeek(false);
-  }
-
-  function cancelHide() {
-    if (hideTimer) { clearTimeout(hideTimer); hideTimer = 0; }
-  }
-
-  function cancelExit() {
-    if (exitTimer) { clearTimeout(exitTimer); exitTimer = 0; }
-  }
-
-  // The bar and ZONE_PX below it keep it open.
-  function inZone(y) {
-    return y <= (INSET + BAR_H + ZONE_PX) * ez;
-  }
-
-  function inRevealBand(y) {
-    return y <= REVEAL_PX * ez;
-  }
-
-  // Pointer speed in px per ms (in page units) over the last SPEED_MS: the path it covered in that
-  // window, counting the step that led into it. A pointer that stopped reads 0.
-  function pointerSpeed(now) {
-    var path = 0;
-    for (var i = 1; i < samples.length; i++) {
-      var a = samples[i - 1];
-      var b = samples[i];
-      if (b.t < now - SPEED_MS || b.t - a.t > SPEED_MS) continue;
-      path += Math.sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y));
-    }
-    return path / SPEED_MS;
-  }
-
-  function trackPointer(x, y, now) {
-    samples.push({ t: now, x: x, y: y });
-    while (samples.length > 1 && (now - samples[0].t > 2 * SPEED_MS || samples.length > 200)) samples.shift();
-  }
-
-  function setPeek(on) {
-    if (!wrap || !peekEl) return;
-    if (on) wrap.setAttribute("data-peek", "");
-    else wrap.removeAttribute("data-peek");
-  }
-
-  // The pointer is in the reveal band: a slim pill hints that the bar is up here.
-  function showPeek() {
-    if (visible || dead || !canShow()) return;
-    if (!host) createHost();
-    if (!mountHost() || !wrap) return;
-    pickTheme();
-    applyZoom();
-    setPeek(true);
-  }
-
-  // Reveals once the pointer has been in the band for DWELL_MS and is slow or still. While it is
-  // still rushing, a timer looks again (a pointer that stops sends no more events).
-  function checkReveal() {
-    if (dead || !armed || visible || mode !== "auto" || zoneSince === 0) return;
-    var now = performance.now();
-    var wait = DWELL_MS - (now - zoneSince);
-    if (wait <= 0 && pointerSpeed(now) < SLOW_SPEED * ez) {
-      reveal(false);
-      return;
-    }
-    if (dwellTimer) return;
-    dwellTimer = setTimeout(function () {
-      dwellTimer = 0;
-      checkReveal();
-    }, wait > 0 ? wait : SPEED_MS / 2);
-  }
-
-  function scheduleHide() {
-    if (!visible || mode !== "auto" || hideTimer) return;
-    if (menuOpen() || focusIsInside()) return;
-    if (!above && lastY !== null && inZone(lastY)) return;
-    hideTimer = setTimeout(function () {
-      hideTimer = 0;
-      if (!visible || mode !== "auto" || menuOpen() || focusIsInside()) return;
-      if (!above && lastY !== null && inZone(lastY)) return;
-      hide(false);
-    }, above ? ABOVE_HIDE_MS : HIDE_MS);
-  }
-
-  function onPointerMove(e) {
-    if (!e.isTrusted || !armed || mode !== "auto") return;
-    var wasAbove = above;
-    above = false;
-    lastX = e.clientX;
-    lastY = e.clientY;
-    var now = performance.now();
-    trackPointer(e.clientX, e.clientY, now);
-    // Back in the page: the longer wait for a pointer up in the browser's tabs ends, the normal one starts below the bar.
-    if (wasAbove) cancelHide();
-    if (exitTimer && !inZone(e.clientY)) cancelExit();
-    if (!visible) {
-      if (inRevealBand(e.clientY) && e.buttons === 0) {
-        if (!zoneSince) {
-          zoneSince = now;
-          showPeek();
-        }
-        checkReveal();
-      } else if (zoneSince || dwellTimer) {
-        cancelDwell();
-      }
-      return;
-    }
-    if (inZone(e.clientY)) cancelHide();
-    else scheduleHide();
-  }
-
-  // True when the pointer left the page through its top edge (on its way to the browser's tabs or
-  // toolbar) and not into a frame, or out of a side.
-  function leftThroughTop(e) {
-    var limit = EXIT_PX * ez;
-    if (lastY === null || lastY > limit) return false;
-    var y = isFinite(e.clientY) ? e.clientY : lastY;
-    if (y > limit) return false;
-    var x = isFinite(e.clientX) ? e.clientX : lastX;
-    if (y >= 0 && x !== null && (x < 0 || x >= viewportWidth())) return false;
-    try {
-      // A pointer that moved into a frame also leaves this document, with no target to name.
-      if (lastX !== null) {
-        var hit = document.elementFromPoint(lastX, lastY);
-        var tag = hit && hit.tagName ? hit.tagName.toLowerCase() : "";
-        if (tag === "iframe" || tag === "frame" || tag === "object" || tag === "embed") return false;
-      }
-    } catch (err) {}
-    return true;
-  }
-
-  // The pointer left the page. Up into the browser's own tabs: the bar comes down to meet it.
-  function onMouseOut(e) {
-    if (!e.isTrusted || !armed || e.relatedTarget) return;
-    cancelDwell();
-    cancelExit();
-    var top = leftThroughTop(e);
-    above = top;
-    lastY = top ? -1 : 1e9;
-    cancelHide();
-    if (top && !visible && mode === "auto") {
-      exitTimer = setTimeout(function () {
-        exitTimer = 0;
-        if (!visible && above && armed) reveal(false);
-      }, EXIT_MS);
-      return;
-    }
-    scheduleHide();
-  }
-
   function onWindowPointerDown(e) {
     if (!e.isTrusted || !menus || !menus.isOpen()) return;
     if (e.target !== host) menus.close(false, "outside");
@@ -1950,11 +1863,10 @@
     }
   }
 
-  // First Escape closes a menu, the next one hides the bar and gives the page its focus back.
+  // First Escape closes a menu, the next one gives the page its focus back.
   function escapeBar() {
     if (menuOpen()) { menus.close(true, "escape"); return; }
-    if (mode === "auto") hide(true);
-    else restoreFocus();
+    restoreFocus();
   }
 
   // ===== Google accounts =====
@@ -2314,9 +2226,10 @@
     };
   }
 
+  // While it is not known (a page change, a new model) the button keeps its look until the answer is here: no flicker.
   function paintSaveBtn() {
-    if (!saveBtn) return;
-    var saved = pageState.known && !!pageState.saved;
+    if (!saveBtn || !pageState.known) return;
+    var saved = !!pageState.saved;
     var label = saved ? "Edit bookmark" : "Bookmark this page";
     saveBtn.title = label;
     saveBtn.setAttribute("aria-label", label);
@@ -2349,8 +2262,8 @@
     if (menus && menus.type() === "save" && !justCreated) menus.close(false, "replace");
     markPageUnknown();
     if (visible) refreshPage();
-    // A single page app may have a new header now: look again once it has drawn.
-    if (dock.on) { dock.lastScan = 0; scheduleDockRefresh(400); }
+    // A single page app may have a new header now: look again once it has drawn. The page stays where it is.
+    if (dock.on) { dock.lastScan = 0; dock.fitFails = 0; watchNew(LOAD_TAIL_MS); scheduleDockRefresh(400); }
   }
 
   function onSavedUpdate(raw) {
@@ -2471,114 +2384,80 @@
   }
 
   // ===== Loading =====
-  // lite: the answer was asked for without the model.
-  function applyAnswer(res, lite) {
-    var nextMode = res && PAGE_BAR_MODES.indexOf(res.mode) !== -1 ? res.mode : "auto";
-    mode = nextMode;
+  function applyAnswer(res) {
+    var firstAnswer = !answered;
+    answered = true;
+    mode = res && PAGE_BAR_MODES.indexOf(res.mode) !== -1 ? res.mode : "always";
     siteName = typeof res.site === "string" ? res.site.slice(0, 253) : "";
     siteHidden = res.siteHidden === true;
     var z = Number(res.zoom);
     zoom = isFinite(z) && z >= 0.25 && z <= 5 ? z : 1;
     ez = 1 / zoom;
-    if (mode === "off" || siteHidden) {
+    if (mode === "off" || siteHidden || !res.model) {
       model = null;
-      needModel = false;
       disarm();
       return;
     }
-    if (!res.model) {
-      if (!lite) {
-        model = null;
-        needModel = false;
-        disarm();
-        return;
-      }
-      // Lite answer: the bar may show, the bookmarks are not here yet. "Always" wants them now, the
-      // top edge mode when the bar is first shown.
-      armed = true;
-      applyZoom();
-      if (mode === "always") {
-        needModel = true;
-        load(true);
-      }
-      return;
+    var wasArmed = armed;
+    // A new answer with the same bookmarks changes nothing on screen: the chips and their icons are not drawn again.
+    var next = cleanModel(res.model);
+    var sig = JSON.stringify(next);
+    var changed = sig !== modelSig;
+    if (changed) {
+      model = next;
+      modelSig = sig;
+      indexModel();
+      // Icons already known stay; they are asked for again so a changed bookmark gets its new icon.
+      asked.clear();
+      iconCache.forEach(function (value, key) { if (!value) iconCache.delete(key); });
+      if (built) rebuildPending = true;
     }
-    // Icons already known stay; they are asked for again so a changed bookmark gets its new icon.
-    asked.clear();
-    iconCache.forEach(function (value, key) { if (!value) iconCache.delete(key); });
-    model = cleanModel(res.model);
-    accountInfo = isIncognito() ? null : cleanAccountLook(res.account);
-    paintAccountBtn();
-    indexModel();
+    var look = isIncognito() ? null : cleanAccountLook(res.account);
+    var lookSig = JSON.stringify(look);
+    if (lookSig !== accountSig) {
+      accountSig = lookSig;
+      accountInfo = look;
+      paintAccountBtn();
+    }
     armed = true;
     applyZoom();
     // A new model can mean this page was saved or removed somewhere else: ask again when the bar is up.
     if (visible) refreshPage();
     else markPageUnknown();
-    if (built) rebuildPending = true;
-    if (visible || (built && mode === "always")) {
-      if (!canShow()) { revealWanted = null; hide(false); return; }
-      ensureBuilt();
+    if (visible) {
+      if (!canShow()) hide(false);
+      else if (changed) ensureBuilt();
+      return;
     }
-    if (mode === "always") queueSync();
-    if (revealWanted) {
-      var wanted = revealWanted;
-      revealWanted = null;
-      if (wanted.focus || (lastY !== null && inZone(lastY))) reveal(wanted.focus);
-    }
+    // Shown at once while the page loads. Turned on later (from the side panel, or a site shown again): it moves in.
+    show(false, !firstAnswer && !wasArmed);
   }
 
-  // Asks for the full model because a reveal needs it. One request at a time.
-  function wantModel(focus) {
-    revealWanted = { focus: !!focus };
-    needModel = true;
-    if (!fullPending) load(true);
-  }
-
-  // Until the bar is about to show, only the mode, the site state and the zoom are asked for (lite).
-  // After that every load brings the model.
+  // Asks for the model, once at document_start. After that every answer brings the model.
   function load(retry) {
     var seq = ++loadSeq;
-    var lite = !needModel;
-    if (!lite) fullPending++;
     dirty = false;
-    return send({ type: PAGE_BAR_GET_MODEL, lite: lite }).then(function (res) {
-      if (!lite) fullPending--;
+    return send({ type: PAGE_BAR_GET_MODEL }).then(function (res) {
       if (dead || seq !== loadSeq) return;
       if (!res || res.ok !== true) {
         if (retry) setTimeout(function () { if (!dead) load(false); }, 1000);
-        else revealWanted = null;
         return;
       }
-      applyAnswer(res, lite);
+      applyAnswer(res);
     });
   }
 
   function start() {
     if (dead || loadStarted) return;
     loadStarted = true;
-    if (!isHtmlDocument() || !document.documentElement) { teardown(); return; }
+    if (!isHtmlDocument()) { teardown(); return; }
     if (window.matchMedia) {
       try {
         colorQuery = window.matchMedia("(prefers-color-scheme: dark)");
         on(colorQuery, "change", function (e) { if (e.isTrusted && visible) pickTheme(); });
       } catch (e) {}
     }
-    if (typeof MutationObserver === "function") {
-      // A dialog opening or closing changes its "open" attribute.
-      observer = new MutationObserver(queueSync);
-      observer.observe(document.documentElement, { attributes: true, attributeFilter: ["open"], subtree: true });
-    }
     load(true);
-  }
-
-  function whenIdle(fn) {
-    var run = function () {
-      if (typeof window.requestIdleCallback === "function") window.requestIdleCallback(fn, { timeout: 1500 });
-      else setTimeout(fn, 200);
-    };
-    if (document.readyState === "loading") on(document, "DOMContentLoaded", run, { once: true });
-    else run();
   }
 
   // ===== Messages from the service worker =====
@@ -2599,18 +2478,15 @@
     return false;
   }
 
+  // The shortcut moves the focus into the bar, and back to the page when it is pressed again.
   function onToggle() {
     if (!armed) return;
     if (visible) {
-      if (focusIsInside()) {
-        if (mode === "auto") hide(true);
-        else restoreFocus();
-      } else {
-        focusBar();
-      }
+      if (focusIsInside()) restoreFocus();
+      else focusBar();
       return;
     }
-    reveal(true);
+    show(true, false);
   }
 
   // ===== Page events =====
@@ -2625,23 +2501,17 @@
         if (visible) hide(false);
         return;
       }
-      if (!visible && mode === "always") { reveal(false); return; }
-      if (visible) {
-        fit(false);
-        if (menus) menus.place();
-        if (dock.on) scheduleDockRefresh(SCAN_TICK_MS);
-      }
+      if (!visible) { show(false, false); return; }
+      // The page stays where it is: the bar is refitted and the page is looked at again.
+      fit(false);
+      if (menus) menus.place();
+      if (dock.on) { dock.fitFails = 0; scheduleDockRefresh(SCAN_TICK_MS); }
     });
   }
 
   function onVisibility(e) {
     if (dead || !e.isTrusted) return;
-    if (document.hidden) {
-      // Switched to another tab (often from the tab strip, right after the bar came down).
-      cancelExit();
-      if (visible && mode === "auto" && !menuOpen() && !focusIsInside()) hide(false);
-      return;
-    }
+    if (document.hidden) return;
     if (!alive()) { teardown(); return; }
     if (dirty) load(false);
   }
@@ -2650,27 +2520,27 @@
     if (dead || !e.isTrusted) return;
     if (e.persisted) {
       load(false);
-      if (visible) dockEnter();
+      if (visible) dockEnter(false);
     }
   }
 
-  // The page goes into the back/forward cache or away: it keeps none of our styles.
+  // The page goes into the back/forward cache: it keeps none of our styles. A page that is just left is not touched.
   function onPageHide(e) {
-    if (dead || !e.isTrusted) return;
-    dockLeave(true);
+    if (dead || !e.isTrusted || !e.persisted) return;
+    dockFinish();
   }
 
   // A printed page has no bar, so it is not pushed either.
   function onBeforePrint(e) {
     if (dead || !e.isTrusted) return;
     printing = true;
-    dockLeave(true);
+    dockFinish();
   }
 
   function onAfterPrint(e) {
     if (dead || !e.isTrusted) return;
     printing = false;
-    if (visible) dockEnter();
+    if (visible) dockEnter(false);
   }
 
   // ===== Start =====
@@ -2678,22 +2548,22 @@
   on(window, "keyup", onGuardKey, true);
   on(window, "keypress", onGuardKey, true);
   for (var g = 0; g < INPUT_GUARD_EVENTS.length; g++) on(window, INPUT_GUARD_EVENTS[g], onGuardInput, true);
-  on(window, "pointermove", onPointerMove, { capture: true, passive: true });
   on(window, "pointerdown", onWindowPointerDown, { capture: true, passive: true });
-  on(window, "mouseout", onMouseOut, { capture: true, passive: true });
   on(window, "resize", onResize, { passive: true });
   on(window, "pageshow", onPageShow);
-on(window, "pagehide", onPageHide);
-on(window, "beforeprint", onBeforePrint);
-on(window, "afterprint", onAfterPrint);
-on(window, "scroll", onScroll, { passive: true });
+  on(window, "pagehide", onPageHide);
+  on(window, "beforeprint", onBeforePrint);
+  on(window, "afterprint", onAfterPrint);
+  on(window, "load", onWindowLoad);
+  on(window, "scroll", onScroll, { passive: true });
   on(document, "fullscreenchange", function (e) { if (e.isTrusted) queueSync(); });
   on(document, "visibilitychange", onVisibility);
   if (chrome.runtime.onMessage) chrome.runtime.onMessage.addListener(onRuntimeMessage);
 
+  // The model is asked for at once, so the bar and the push are there as early as the answer allows.
   if (document.prerendering) {
-    on(document, "prerenderingchange", function () { whenIdle(start); }, { once: true });
+    on(document, "prerenderingchange", start, { once: true });
   } else {
-    whenIdle(start);
+    start();
   }
 })();

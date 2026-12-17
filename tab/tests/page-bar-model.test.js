@@ -108,9 +108,11 @@ assert('push messages and other types are not requests', !context.isPageBarMessa
 
 // Settings
 let s = context.pbSanitizeSettings(undefined);
-assert('no settings give auto and no hidden sites', s.mode === 'auto' && s.hiddenSites.length === 0);
-assert('modes auto, always and off are kept', ['auto', 'always', 'off'].every(m => context.pbSanitizeSettings({ mode: m }).mode === m));
-assert('an unknown mode becomes auto', context.pbSanitizeSettings({ mode: 'sticky' }).mode === 'auto' && context.pbSanitizeSettings({ mode: 5 }).mode === 'auto');
+assert('no settings give always and no hidden sites', s.mode === 'always' && s.hiddenSites.length === 0);
+assert('the modes are always and off', same(context.PAGE_BAR_MODES, ['always', 'off']));
+assert('modes always and off are kept', ['always', 'off'].every(m => context.pbSanitizeSettings({ mode: m }).mode === m));
+assert('the old mode auto (Top edge) becomes always', context.pbSanitizeSettings({ mode: 'auto', hiddenSites: ['a.org'] }).mode === 'always' && same(context.pbSanitizeSettings({ mode: 'auto', hiddenSites: ['a.org'] }).hiddenSites, ['a.org']));
+assert('an unknown mode becomes always', context.pbSanitizeSettings({ mode: 'sticky' }).mode === 'always' && context.pbSanitizeSettings({ mode: 5 }).mode === 'always');
 s = context.pbSanitizeSettings({ mode: 'off', hiddenSites: ['  WWW.Example.COM ', 'example.com', 'a.org', '', '   ', 7, null, 'www.', { x: 1 }] });
 assert('hidden sites are trimmed, lower case, without www. and without duplicates', same(s.hiddenSites, ['example.com', 'a.org']));
 assert('hiddenSites that is not a list is ignored', context.pbSanitizeSettings({ hiddenSites: 'a.com' }).hiddenSites.length === 0);
@@ -161,17 +163,17 @@ assert('no colour is not light', context.pbIsLight(null) === false);
 
 // Whether the bar may show
 function show(overrides) {
-  return context.pbShouldShow(Object.assign({ mode: 'auto', siteHidden: false, fullscreen: false, modal: false, width: 1200, height: 800, contentType: 'text/html' }, overrides));
+  return context.pbShouldShow(Object.assign({ mode: 'always', siteHidden: false, fullscreen: false, width: 1200, height: 800, contentType: 'text/html' }, overrides));
 }
 assert('a normal page shows the bar', show({}) === true);
-assert('always mode shows the bar', show({ mode: 'always' }) === true);
 assert('off mode never shows it', show({ mode: 'off' }) === false);
-assert('an unknown mode never shows it', show({ mode: 'x' }) === false);
+assert('the old mode auto and an unknown mode never show it', show({ mode: 'auto' }) === false && show({ mode: 'x' }) === false);
 assert('a hidden site never shows it', show({ siteHidden: true }) === false);
 assert('fullscreen hides it', show({ fullscreen: true }) === false);
-assert('a modal dialog hides it', show({ modal: true }) === false);
+assert('a modal dialog does not hide it', show({ modal: true }) === true);
 assert('480 wide still shows it, 479 does not', show({ width: 480 }) === true && show({ width: 479 }) === false);
 assert('320 high still shows it, 319 does not', show({ height: 320 }) === true && show({ height: 319 }) === false);
+assert('a bar that is up stays when the window gets smaller', show({ shown: true, width: 300, height: 200 }) === true && show({ shown: true, fullscreen: true }) === false && show({ shown: true, mode: 'off' }) === false);
 assert('xhtml is allowed', show({ contentType: 'application/xhtml+xml' }) === true);
 assert('a content type with a charset is allowed', show({ contentType: 'Text/HTML; charset=utf-8' }) === true);
 assert('pdf, images and plain text are not', show({ contentType: 'application/pdf' }) === false && show({ contentType: 'image/png' }) === false && show({ contentType: 'text/plain' }) === false);

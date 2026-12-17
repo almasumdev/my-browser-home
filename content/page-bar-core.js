@@ -45,7 +45,9 @@ function isPageBarMessageType(type) {
 // ===== Settings =====
 // Stored per device in chrome.storage.local (not synced).
 var PAGE_BAR_SETTINGS_KEY = "pageBarSettingsV1";
-var PAGE_BAR_MODES = ["auto", "always", "off"];
+// "always": the bar shows at the top of every page. "off": it is off on all sites. Older versions also had
+// "auto" (shown when the pointer reached the top edge): it is read as "always".
+var PAGE_BAR_MODES = ["always", "off"];
 var PAGE_BAR_MAX_HIDDEN_SITES = 500;
 var PAGE_BAR_MAX_SITE_LENGTH = 253;
 
@@ -57,7 +59,7 @@ function pbNormalizeSite(site) {
 
 // Always returns a clean { mode, hiddenSites }, whatever v is.
 function pbSanitizeSettings(v) {
-  var mode = "auto";
+  var mode = "always";
   var hiddenSites = [];
   if (v && typeof v === "object") {
     if (PAGE_BAR_MODES.indexOf(v.mode) !== -1) mode = v.mode;
@@ -125,12 +127,14 @@ function pbIsLight(c) {
 }
 
 // ===== Whether the bar may show =====
-// Only html pages that are big enough, not in fullscreen, with no modal dialog open.
+// Only html pages that are big enough and not in fullscreen. A modal dialog does not hide it: the dialog's own
+// layer sits above the bar, and hiding the bar for it would move the page down and up again. The size is only asked
+// for before the bar shows (shown: false): a bar that is up stays when the window gets smaller (DevTools, a resize).
 function pbShouldShow(s) {
   if (!s) return false;
-  if (s.mode !== "auto" && s.mode !== "always") return false;
-  if (s.siteHidden || s.fullscreen || s.modal) return false;
-  if (!(s.width >= 480) || !(s.height >= 320)) return false;
+  if (s.mode !== "always") return false;
+  if (s.siteHidden || s.fullscreen) return false;
+  if (!s.shown && (!(s.width >= 480) || !(s.height >= 320))) return false;
   var type = typeof s.contentType === "string" ? s.contentType.split(";")[0].trim().toLowerCase() : "";
   return type === "text/html" || type === "application/xhtml+xml";
 }
