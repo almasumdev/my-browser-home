@@ -165,7 +165,8 @@ var PAGE_BAR_CSS = `
 /* Bookmark and folder names are drawn as generated content, not as text nodes, so a page cannot
    find them with window.find() or read them from a selection. See pbLabel in page-bar-menu.js. */
 .pb-label[data-t]::before, .pb-mlabel[data-t]::before, .pb-menu-title[data-t]::before,
-.pb-acc-name[data-t]::before, .pb-acc-email[data-t]::before, .pb-select-label[data-t]::before { content: attr(data-t); }
+.pb-acc-name[data-t]::before, .pb-acc-email[data-t]::before, .pb-select-label[data-t]::before,
+.pb-save-name-text[data-t]::before { content: attr(data-t); }
 .pb-glyph { flex: none; color: var(--pb-fold); }
 .pb-chev { flex: none; color: var(--pb-t2); }
 .pb-chip svg, .pb-chip img { pointer-events: none; }
@@ -333,14 +334,13 @@ var PAGE_BAR_CSS = `
 .pb-save-title { margin: 0; font: 600 16px/22px var(--pb-font); letter-spacing: -.01em; color: var(--pb-t1); }
 .pb-save-field { display: flex; flex-direction: column; gap: 6px; flex: none; }
 .pb-save-label { font: 600 12px/16px var(--pb-font); color: var(--pb-t2); }
-.pb-input {
-  display: block; width: 100%; height: 40px; margin: 0; padding: 0 12px;
-  border: 1px solid var(--pb-field-bd); border-radius: 10px; outline: none;
-  background: var(--pb-field); color: var(--pb-t1); font: 400 14px/20px var(--pb-font);
-  user-select: text; -webkit-user-select: text; -webkit-user-modify: read-write-plaintext-only;
-  transition: border-color .12s, box-shadow .12s;
+/* The name is plain text with a Rename link beside it: it is changed in the side panel, not here. */
+.pb-save-name { display: flex; align-items: center; gap: 8px; min-height: 32px; }
+.pb-save-name-text {
+  flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font: 400 14px/20px var(--pb-font); color: var(--pb-t1);
 }
-.pb-input:focus { border-color: var(--pb-ring); box-shadow: 0 0 0 3px var(--pb-ring-wash); outline: none; }
+.pb-save-name .pb-link { flex: none; }
 .pb-select {
   display: flex; align-items: center; gap: 8px; width: 100%; height: 40px; padding: 0 10px 0 12px;
   border: 1px solid var(--pb-field-bd); border-radius: 10px; background: var(--pb-field); color: var(--pb-t1);
@@ -383,7 +383,7 @@ var PAGE_BAR_CSS = `
   .pb-menu, .pb-toast, .pb-fav.pb-in, .pb-mfav.pb-in { animation: none; }
   .pb-fav.pb-loading, .pb-mfav.pb-loading { animation: none; background: var(--pb-skel-hi); }
   .pb-skel { animation: none; background: var(--pb-skel-hi); }
-  .pb-chip, .pb-ibtn, .pb-mi, .pb-btn, .pb-acc-row, .pb-acc-tile, .pb-input { transition: none; }
+  .pb-chip, .pb-ibtn, .pb-mi, .pb-btn, .pb-acc-row, .pb-acc-tile { transition: none; }
 }
 
 @media print { .pb-wrap { display: none !important; } }

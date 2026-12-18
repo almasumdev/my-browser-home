@@ -30,7 +30,7 @@ function folder(id, name, parentId, orderKey) {
 function createContext() {
   const log = {
     updated: [], created: [], windows: [], sent: [], panelOpen: [], fetched: [], queries: [], sessionSet: [],
-    panelOpenedSync: false, accessLevels: [], localSets: []
+    panelOpenedSync: false, panelOpenedEdit: false, accessLevels: [], localSets: [], locks: [], bookmarkSetsHeld: []
   };
   const listeners = { runtimeMessage: [], storageChanged: [], tabsUpdated: [], tabsRemoved: [], zoom: [], command: [] };
   const local = {
@@ -49,6 +49,23 @@ function createContext() {
     _faviconNetCacheV1: { 'https://third.example': { icon: NET_ICON, at: 1700000000000, fail: false } }
   };
   const session = {};
+  // navigator.locks: one queue for each name, like Web Locks. held[name] counts what runs inside right now.
+  const held = {};
+  const lockQueues = {};
+  const navigator = {
+    locks: {
+      request(name, work) {
+        log.locks.push(name);
+        const previous = lockQueues[name] || Promise.resolve();
+        const run = previous.then(function () {
+          held[name] = (held[name] || 0) + 1;
+          return Promise.resolve().then(work).then(function (value) { held[name]--; return value; }, function (error) { held[name]--; throw error; });
+        });
+        lockQueues[name] = run.then(function () {}, function () {});
+        return run;
+      }
+    }
+  };
   const probes = {
     'https://www.first.example/a?x=1': png(1),
     'https://local.example/': png(2),
@@ -72,6 +89,7 @@ function createContext() {
         set(items, cb) {
           const changes = {};
           log.localSets.push(Object.keys(items));
+          if ('bookmarks' in items) log.bookmarkSetsHeld.push((held['mct-local'] || 0) > 0);
           Object.keys(items).forEach(function (key) {
             changes[key] = { newValue: items[key] };
             local[key] = JSON.parse(JSON.stringify(items[key]));
@@ -91,7 +109,7 @@ function createContext() {
           if (typeof cb === 'function') cb();
           return Promise.resolve();
         },
-        remove(key) { delete session[key]; return Promise.resolve(); }
+        remove(key) { (Array.isArray(key) ? key : [key]).forEach(function (k) { delete session[k]; }); return Promise.resolve(); }
       },
       onChanged: { addListener(fn) { listeners.storageChanged.push(fn); } }
     },
@@ -111,6 +129,7 @@ function createContext() {
       open(info) {
         log.panelOpen.push(info);
         log.panelOpenedSync = 'panelRequestedTab' in session;
+        log.panelOpenedEdit = 'panelRequestedEdit' in session;
         return Promise.resolve();
       }
     },
@@ -127,6 +146,7 @@ function createContext() {
   const context = {
     console, Date, JSON, String, URL, URLSearchParams, Error, Array, Object, Promise, Math, Number, Map, Set,
     Buffer,
+    navigator,
     btoa(value) { return Buffer.from(value, 'binary').toString('base64'); },
     crypto: require('crypto').webcrypto,
     setTimeout(fn, ms) { timerId++; timers.set(timerId, fn); return timerId; },
@@ -335,6 +355,33 @@ function keysOf(value, found) {
   assert('OPEN_PANEL asks the panel for the bookmarks tab', res.ok === true && test.session.panelRequestedTab === 'bookmarks' && test.log.sessionSet.length === sessionSetsBefore + 1);
   const noWindow = await ask(test, { type: 'PAGE_BAR_OPEN_PANEL' }, sender({ tab: { id: 3 } }));
   assert('OPEN_PANEL without a window id fails', noWindow.ok === false && test.log.panelOpen.length === 1);
+  assert('OPEN_PANEL without an editId asks for no edit', !('panelRequestedEdit' in test.session) && test.log.panelOpenedEdit === false);
+  {
+    const ed = createContext();
+    const pageTab = (url, title, id) => sender({ url, tab: { id: id || 3, index: 4, windowId: 9, title } });
+    // The tab is told about b1 first, which is what makes b1 an id it may ask the panel to edit.
+    await ask(ed, { type: 'PAGE_BAR_GET_PAGE' }, pageTab('https://www.first.example/a?x=1', 'First', 3));
+    const setsBefore = ed.log.sessionSet.length;
+    const editPromise = ask(ed, { type: 'PAGE_BAR_OPEN_PANEL', editId: 'b1' }, pageTab('https://www.first.example/a?x=1', 'First', 3));
+    assert('OPEN_PANEL with a granted editId has both keys set before sidePanel.open', same(ed.log.panelOpen, [{ windowId: 9 }]) && ed.log.panelOpenedSync === true && ed.log.panelOpenedEdit === true);
+    res = await editPromise;
+    assert('OPEN_PANEL with a granted editId asks for the tab and the edit with the window id, in one set',
+      res.ok === true && ed.session.panelRequestedTab === 'bookmarks' && same(ed.session.panelRequestedEdit, { id: 'b1', windowId: 9 }) &&
+      ed.log.sessionSet.length === setsBefore + 1);
+    delete ed.session.panelRequestedEdit; // the panel clears it once it has opened the form
+    res = await ask(ed, { type: 'PAGE_BAR_OPEN_PANEL', editId: 'b2' }, pageTab('https://www.first.example/a?x=1', 'First', 3));
+    assert('OPEN_PANEL with an editId the tab was not told about opens the panel without an edit',
+      res.ok === true && ed.log.panelOpen.length === 2 && ed.session.panelRequestedTab === 'bookmarks' && !('panelRequestedEdit' in ed.session) && ed.log.panelOpenedEdit === false);
+    const openedBefore = ed.log.panelOpen.length;
+    const setsBeforeBad = ed.log.sessionSet.length;
+    for (const bad of [5, {}, ['b1'], null, '', 'x'.repeat(101)]) {
+      res = await ask(ed, { type: 'PAGE_BAR_OPEN_PANEL', editId: bad }, pageTab('https://www.first.example/a?x=1', 'First', 3));
+      if (res.ok !== false) throw new Error('OPEN_PANEL accepted an editId of ' + JSON.stringify(bad));
+    }
+    assert('OPEN_PANEL with an editId that is not a clean id is refused and opens nothing', ed.log.panelOpen.length === openedBefore && ed.log.sessionSet.length === setsBeforeBad);
+    res = await ask(ed, { type: 'PAGE_BAR_OPEN_PANEL', editId: 'b1' }, pageTab('https://other-origin.example/', 'Other', 3));
+    assert('OPEN_PANEL with an id told to the same tab on another origin gets no edit', res.ok === true && !('panelRequestedEdit' in ed.session));
+  }
 
   // ----- GET_ICONS -----
   res = await ask(test, { type: 'PAGE_BAR_GET_ICONS', ids: new Array(101).fill('b1') }, sender());
@@ -578,46 +625,58 @@ function keysOf(value, found) {
     res = await ask(off, { type: 'PAGE_BAR_REMOVE_SAVED', id: 'b1' }, pageTab('https://www.first.example/a?x=1', 'First'));
     assert('a turned off bar cannot remove', res.ok === false && off.local.bookmarks.some(b => b.id === 'b1'));
 
-    // UPDATE_SAVED
+    // UPDATE_SAVED (the folder only: a name is changed in the side panel)
     const up = createContext();
-    res = await ask(up, { type: 'PAGE_BAR_UPDATE_SAVED', id: 'b4', name: 'Hacked' }, pageTab('https://stranger.example/', 'S', 4));
+    res = await ask(up, { type: 'PAGE_BAR_UPDATE_SAVED', id: 'b4', folderId: null }, pageTab('https://stranger.example/', 'S', 4));
     assert('UPDATE of an id the tab was not told about, for another address, is refused', res.ok === false && res.reason === 'gone' && up.log.localSets.length === 0);
-    res = await ask(up, { type: 'PAGE_BAR_UPDATE_SAVED', id: 'missing', name: 'x' }, pageTab('https://stranger.example/', 'S', 4));
+    res = await ask(up, { type: 'PAGE_BAR_UPDATE_SAVED', id: 'missing', folderId: null }, pageTab('https://stranger.example/', 'S', 4));
     assert('UPDATE of a missing id says gone', res.ok === false && res.reason === 'gone');
-    res = await ask(up, { type: 'PAGE_BAR_UPDATE_SAVED', id: 'b4', name: 'Fine' }, pageTab('https://news.example/#section', 'N', 4));
-    assert('UPDATE is allowed when the bookmark is for the address of the tab', res.ok === true && up.local.bookmarks.find(b => b.id === 'b4').name === 'Fine');
+    res = await ask(up, { type: 'PAGE_BAR_UPDATE_SAVED', id: 'b4', folderId: null }, pageTab('https://news.example/#section', 'N', 4));
+    assert('UPDATE is allowed when the bookmark is for the address of the tab', res.ok === true && up.local.bookmarks.find(b => b.id === 'b4').folderId === null);
     await ask(up, { type: 'PAGE_BAR_GET_PAGE' }, pageTab('https://www.first.example/a?x=1', 'First', 5));
-    res = await ask(up, { type: 'PAGE_BAR_UPDATE_SAVED', id: 'b1', name: 'Renamed' }, pageTab('https://www.first.example/next-view', 'Next', 5));
-    assert('UPDATE is allowed for an id the tab was told about, even after its address changed', res.ok === true && up.local.bookmarks.find(b => b.id === 'b1').name === 'Renamed');
-    res = await ask(up, { type: 'PAGE_BAR_UPDATE_SAVED', id: 'b1', name: 'Again' }, pageTab('https://www.first.example/next-view', 'Next', 6));
-    assert('another tab does not share that permission', res.ok === false && res.reason === 'gone' && up.local.bookmarks.find(b => b.id === 'b1').name === 'Renamed');
+    res = await ask(up, { type: 'PAGE_BAR_UPDATE_SAVED', id: 'b1', folderId: 'f1' }, pageTab('https://www.first.example/next-view', 'Next', 5));
+    assert('UPDATE is allowed for an id the tab was told about, even after its address changed', res.ok === true && up.local.bookmarks.find(b => b.id === 'b1').folderId === 'f1');
+    res = await ask(up, { type: 'PAGE_BAR_UPDATE_SAVED', id: 'b1', folderId: null }, pageTab('https://www.first.example/next-view', 'Next', 6));
+    assert('another tab does not share that permission', res.ok === false && res.reason === 'gone' && up.local.bookmarks.find(b => b.id === 'b1').folderId === 'f1');
     const setsBeforeOrigin = up.log.localSets.length;
-    res = await ask(up, { type: 'PAGE_BAR_UPDATE_SAVED', id: 'b1', name: 'Other origin' }, pageTab('https://other-origin.example/next-view', 'Next', 5));
+    res = await ask(up, { type: 'PAGE_BAR_UPDATE_SAVED', id: 'b1', folderId: null }, pageTab('https://other-origin.example/next-view', 'Next', 5));
     assert('the same tab on another origin cannot UPDATE what it was told about', res.ok === false && res.reason === 'gone' &&
-      up.local.bookmarks.find(b => b.id === 'b1').name === 'Renamed' && up.log.localSets.length === setsBeforeOrigin);
+      up.local.bookmarks.find(b => b.id === 'b1').folderId === 'f1' && up.log.localSets.length === setsBeforeOrigin);
     res = await ask(up, { type: 'PAGE_BAR_REMOVE_SAVED', id: 'b1' }, pageTab('https://other-origin.example/next-view', 'Next', 5));
     assert('the same tab on another origin cannot REMOVE what it was told about', res.ok === false && res.reason === 'gone' &&
       up.local.bookmarks.some(b => b.id === 'b1') && up.log.localSets.length === setsBeforeOrigin);
     assert('UPDATE puts a change into the outbox in the same set', up.log.localSets.every(keys => keys.indexOf('bookmarks') !== -1 && keys.indexOf('_syncOutboxV1') !== -1) && outboxOf(up).seq === 2);
+    assert('pageBarWrite asks for the mct-local lock, and every bookmark write happens while it is held',
+      up.log.locks.length >= 2 && up.log.locks.every(name => name === 'mct-local') &&
+      up.log.bookmarkSetsHeld.length === 2 && up.log.bookmarkSetsHeld.every(Boolean));
 
-    // Cleaning the name
-    res = await ask(up, { type: 'PAGE_BAR_UPDATE_SAVED', id: 'b1', name: 'My' + U(7) + ' Page' + U(0x202E) + U(10) + '  Two' + U(0x2066) }, pageTab('https://www.first.example/a?x=1', 'F', 5));
-    assert('control and bidi characters and extra spaces are cleaned from a name', res.ok === true && res.saved.name === 'My Page Two' && up.local.bookmarks.find(b => b.id === 'b1').name === 'My Page Two');
-    res = await ask(up, { type: 'PAGE_BAR_UPDATE_SAVED', id: 'b1', name: 'n'.repeat(500) }, pageTab('https://www.first.example/a?x=1', 'F', 5));
-    assert('a long name is cut to 300 characters', res.ok === true && up.local.bookmarks.find(b => b.id === 'b1').name.length === 300);
-    const beforeEmpty = up.log.localSets.length;
-    res = await ask(up, { type: 'PAGE_BAR_UPDATE_SAVED', id: 'b1', name: U(0x202E) + U(1) + '   ' }, pageTab('https://www.first.example/a?x=1', 'F', 5));
-    assert('a name that is empty after cleaning is refused', res.ok === false && up.log.localSets.length === beforeEmpty);
-    res = await ask(up, { type: 'PAGE_BAR_UPDATE_SAVED', id: 'b1', name: 5 }, pageTab('https://www.first.example/a?x=1', 'F', 5));
-    assert('a name that is not text is refused', res.ok === false && up.log.localSets.length === beforeEmpty);
-    res = await ask(up, { type: 'PAGE_BAR_UPDATE_SAVED', id: 'b1' }, pageTab('https://www.first.example/a?x=1', 'F', 5));
-    assert('an update with nothing to change is refused', res.ok === false && up.log.localSets.length === beforeEmpty);
-    res = await ask(up, { type: 'PAGE_BAR_UPDATE_SAVED', id: 'x'.repeat(101), name: 'x' }, pageTab('https://www.first.example/a?x=1', 'F', 5));
-    assert('an id over 100 characters is refused', res.ok === false && up.log.localSets.length === beforeEmpty);
+    // A name is refused: it is changed in the side panel
+    const namesBefore = JSON.stringify(up.local.bookmarks);
+    const beforeName = up.log.localSets.length;
+    const nameTab = pageTab('https://www.first.example/a?x=1', 'F', 5);
+    const nameRequests = [
+      { name: 'Renamed' },
+      { name: 'Renamed', folderId: null },
+      { name: 'Renamed', folderId: 'f3' },
+      { name: '' },
+      { name: 5 },
+      { name: null, folderId: null }
+    ];
+    for (const extra of nameRequests) {
+      res = await ask(up, Object.assign({ type: 'PAGE_BAR_UPDATE_SAVED', id: 'b1' }, extra), nameTab);
+      if (res.ok !== false) throw new Error('UPDATE accepted a name: ' + JSON.stringify(extra));
+    }
+    assert('a name in UPDATE is refused, even next to a folder, and nothing changes', up.log.localSets.length === beforeName && JSON.stringify(up.local.bookmarks) === namesBefore);
+    res = await ask(up, { type: 'PAGE_BAR_UPDATE_SAVED', id: 'b1' }, nameTab);
+    assert('an update with nothing to change is refused', res.ok === false && up.log.localSets.length === beforeName);
+    res = await ask(up, { type: 'PAGE_BAR_UPDATE_SAVED', id: 'x'.repeat(101), folderId: null }, nameTab);
+    assert('an id over 100 characters is refused', res.ok === false && up.log.localSets.length === beforeName);
+    res = await ask(up, { type: 'PAGE_BAR_UPDATE_SAVED', id: 'b1', folderId: 'x'.repeat(101) }, nameTab);
+    assert('a folder id over 100 characters is refused', res.ok === false && up.log.localSets.length === beforeName);
 
     // Folders
     res = await ask(up, { type: 'PAGE_BAR_UPDATE_SAVED', id: 'b1', folderId: 'nope' }, pageTab('https://www.first.example/a?x=1', 'F', 5));
-    assert('an unknown folder is refused and nothing changes', res.ok === false && up.local.bookmarks.find(b => b.id === 'b1').folderId === null && !('pageBarLastFolderV1' in up.local));
+    assert('an unknown folder is refused and nothing changes', res.ok === false && res.reason === 'folder' && up.local.bookmarks.find(b => b.id === 'b1').folderId === 'f1' && up.local.pageBarLastFolderV1 === 'f1');
     res = await ask(up, { type: 'PAGE_BAR_UPDATE_SAVED', id: 'b1', folderId: 'f3' }, pageTab('https://www.first.example/a?x=1', 'F', 5));
     assert('a known folder moves the bookmark and is remembered', res.ok === true && res.saved.folderId === 'f3' &&
       up.local.bookmarks.find(b => b.id === 'b1').folderId === 'f3' && up.local.pageBarLastFolderV1 === 'f3');
@@ -654,7 +713,7 @@ function keysOf(value, found) {
     const gone = createContext();
     await ask(gone, { type: 'PAGE_BAR_GET_PAGE' }, pageTab('https://www.first.example/a?x=1', 'First', 8));
     gone.listeners.tabsRemoved[0](8);
-    res = await ask(gone, { type: 'PAGE_BAR_UPDATE_SAVED', id: 'b1', name: 'After close' }, pageTab('https://elsewhere.example/', 'E', 8));
+    res = await ask(gone, { type: 'PAGE_BAR_UPDATE_SAVED', id: 'b1', folderId: null }, pageTab('https://elsewhere.example/', 'E', 8));
     assert('a closed tab loses what it was told about', res.ok === false && res.reason === 'gone');
 
     // Write limit
@@ -667,7 +726,7 @@ function keysOf(value, found) {
     assert('20 writes in a minute from one tab are allowed', okWrites === 20 && wl.local.bookmarks.length === 28);
     res = await ask(wl, { type: 'PAGE_BAR_SAVE_PAGE' }, pageTab('https://many.example/p20', 'P20', 77));
     assert('the 21st write is refused with the reason limit', res.ok === false && res.reason === 'limit' && wl.local.bookmarks.length === 28);
-    res = await ask(wl, { type: 'PAGE_BAR_UPDATE_SAVED', id: 'b1', name: 'x' }, pageTab('https://www.first.example/a?x=1', 'F', 77));
+    res = await ask(wl, { type: 'PAGE_BAR_UPDATE_SAVED', id: 'b1', folderId: null }, pageTab('https://www.first.example/a?x=1', 'F', 77));
     assert('edits and removes share that limit', res.ok === false && res.reason === 'limit');
     res = await ask(wl, { type: 'PAGE_BAR_SAVE_PAGE' }, pageTab('https://many.example/p20', 'P20', 78));
     assert('another tab has its own write limit', res.ok === true && res.created === true);

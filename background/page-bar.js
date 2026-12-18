@@ -163,24 +163,33 @@ var PAGE_BAR_WRITE_KEYS = [
 // { bookmarks, folders, localLinks, outbox, ack, lastFolder } (a missing list is []) and returns
 // { set, result }. set is everything to store, written in ONE storage.local.set() (bookmarks and the
 // sync outbox together), or null to write nothing. Resolves to result.
+// The read, change and write happen inside the "mct-local" lock (withLocalDataLock from tab/sync-auth.js), so a
+// page that changes the same lists at the same time cannot lose this write or have its own lost. Inside the lock
+// there is only storage.local get and set and the plain change() function: no messages, fetches or other locks.
 function pageBarWrite(change) {
     var run = pageBarWriteChain.then(function () {
-        return pageBarStorageGet(PAGE_BAR_WRITE_KEYS).then(function (stored) {
-            var out = change({
-                bookmarks: Array.isArray(stored.bookmarks) ? stored.bookmarks : [],
-                folders: Array.isArray(stored.bookmarkFolders) ? stored.bookmarkFolders : [],
-                localLinks: stored[BOOKMARK_LOCAL_LINKS_STORAGE_KEY],
-                outbox: stored[SYNC_OUTBOX_KEY],
-                ack: stored[SYNC_OUTBOX_ACK_KEY],
-                lastFolder: stored[PAGE_BAR_LAST_FOLDER_KEY]
-            }) || {};
-            if (!out.set || Object.keys(out.set).length === 0) return out.result;
-            return pageBarStorageSet(out.set).then(function () {
+        return withLocalDataLock(function () {
+            return pageBarStorageGet(PAGE_BAR_WRITE_KEYS).then(function (stored) {
+                var out = change({
+                    bookmarks: Array.isArray(stored.bookmarks) ? stored.bookmarks : [],
+                    folders: Array.isArray(stored.bookmarkFolders) ? stored.bookmarkFolders : [],
+                    localLinks: stored[BOOKMARK_LOCAL_LINKS_STORAGE_KEY],
+                    outbox: stored[SYNC_OUTBOX_KEY],
+                    ack: stored[SYNC_OUTBOX_ACK_KEY],
+                    lastFolder: stored[PAGE_BAR_LAST_FOLDER_KEY]
+                }) || {};
+                if (!out.set || Object.keys(out.set).length === 0) return { result: out.result, wrote: false };
+                return pageBarStorageSet(out.set).then(function () {
+                    return { result: out.result, wrote: true };
+                });
+            });
+        }).then(function (done) {
+            if (done.wrote) {
                 // storage.onChanged does the same, but it may come after the next question.
                 pageBarInvalidate();
                 pageBarScheduleBroadcast();
-                return out.result;
-            });
+            }
+            return done.result;
         });
     });
     pageBarWriteChain = run.then(function () {}, function () {});
@@ -765,15 +774,27 @@ function handlePageBarMessage(request, sender, sendResponse) {
             refuse();
             return true;
         }
+        // editId (optional): the panel opens straight into editing that bookmark. It must be a clean id, and the
+        // edit request is only written when this tab was told about the bookmark (granted). Not granted: the panel
+        // still opens, just without the edit. Everything here is synchronous: sidePanel.open needs the click.
+        var panelEditId = request.editId;
+        if (panelEditId !== undefined && !pageBarCleanId(panelEditId)) {
+            refuse();
+            return true;
+        }
+        var panelRequest = { panelRequestedTab: "bookmarks" };
+        if (panelEditId !== undefined && pageBarIsGranted(sender, panelEditId)) {
+            panelRequest.panelRequestedEdit = { id: panelEditId, windowId: windowId };
+        }
         var forgetPanelRequest = function () {
             try {
-                var removed = chrome.storage.session.remove("panelRequestedTab");
+                var removed = chrome.storage.session.remove(["panelRequestedTab", "panelRequestedEdit"]);
                 if (removed && typeof removed.catch === "function") removed.catch(function () {});
             } catch (e) {}
         };
         try {
             if (chrome.storage && chrome.storage.session) {
-                var stored = chrome.storage.session.set({ panelRequestedTab: "bookmarks" });
+                var stored = chrome.storage.session.set(panelRequest);
                 if (stored && typeof stored.catch === "function") stored.catch(function () {});
             }
             var opened = chrome.sidePanel.open({ windowId: windowId });
@@ -1030,12 +1051,11 @@ function handlePageBarMessage(request, sender, sendResponse) {
 
     if (type === PAGE_BAR_UPDATE_SAVED) {
         var updateId = request.id;
-        var hasName = request.name !== undefined;
+        // Renaming happens in the side panel now: the bar on web pages may only move a bookmark to another folder.
         var hasFolder = request.folderId !== undefined;
-        var updateName = hasName && typeof request.name === "string" ? pbCleanName(request.name) : "";
         var updateFolder = hasFolder ? request.folderId : null;
-        if (!pageBarCleanId(updateId) || (!hasName && !hasFolder) || (hasName && !updateName) ||
-            (hasFolder && updateFolder !== null && !pageBarCleanId(updateFolder))) {
+        if (request.name !== undefined || !pageBarCleanId(updateId) || !hasFolder ||
+            (updateFolder !== null && !pageBarCleanId(updateFolder))) {
             refuse();
             return true;
         }
@@ -1051,13 +1071,10 @@ function handlePageBarMessage(request, sender, sendResponse) {
                     return { set: null, result: { ok: false, reason: "folder" } };
                 }
                 var now = Date.now();
-                var fields = {};
-                if (hasName) fields.name = updateName;
-                if (hasFolder) fields.folderId = updateFolder;
-                var changed = applyBookmarkEdit(data.bookmarks, updateId, fields, now);
+                var changed = applyBookmarkEdit(data.bookmarks, updateId, { folderId: updateFolder }, now);
                 var set = { bookmarks: data.bookmarks };
                 set[SYNC_OUTBOX_KEY] = syncOutboxAdd(data.outbox, data.ack, { keys: ["bookmarks"] }, now);
-                if (hasFolder) set[PAGE_BAR_LAST_FOLDER_KEY] = updateFolder;
+                set[PAGE_BAR_LAST_FOLDER_KEY] = updateFolder;
                 return { set: set, result: { ok: true, saved: pageBarSavedView(changed, data.folders, pageBarPageUrl(sender)) } };
             }).then(reply);
         });

@@ -15,10 +15,13 @@ var PANEL_TABS = ["bookmarks", "backgrounds", "accounts", "ai"];
 var PANEL_DEFAULT_TAB = "bookmarks";
 var PANEL_LAST_TAB_KEY = "panelLastTab";
 var PANEL_REQUESTED_TAB_KEY = "panelRequestedTab";
+// {id, windowId}: the bar on web pages asks the panel to open straight into editing one bookmark.
+var PANEL_REQUESTED_EDIT_KEY = "panelRequestedEdit";
 
 var panelCurrentTab = null;
 var panelReady = false;
 var panelPendingRequest = null;
+var panelPendingEdit = null;
 var panelThemeReady = null;
 
 function panelIsTab(name) {
@@ -83,7 +86,7 @@ function panelWireTabs() {
 
 function panelClearRequest() {
   try {
-    if (chrome.storage.session) chrome.storage.session.remove(PANEL_REQUESTED_TAB_KEY, function () { void chrome.runtime.lastError; });
+    if (chrome.storage.session) chrome.storage.session.remove([PANEL_REQUESTED_TAB_KEY, PANEL_REQUESTED_EDIT_KEY], function () { void chrome.runtime.lastError; });
   } catch (e) {}
 }
 
@@ -115,6 +118,18 @@ function panelHandleRequest(value) {
   if (!panelReady) { panelPendingRequest = value; return; }
   if (panelIsTab(value)) panelSelectTab(value);
   panelClearRequest();
+}
+
+// The edit request of the bar on web pages. It only counts for the panel of the window it was made in (a panel whose
+// window is not known yet takes it). The bookmarks tab opens the edit form for that bookmark, or the list when it is gone.
+function panelHandleEditRequest(value) {
+  if (!value || typeof value !== "object") return;
+  if (!panelReady) { panelPendingEdit = value; return; }
+  panelClearRequest();
+  var id = value.id;
+  if (typeof id !== "string" || !id || id.length > 200) return;
+  if (typeof value.windowId === "number" && typeof panelWindowId === "number" && value.windowId !== panelWindowId) return;
+  if (typeof panelBmRequestEdit === "function") panelBmRequestEdit(id);
 }
 
 /* ===== Open state (tells the service worker this window's panel is open, and on which tab) ===== */
@@ -221,8 +236,10 @@ function panelOnThemeChanged(changes) {
 /* ===== Start ===== */
 
 chrome.storage.onChanged.addListener(function (changes, areaName) {
-  if (areaName === "session" && changes[PANEL_REQUESTED_TAB_KEY]) {
-    panelHandleRequest(changes[PANEL_REQUESTED_TAB_KEY].newValue);
+  if (areaName === "session" && (changes[PANEL_REQUESTED_TAB_KEY] || changes[PANEL_REQUESTED_EDIT_KEY])) {
+    if (changes[PANEL_REQUESTED_TAB_KEY]) panelHandleRequest(changes[PANEL_REQUESTED_TAB_KEY].newValue);
+    // After the tab: the edit form needs the bookmarks tab to be the shown one.
+    if (changes[PANEL_REQUESTED_EDIT_KEY]) panelHandleEditRequest(changes[PANEL_REQUESTED_EDIT_KEY].newValue);
   } else if (areaName === "local") {
     panelOnThemeChanged(changes);
   }
@@ -237,13 +254,18 @@ panelThemeReady = preloadCache().then(function () {
 panelWireTabs();
 panelStartOpenState();
 
-Promise.all([panelReadLastTab(), panelReadSession(PANEL_REQUESTED_TAB_KEY)]).then(function (values) {
+Promise.all([
+  panelReadLastTab(), panelReadSession(PANEL_REQUESTED_TAB_KEY), panelReadSession(PANEL_REQUESTED_EDIT_KEY)
+]).then(function (values) {
   var last = values[0];
   var requested = values[1] !== undefined && values[1] !== null ? values[1] : panelPendingRequest;
+  var requestedEdit = values[2] !== undefined && values[2] !== null ? values[2] : panelPendingEdit;
   panelReady = true;
   panelPendingRequest = null;
+  panelPendingEdit = null;
 
   if (panelIsTab(requested)) panelSelectTab(requested);
   else panelSelectTab(panelIsTab(last) ? last : PANEL_DEFAULT_TAB, { persist: false });
-  if (requested !== undefined && requested !== null) panelClearRequest();
+  if (requestedEdit) panelHandleEditRequest(requestedEdit);
+  if ((requested !== undefined && requested !== null) || requestedEdit) panelClearRequest();
 });

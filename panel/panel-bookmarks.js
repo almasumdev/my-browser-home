@@ -7,6 +7,7 @@
  * The active tab comes only from chrome.tabs.query, never from storage or a message. A click opens a bookmark in
  * the active tab through the service worker (openSavedItemInTab), Ctrl, Cmd or middle click in a new tab.
  * The tab refreshes on storage changes, on tab changes and when it becomes the shown tab.
+ * panelBmRequestEdit(id) opens the edit form of one bookmark (the Rename link in the bar's save bubble asks for it).
  * The last card, "Bar on web pages", edits the page bar settings (content/page-bar-core.js, loaded before this file):
  * On or Off, and the sites the bar is hidden on.
  * panel.js loads after this file and fires 'paneltabchange'.
@@ -710,6 +711,50 @@ async function panelBmOpen(bm, ev, localLinks) {
     else opened = await openSavedItemInNewTab("bookmark", bm.id, url);
   }
   if (!opened) gToast({ text: "Couldn't open that link.", container: panelToastContainer() });
+}
+
+/* ===== Edit request (the Rename link of the bar on web pages) ===== */
+
+var panelBmEditSeq = 0;
+
+// Opens the edit form of one bookmark and puts the cursor in its name. The bookmarks tab is shown first. When the
+// bookmark is gone the list shows instead, with a short note.
+async function panelBmRequestEdit(id) {
+  if (typeof id !== "string" || !id) return;
+  var seq = ++panelBmEditSeq;
+  if (typeof panelSelectTab === "function") panelSelectTab("bookmarks", { persist: false });
+  if (!panelBm.built) buildPanelBookmarks();
+  var browser = panelBm.browser;
+  if (!browser) return;
+  try { await browser.ready; } catch (e) {}
+  if (seq !== panelBmEditSeq || browser !== panelBm.browser) return;
+  var there = false;
+  try {
+    there = bvOnlyItems(await getBookmarks()).some(function (b) { return b && b.id === id; });
+  } catch (e) {}
+  if (seq !== panelBmEditSeq || browser !== panelBm.browser) return;
+  if (!there) {
+    browser.showEdit(null);
+    gToast({ text: "This bookmark was already removed.", container: panelToastContainer() });
+    return;
+  }
+  browser.showEdit(id);
+  panelBmFocusName(seq, 0);
+}
+
+// The form fills its fields after it loads and then puts the cursor in the link field. Wait for the name field to be
+// usable, then take the cursor there. Gives up after about two seconds.
+function panelBmFocusName(seq, tries) {
+  if (seq !== panelBmEditSeq || !panelBm.list) return;
+  var field = panelBm.list.querySelector('.bv-form input[id^="bv-name-"]');
+  if (field && !field.disabled) {
+    try {
+      field.focus({ preventScroll: true });
+      field.select();
+    } catch (e) {}
+    return;
+  }
+  if (tries < 40) setTimeout(function () { panelBmFocusName(seq, tries + 1); }, 50);
 }
 
 /* ===== Live updates ===== */

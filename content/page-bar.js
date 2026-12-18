@@ -16,11 +16,11 @@
  * in Incognito). They are drawn as generated content like bookmark names, and a service is opened by
  * sending its key and the account's position, never a url.
  * The bookmark button saves the page the tab is on. The service worker takes the address and title from the
- * tab itself: this script only sends a bookmark id with a new name or folder, and never a url or a title.
- * The name input of the save bubble holds the one piece of text that is not generated content. The name field
- * is a real input in the page's frame. The page it names can read or change what is typed there (selection APIs,
- * execCommand). Event guards only reduce noise (INPUT_GUARD_EVENTS stops the input events at the window before
- * a page script can listen). Bookmark URLs, other bookmarks, folder names and account data are never exposed.
+ * tab itself: this script only sends a bookmark id with a new folder (or opens the side panel to rename it), and
+ * never a url or a title. The save bubble has no text input: the name is drawn as generated content like every other
+ * name, and its Rename link opens the side panel straight into editing that bookmark. The window still stops the
+ * input events (INPUT_GUARD_EVENTS) as before. Bookmark URLs, other bookmarks, folder names and account data are
+ * never exposed.
  * Clicks on the bar are ignored for CLICK_SETTLE_MS after it opens, so a fast double click on the icon cannot hit a chip
  * and a page cannot slide the bar under a click.
  *
@@ -593,8 +593,13 @@
     send({ type: PAGE_BAR_OPEN_FOLDER, id: id });
   }
 
-  function openPanel() {
-    send({ type: PAGE_BAR_OPEN_PANEL }).then(function (res) {
+  // opts.editId (a bookmark id from the save bubble) opens the side panel straight into editing that bookmark.
+  // Anything that is not a string is ignored (a menu may pass its own arguments).
+  function openPanel(opts) {
+    var message = { type: PAGE_BAR_OPEN_PANEL };
+    var editId = opts && typeof opts === "object" ? opts.editId : undefined;
+    if (typeof editId === "string" && editId) message.editId = editId;
+    send(message).then(function (res) {
       if (!dead && !(res && res.ok === true)) showToast("Press Alt+B to open the side panel.");
     });
   }

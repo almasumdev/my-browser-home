@@ -5,24 +5,19 @@
  *
  * pbOpenSaveBubble(ctx) opens the bubble as a surface of the menu controller (type "save"). The page's address
  * and title never come here: the service worker saved the page from its own view of the tab, and this file only
- * sends { id, name? } or { id, folderId? } to change it, or { id } to remove it.
+ * sends { id, folderId? } to change the folder, or { id } to remove it.
  *
- * The only user text on screen is the name input's value. It is a property of the input, not a text node, it is
- * set when the bubble opens and cleared when it closes. The name field is a real input in the page's frame.
- * The page it names can read or change what is typed there (selection APIs, execCommand). Event guards only
- * reduce noise: the input events are stopped at the window in content/page-bar.js (input, beforeinput,
- * textInput, composition*, paste, copy, cut, select). Bookmark URLs, other bookmarks, folder names and account
- * data are never exposed. Folder names are drawn as generated content (pbLabel).
- * Because those guards run first, this file does not listen for input events: it reads the value when it needs it.
- * The name is saved only by a trusted click on Done or a trusted Enter, and read at that moment. Closing the bubble any
- * other way (a click outside, Esc, the bar closing, a page change, Remove, the side panel link) discards what was typed.
+ * The bubble has no text input. The name is drawn as generated content (pbLabel), like folder names, so a page
+ * cannot find it with window.find() or read it from a selection. The name is changed in the side panel: the
+ * "Rename" link calls ctx.openPanel({ editId }) and the side panel opens straight into editing that bookmark.
+ * Bookmark URLs, other bookmarks and account data are never exposed.
  */
 
 var PB_SAVE_AUTO_CLOSE_MS = 6000;
 var PB_SAVE_TRY_AGAIN = "Couldn't save your changes. Try again.";
 
 // ctx: { menus, trigger, saved: {id, name, folderId}, created, folders, byKeyboard, guard(), send(msg),
-//        isDead(), rememberFocus(), restoreFocus(), toast(text), openPanel(), onSaved(saved), onRemoved(id) }
+//        isDead(), rememberFocus(), restoreFocus(), toast(text), openPanel(opts), onSaved(saved), onRemoved(id) }
 // Returns true when the bubble opened.
 function pbOpenSaveBubble(ctx) {
   var state = { id: ctx.saved.id, name: pbCleanName(ctx.saved.name), folderId: ctx.saved.folderId || null };
@@ -33,8 +28,7 @@ function pbOpenSaveBubble(ctx) {
   var removing = false;
   var entered = false;
   var timer = 0;
-  var initialValue = "";
-  var input = null;
+  var renameBtn = null;
   var selectBtn = null;
   var selectLabel = null;
   var list = null;
@@ -47,7 +41,7 @@ function pbOpenSaveBubble(ctx) {
   }
 
   function activeEl() {
-    var root = input && input.getRootNode ? input.getRootNode() : null;
+    var root = doneBtn && doneBtn.getRootNode ? doneBtn.getRootNode() : null;
     return root && root.activeElement ? root.activeElement : null;
   }
 
@@ -64,26 +58,9 @@ function pbOpenSaveBubble(ctx) {
     selectLabel = next;
   }
 
-  // ===== Name =====
-  // Sends the name when it is not empty and not the one the bookmark already has. Only called from a trusted Done click or a
-  // trusted Enter, and the value is read here, at that moment: closing the bubble any other way throws the edit away, so a
-  // page that changes the focused input (execCommand and the like) cannot get its text saved by an outside click.
-  function applyName() {
-    if (closed) return;
-    var value = input ? pbCleanName(input.value) : "";
-    if (!value || value === state.name) return;
-    var id = state.id;
-    ctx.send({ type: PAGE_BAR_UPDATE_SAVED, id: id, name: value }).then(function (res) {
-      if (ctx.isDead()) return;
-      if (res && res.ok === true && res.saved) ctx.onSaved(res.saved);
-      else ctx.toast(PB_SAVE_TRY_AGAIN);
-    });
-  }
-
   function onClose(reason) {
     closed = true;
     if (timer) { clearTimeout(timer); timer = 0; }
-    if (input) input.value = "";
     // A bubble opened with the mouse took the page's focus: it goes back.
     if (!viaKeyboard) ctx.restoreFocus();
   }
@@ -175,7 +152,6 @@ function pbOpenSaveBubble(ctx) {
   function focusEl(node) {
     if (!node) return;
     try { node.focus({ preventScroll: true }); } catch (e) {}
-    if (node === input) { try { input.select(); } catch (e) {} }
   }
 
   function textButton(cls, label, onClick) {
@@ -193,9 +169,9 @@ function pbOpenSaveBubble(ctx) {
   function build(el, a) {
     api = a;
     var root = pbEl("div", "pb-save");
-    // Clicking the bubble's own background must not take the focus away from the name.
+    // Clicking the bubble's own background must not take the focus away from the button that has it.
     root.addEventListener("mousedown", function (e) {
-      if (e.target !== input) e.preventDefault();
+      e.preventDefault();
     });
     root.addEventListener("pointerenter", function (e) {
       if (e.isTrusted) entered = true;
@@ -204,16 +180,16 @@ function pbOpenSaveBubble(ctx) {
 
     var nameField = pbEl("div", "pb-save-field");
     nameField.appendChild(pbEl("span", "pb-save-label", "Name"));
-    input = pbEl("input", "pb-input");
-    input.type = "text";
-    input.maxLength = 300;
-    input.spellcheck = false;
-    input.autocomplete = "off";
-    input.setAttribute("autocapitalize", "off");
-    input.setAttribute("aria-label", "Name");
-    input.value = state.name;
-    initialValue = input.value;
-    nameField.appendChild(input);
+    var nameRow = pbEl("div", "pb-save-name");
+    nameRow.appendChild(pbLabel("pb-save-name-text", state.name));
+    renameBtn = textButton("pb-link", "Rename", function () {
+      // The panel opens first, in this click: it needs the user gesture that is still running.
+      ctx.openPanel({ editId: state.id });
+      closeBubble("done");
+    });
+    renameBtn.setAttribute("aria-label", "Rename in the side panel");
+    nameRow.appendChild(renameBtn);
+    nameField.appendChild(nameRow);
     root.appendChild(nameField);
 
     var folderField = pbEl("div", "pb-save-field");
@@ -244,7 +220,7 @@ function pbOpenSaveBubble(ctx) {
       closeBubble("done");
     });
     removeBtn = textButton("pb-btn", "Remove", removeBookmark);
-    doneBtn = textButton("pb-btn pb-btn--primary", "Done", function () { applyName(); closeBubble("done"); });
+    doneBtn = textButton("pb-btn pb-btn--primary", "Done", function () { closeBubble("done"); });
     foot.appendChild(linkBtn);
     foot.appendChild(removeBtn);
     foot.appendChild(doneBtn);
@@ -253,9 +229,9 @@ function pbOpenSaveBubble(ctx) {
   }
 
   // ===== Keyboard =====
-  // Tab goes through: the name, the folder button, the open list (one stop), the link, Remove, Done.
+  // Tab goes through: Rename, the folder button, the open list (one stop), the panel link, Remove, Done.
   function stops() {
-    var all = [input, selectBtn];
+    var all = [renameBtn, selectBtn];
     if (list) all.push(list);
     all.push(linkBtn, removeBtn, doneBtn);
     return all;
@@ -300,18 +276,6 @@ function pbOpenSaveBubble(ctx) {
       cycle(active, e.shiftKey);
       return true;
     }
-    if (active === input) {
-      // Enter ends a word in an input method, it is not Done.
-      if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) {
-        // Only a real key press saves the name; a made-up Enter does nothing.
-        if (e.isTrusted) {
-          applyName();
-          closeBubble("done");
-        }
-        return true;
-      }
-      return undefined;
-    }
     if (inList) {
       if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Home" || e.key === "End") {
         moveInList(active, e.key);
@@ -337,18 +301,18 @@ function pbOpenSaveBubble(ctx) {
   }, viaKeyboard);
   if (!opened) return false;
 
-  // Focus goes to the name. A bubble opened with the mouse takes it from the page, so the page's own
+  // Focus goes to Done. A bubble opened with the mouse takes it from the page, so the page's own
   // focus is remembered first and given back when the bubble closes.
   if (!viaKeyboard) ctx.rememberFocus();
-  focusEl(input);
+  focusEl(doneBtn);
 
-  // Opened with the mouse and left alone (the pointer never came in, the name was not touched): it goes away.
+  // Opened with the mouse and left alone (the pointer never came in, nothing else was focused): it goes away.
   if (!viaKeyboard) {
     timer = setTimeout(function () {
       timer = 0;
-      if (closed || entered || list || !input || input.value !== initialValue) return;
+      if (closed || entered || list) return;
       var active = activeEl();
-      if (active && active !== input) return;
+      if (active && active !== doneBtn) return;
       closeBubble("done");
     }, PB_SAVE_AUTO_CLOSE_MS);
   }
