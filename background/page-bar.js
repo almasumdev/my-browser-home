@@ -782,13 +782,17 @@ function handlePageBarMessage(request, sender, sendResponse) {
             refuse();
             return true;
         }
-        var panelRequest = { panelRequestedTab: "bookmarks" };
+        // Stored per window (key:windowId): only the panel of this window takes the request.
+        var panelTabKey = "panelRequestedTab:" + windowId;
+        var panelEditKey = "panelRequestedEdit:" + windowId;
+        var panelRequest = {};
+        panelRequest[panelTabKey] = "bookmarks";
         if (panelEditId !== undefined && pageBarIsGranted(sender, panelEditId)) {
-            panelRequest.panelRequestedEdit = { id: panelEditId, windowId: windowId };
+            panelRequest[panelEditKey] = { id: panelEditId, windowId: windowId };
         }
         var forgetPanelRequest = function () {
             try {
-                var removed = chrome.storage.session.remove(["panelRequestedTab", "panelRequestedEdit"]);
+                var removed = chrome.storage.session.remove([panelTabKey, panelEditKey]);
                 if (removed && typeof removed.catch === "function") removed.catch(function () {});
             } catch (e) {}
         };

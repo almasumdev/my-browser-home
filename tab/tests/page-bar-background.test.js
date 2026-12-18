@@ -30,7 +30,7 @@ function folder(id, name, parentId, orderKey) {
 function createContext() {
   const log = {
     updated: [], created: [], windows: [], sent: [], panelOpen: [], fetched: [], queries: [], sessionSet: [],
-    panelOpenedSync: false, panelOpenedEdit: false, accessLevels: [], localSets: [], locks: [], bookmarkSetsHeld: []
+    panelOpenedSync: false, panelOpenedEdit: false, panelOpenedGlobal: false, accessLevels: [], localSets: [], locks: [], bookmarkSetsHeld: []
   };
   const listeners = { runtimeMessage: [], storageChanged: [], tabsUpdated: [], tabsRemoved: [], zoom: [], command: [] };
   const local = {
@@ -128,8 +128,9 @@ function createContext() {
       setPanelBehavior() { return Promise.resolve(); },
       open(info) {
         log.panelOpen.push(info);
-        log.panelOpenedSync = 'panelRequestedTab' in session;
-        log.panelOpenedEdit = 'panelRequestedEdit' in session;
+        log.panelOpenedSync = ('panelRequestedTab:' + info.windowId) in session;
+        log.panelOpenedEdit = ('panelRequestedEdit:' + info.windowId) in session;
+        log.panelOpenedGlobal = ('panelRequestedTab' in session) || ('panelRequestedEdit' in session);
         return Promise.resolve();
       }
     },
@@ -352,10 +353,11 @@ function keysOf(value, found) {
   const panelPromise = ask(test, { type: 'PAGE_BAR_OPEN_PANEL' }, sender());
   assert('OPEN_PANEL calls sidePanel.open before anything is awaited', same(test.log.panelOpen, [{ windowId: 9 }]) && test.log.panelOpenedSync === true);
   res = await panelPromise;
-  assert('OPEN_PANEL asks the panel for the bookmarks tab', res.ok === true && test.session.panelRequestedTab === 'bookmarks' && test.log.sessionSet.length === sessionSetsBefore + 1);
+  assert('OPEN_PANEL asks the panel for the bookmarks tab', res.ok === true && test.session['panelRequestedTab:9'] === 'bookmarks' && test.log.sessionSet.length === sessionSetsBefore + 1 &&
+    test.log.panelOpenedGlobal === false && !Object.keys(test.session).some(k => k === 'panelRequestedTab' || k === 'panelRequestedEdit'));
   const noWindow = await ask(test, { type: 'PAGE_BAR_OPEN_PANEL' }, sender({ tab: { id: 3 } }));
   assert('OPEN_PANEL without a window id fails', noWindow.ok === false && test.log.panelOpen.length === 1);
-  assert('OPEN_PANEL without an editId asks for no edit', !('panelRequestedEdit' in test.session) && test.log.panelOpenedEdit === false);
+  assert('OPEN_PANEL without an editId asks for no edit', !('panelRequestedEdit:9' in test.session) && test.log.panelOpenedEdit === false);
   {
     const ed = createContext();
     const pageTab = (url, title, id) => sender({ url, tab: { id: id || 3, index: 4, windowId: 9, title } });
@@ -366,12 +368,13 @@ function keysOf(value, found) {
     assert('OPEN_PANEL with a granted editId has both keys set before sidePanel.open', same(ed.log.panelOpen, [{ windowId: 9 }]) && ed.log.panelOpenedSync === true && ed.log.panelOpenedEdit === true);
     res = await editPromise;
     assert('OPEN_PANEL with a granted editId asks for the tab and the edit with the window id, in one set',
-      res.ok === true && ed.session.panelRequestedTab === 'bookmarks' && same(ed.session.panelRequestedEdit, { id: 'b1', windowId: 9 }) &&
-      ed.log.sessionSet.length === setsBefore + 1);
-    delete ed.session.panelRequestedEdit; // the panel clears it once it has opened the form
+      res.ok === true && ed.session['panelRequestedTab:9'] === 'bookmarks' && same(ed.session['panelRequestedEdit:9'], { id: 'b1', windowId: 9 }) &&
+      ed.log.sessionSet.length === setsBefore + 1 && ed.log.panelOpenedGlobal === false &&
+      !Object.keys(ed.session).some(k => k === 'panelRequestedTab' || k === 'panelRequestedEdit'));
+    delete ed.session['panelRequestedEdit:9']; // the panel clears it once it has opened the form
     res = await ask(ed, { type: 'PAGE_BAR_OPEN_PANEL', editId: 'b2' }, pageTab('https://www.first.example/a?x=1', 'First', 3));
     assert('OPEN_PANEL with an editId the tab was not told about opens the panel without an edit',
-      res.ok === true && ed.log.panelOpen.length === 2 && ed.session.panelRequestedTab === 'bookmarks' && !('panelRequestedEdit' in ed.session) && ed.log.panelOpenedEdit === false);
+      res.ok === true && ed.log.panelOpen.length === 2 && ed.session['panelRequestedTab:9'] === 'bookmarks' && !('panelRequestedEdit:9' in ed.session) && ed.log.panelOpenedEdit === false);
     const openedBefore = ed.log.panelOpen.length;
     const setsBeforeBad = ed.log.sessionSet.length;
     for (const bad of [5, {}, ['b1'], null, '', 'x'.repeat(101)]) {
@@ -380,7 +383,15 @@ function keysOf(value, found) {
     }
     assert('OPEN_PANEL with an editId that is not a clean id is refused and opens nothing', ed.log.panelOpen.length === openedBefore && ed.log.sessionSet.length === setsBeforeBad);
     res = await ask(ed, { type: 'PAGE_BAR_OPEN_PANEL', editId: 'b1' }, pageTab('https://other-origin.example/', 'Other', 3));
-    assert('OPEN_PANEL with an id told to the same tab on another origin gets no edit', res.ok === true && !('panelRequestedEdit' in ed.session));
+    assert('OPEN_PANEL with an id told to the same tab on another origin gets no edit', res.ok === true && !('panelRequestedEdit:9' in ed.session));
+    // Another window gets its own keys and never touches the first window's request.
+    const otherWin = (url, title, id) => sender({ url, tab: { id: id || 3, index: 4, windowId: 12, title } });
+    await ask(ed, { type: 'PAGE_BAR_GET_PAGE' }, otherWin('https://www.first.example/a?x=1', 'First', 8));
+    ed.session['panelRequestedEdit:9'] = { id: 'b1', windowId: 9 };
+    res = await ask(ed, { type: 'PAGE_BAR_OPEN_PANEL', editId: 'b1' }, otherWin('https://www.first.example/a?x=1', 'First', 8));
+    assert('OPEN_PANEL in another window writes that window\'s own keys and leaves the first window\'s request alone',
+      res.ok === true && ed.session['panelRequestedTab:12'] === 'bookmarks' && same(ed.session['panelRequestedEdit:12'], { id: 'b1', windowId: 12 }) &&
+      same(ed.session['panelRequestedEdit:9'], { id: 'b1', windowId: 9 }) && ed.log.panelOpen[ed.log.panelOpen.length - 1].windowId === 12);
   }
 
   // ----- GET_ICONS -----
