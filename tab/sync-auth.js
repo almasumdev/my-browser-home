@@ -47,7 +47,7 @@ async function signIn() {
         throw new Error((d.error && d.error.message) || "Authentication failed");
     }
 
-    currentUser = {
+    var next = {
         uid: d.localId,
         email: d.email,
         displayName: d.displayName || "",
@@ -57,15 +57,31 @@ async function signIn() {
         gen: newSyncSessionId()
     };
 
-    localStorage.setItem("_fbu", JSON.stringify(currentUser));
+    // initSync takes the local data lock itself, so it finishes before this sign-in takes it.
+    if (typeof waitForSyncReady === "function") await waitForSyncReady();
+    // The local data belongs to one account. Signing in to another one parks the old data and brings back what
+    // this account had here (adoptSyncAccountLocked in sync-runtime.js). It writes "_fbu" last, inside the lock.
+    var info = null;
+    if (typeof adoptSyncAccountLocked === "function") {
+        info = await withLocalDataLock(function () { return adoptSyncAccountLocked(next); });
+    } else {
+        localStorage.setItem("_fbu", JSON.stringify(next));
+    }
 
+    currentUser = next;
     syncId = currentUser.uid;
     docPath = "users/" + syncId + "/data/main";
     lastSeenRemoteRevision = null;
 
     if (typeof updateSyncUI === "function") updateSyncUI(currentUser);
+    if (info && info.switched) {
+        dispatchSyncUiRefresh(info.uiRefresh);
+        if (info.parkedHadItems && typeof showSyncBubble === "function") {
+            showSyncBubble("Signed in. Items from your other account stay on this computer and come back when you sign in to it again.");
+        }
+    }
     try {
-        if (typeof waitForSyncReady === "function") await waitForSyncReady();
+        // The lock is released by now: fbSaveAll takes the sync lock, then the local lock.
         if (typeof fbSaveAll === "function") await fbSaveAll();
     } catch (e) {
         if (typeof showSyncBubble === "function") {

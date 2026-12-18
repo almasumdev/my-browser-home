@@ -203,6 +203,121 @@ function activeIds(list) {
         assert('nothing is uploaded and the dirty flag stays', fail.remoteWrites.length === 0 && failPage.context.isSyncDirty('shortcuts'));
     }
 
+    // Signs a page in through the real signIn(), with the token and sign-in requests answered here.
+    function signInThrough(page, uid) {
+        page.context.sendToServiceWorker = async function () { return { idToken: 'google', redirectUri: 'https://redirect.test' }; };
+        page.hooks.fetch = async function (url) {
+            if (url.indexOf('signInWithIdp') !== -1) {
+                return { ok: true, status: 200, json: async function () { return { idToken: 'tok-' + uid, localId: uid, email: uid + '@test.local', refreshToken: 'r-' + uid }; } };
+            }
+            return { ok: true, status: 200, json: async function () { return { fields: {} }; } };
+        };
+        return page.context.signIn();
+    }
+
+    // --- 3. A sign-in to another account while the merge of the first one is being written ---
+    {
+        const shared = H.createShared();
+        shared.chromeLocal.shortcuts = [shortcut('mine')];
+        shared.chromeLocal._syncOwnerUid = 'u1';
+        shared.remoteByUid.u1.shortcuts = [remoteShortcut('r', { updatedAt: 3000, rev: 3000 })];
+        const first = H.createPage(shared);
+        const second = H.createPage(shared);
+        first.context.markSyncDirty('shortcuts');
+        let switching = null;
+        const realSet = first.context.syncSetUnlocked;
+        first.context.syncSetUnlocked = async function (obj) {
+            await realSet(obj);
+            if (obj.shortcuts && !switching) switching = signInThrough(second, 'u2');
+        };
+        await first.context.fbSaveAll();
+        await switching;
+        const parked = shared.chromeLocal._syncParkedV1;
+        assert('the first account\'s data, merge included, is parked under its uid', parked && parked.u1 && parked.u1.data.shortcuts.map(function (x) { return x.id; }).sort().join(',') === 'mine,r');
+        assert('nothing of it is written to the second account', shared.remoteByUid.u2.shortcuts.length === 0 && !shared.remoteWrites.some(function (w) { return w.path.indexOf('users/u2/') === 0 && w.path.indexOf('/meta/') === -1 && w.path.indexOf('/settings/') === -1; }));
+        assert('the computer now holds the second account\'s (empty) data', shared.chromeLocal.shortcuts.length === 0 && shared.chromeLocal._syncOwnerUid === 'u2');
+        assert('the screens are told to redraw', second.dispatched.some(function (e) { return e.type === 'syncdataloaded'; }));
+    }
+
+    // --- 6. Switch to another account and back: each keeps its own data, dirty flags and tombstones ---
+    {
+        const shared = H.createShared();
+        shared.chromeLocal.shortcuts = [shortcut('mine')];
+        shared.chromeLocal._syncOwnerUid = 'u1';
+        shared.localStorageData._syncDeletedState = JSON.stringify({ shortcuts: { gone: 4242 }, bookmarks: {}, bookmarkFolders: {}, aiRails: {} });
+        shared.remoteByUid.u2.shortcuts = [remoteShortcut('x', { updatedAt: 3000, rev: 3000 })];
+        const page = H.createPage(shared);
+        page.context.markSyncDirty('shortcuts');
+        const realSave = page.context.fbSaveAll;
+        page.context.fbSaveAll = async function () {};
+        await signInThrough(page, 'u2');
+        assert('another account starts empty', shared.chromeLocal.shortcuts.length === 0 && JSON.parse(shared.localStorageData._fbu).uid === 'u2');
+        assert('its dirty flags and tombstones are not the first account\'s', !page.context.isSyncDirty('shortcuts') && JSON.parse(shared.localStorageData._syncDeletedState).shortcuts.gone === undefined);
+        assert('the first account\'s are parked with its data', shared.chromeLocal._syncParkedV1.u1.dirty.shortcuts > 0 && shared.chromeLocal._syncParkedV1.u1.tombstones.shortcuts.gone === 4242);
+        assert('the person is told where the items went', page.bubbles.some(function (b) { return b.text.indexOf('other account stay on this computer') !== -1; }));
+        page.context.fbSaveAll = realSave;
+        await page.context.fbSaveAll();
+        assert('the second account syncs only its own data', shared.chromeLocal.shortcuts.map(function (x) { return x.id; }).join(',') === 'x' && activeIds(shared.remoteByUid.u2.shortcuts) === 'x' && activeIds(shared.remoteByUid.u1.shortcuts) === '');
+        page.context.fbSaveAll = async function () {};
+        await signInThrough(page, 'u1');
+        assert('the first account\'s data is back', shared.chromeLocal.shortcuts.map(function (x) { return x.id; }).join(',') === 'mine' && shared.chromeLocal._syncOwnerUid === 'u1');
+        assert('with its dirty flag and its tombstone', page.context.isSyncDirty('shortcuts') && JSON.parse(shared.localStorageData._syncDeletedState).shortcuts.gone === 4242);
+        assert('the second account is parked now', shared.chromeLocal._syncParkedV1.u2 && shared.chromeLocal._syncParkedV1.u2.data.shortcuts[0].id === 'x' && !shared.chromeLocal._syncParkedV1.u1);
+        page.context.fbSaveAll = realSave;
+        await page.context.fbSaveAll();
+        assert('the push after coming back goes to the first account only', activeIds(shared.remoteByUid.u1.shortcuts) === 'mine' && activeIds(shared.remoteByUid.u2.shortcuts) === 'x');
+        assert('and the dirty flag is cleared', !page.context.isSyncDirty('shortcuts'));
+        assert('the parked copy is not mirrored to localStorage', shared.localStorageData._syncParkedV1 === undefined);
+    }
+
+    // --- Same account signs in again, or the first account of a fresh computer: nothing is parked ---
+    {
+        const shared = H.createShared();
+        delete shared.localStorageData._fbu;
+        shared.chromeLocal.shortcuts = [shortcut('mine')];
+        const page = H.createPage(shared);
+        page.context.currentUser = null;
+        const bubblesBefore = page.bubbles.length;
+        await signInThrough(page, 'u1');
+        assert('a first sign-in keeps the local data and takes it as its own', shared.chromeLocal.shortcuts.length === 1 && shared.chromeLocal._syncOwnerUid === 'u1' && shared.chromeLocal._syncParkedV1 === undefined);
+        assert('its local shortcut is uploaded', activeIds(shared.remoteByUid.u1.shortcuts) === 'mine');
+        page.context.signOut();
+        await signInThrough(page, 'u1');
+        assert('signing in again to the same account parks nothing and says nothing', shared.chromeLocal.shortcuts.length === 1 && shared.chromeLocal._syncParkedV1 === undefined && page.bubbles.length === bubblesBefore);
+        // An empty previous account: nothing to tell.
+        const empty = H.createShared();
+        empty.chromeLocal._syncOwnerUid = 'u1';
+        const emptyPage = H.createPage(empty);
+        await signInThrough(emptyPage, 'u2');
+        assert('an account without items leaves no message', emptyPage.bubbles.length === 0 && empty.chromeLocal._syncOwnerUid === 'u2');
+    }
+
+    // --- At most five parked accounts are kept (the oldest go first) ---
+    {
+        const shared = H.createShared();
+        const parked = {};
+        for (let i = 1; i <= 5; i++) parked['old' + i] = { savedAt: i * 10, data: { shortcuts: [], bookmarks: [], bookmarkFolders: [], customBg: null, aiRails: null }, tombstones: null, dirty: {} };
+        shared.chromeLocal._syncParkedV1 = parked;
+        shared.chromeLocal._syncOwnerUid = 'u1';
+        const page = H.createPage(shared);
+        page.context.fbSaveAll = async function () {};
+        await signInThrough(page, 'u2');
+        const kept = Object.keys(shared.chromeLocal._syncParkedV1).sort().join(',');
+        assert('five parked accounts are kept, the oldest is dropped', kept === 'old2,old3,old4,old5,u1');
+    }
+
+    // --- A sign-in whose write fails does not go through ---
+    {
+        const shared = H.createShared();
+        shared.chromeLocal.shortcuts = [shortcut('mine')];
+        shared.chromeLocal._syncOwnerUid = 'u1';
+        const page = H.createPage(shared);
+        page.context.syncSetUnlocked = async function () { throw new Error('quota'); };
+        let error = '';
+        try { await signInThrough(page, 'u2'); } catch (e) { error = e.message; }
+        assert('the sign-in fails, the old session and data stay', error === 'quota' && JSON.parse(shared.localStorageData._fbu).uid === 'u1' && shared.chromeLocal.shortcuts.length === 1);
+    }
+
     console.log('sync-isolation tests passed');
 })().catch(function (error) {
     console.error('FAIL ' + (error && error.message ? error.message : error));

@@ -80,6 +80,90 @@ async function initSync() {
     return initialSyncPromise;
 }
 
+// Another account signs in on this computer. The local collections, the tombstones and the dirty flags belong
+// to the previous owner, so they are parked under that owner's uid ("_syncParkedV1", in chrome.storage.local)
+// and the computer starts empty, or with what this account had parked here before. Nothing of the old
+// account is ever merged into the new one. The caller holds the local data lock (a sign-in takes only that
+// lock, never the sync lock: a push that is still running for the old account finds the session changed at its
+// next check and stops).
+var SYNC_PARKED_KEY = "_syncParkedV1";
+var SYNC_PARKED_MAX = 5;
+
+function syncParkedDataHasItems(data) {
+    if (!data) return false;
+    if (Array.isArray(data.shortcuts) && data.shortcuts.length) return true;
+    if (Array.isArray(data.bookmarks) && data.bookmarks.length) return true;
+    if (Array.isArray(data.bookmarkFolders) && data.bookmarkFolders.length) return true;
+    var rails = data.aiRails;
+    return !!(rails && ((Array.isArray(rails.left) && rails.left.length) || (Array.isArray(rails.right) && rails.right.length)));
+}
+
+// next: the new sign-in ({ uid, email, displayName, token, refreshToken, gen }). Writes "_fbu" last.
+// Resolves { switched, restored, parkedHadItems, uiRefresh }.
+async function adoptSyncAccountLocked(next) {
+    var info = { switched: false, restored: false, parkedHadItems: false, uiRefresh: null };
+    var owner = (await syncGetMany([SYNC_OWNER_KEY]))[SYNC_OWNER_KEY];
+    if (owner && owner !== next.uid) {
+        // Tombstones and dirty flags of the old account must include what the service worker saved last.
+        await drainSyncOutboxFresh();
+        var got = await syncGetMany([SYNC_PARKED_KEY].concat(SYNC_REVISION_KEYS));
+        var current = {
+            shortcuts: got.shortcuts || [],
+            bookmarks: got.bookmarks || [],
+            bookmarkFolders: got.bookmarkFolders || [],
+            customBg: got.customBg === undefined ? null : got.customBg,
+            aiRails: got.aiRails === undefined ? null : got.aiRails
+        };
+        var parked = got[SYNC_PARKED_KEY] && typeof got[SYNC_PARKED_KEY] === "object" ? cloneSyncValue(got[SYNC_PARKED_KEY]) : {};
+        var restore = Object.prototype.hasOwnProperty.call(parked, next.uid) ? parked[next.uid] : null;
+        parked[owner] = {
+            savedAt: Date.now(),
+            data: current,
+            tombstones: cloneSyncValue(getDeletedSyncTombstoneState()),
+            dirty: getPersistedSyncDirtyMap()
+        };
+        delete parked[next.uid];
+        var uids = Object.keys(parked).sort(function (a, b) { return (parked[b].savedAt || 0) - (parked[a].savedAt || 0); });
+        for (var u = SYNC_PARKED_MAX; u < uids.length; u++) delete parked[uids[u]];
+
+        var restored = restore && restore.data && typeof restore.data === "object" ? restore.data : null;
+        var after = {
+            shortcuts: restored && Array.isArray(restored.shortcuts) ? restored.shortcuts : [],
+            bookmarks: restored && Array.isArray(restored.bookmarks) ? restored.bookmarks : [],
+            bookmarkFolders: restored && Array.isArray(restored.bookmarkFolders) ? restored.bookmarkFolders : [],
+            customBg: restored && restored.customBg !== undefined ? restored.customBg : null,
+            aiRails: restored && restored.aiRails ? restored.aiRails : { left: [], right: [] }
+        };
+        var write = {
+            shortcuts: after.shortcuts,
+            bookmarks: after.bookmarks,
+            bookmarkFolders: after.bookmarkFolders,
+            customBg: after.customBg,
+            aiRails: after.aiRails
+        };
+        write[SYNC_PARKED_KEY] = parked;
+        write[SYNC_OWNER_KEY] = next.uid;
+        // One write: the data, the parked copy and the new owner are never half done. A failure throws and the
+        // sign-in does not go through.
+        await syncSetUnlocked(write);
+        replaceSyncLocalState(restored ? restore.tombstones : null, restored ? restore.dirty : null);
+        lastWrittenHash = "";
+        lastSeenRemoteRevision = null;
+        clearPendingRemoteDoc();
+        info.switched = true;
+        info.restored = !!restored;
+        info.parkedHadItems = syncParkedDataHasItems(current);
+        info.uiRefresh = buildSyncUiRefreshDetail(current, after);
+        if (JSON.stringify(current.aiRails || null) !== JSON.stringify(after.aiRails)) pushUniqueSyncUiKey(info.uiRefresh.structuralKeys, "aiRails");
+    } else if (!owner) {
+        var ownerWrite = {};
+        ownerWrite[SYNC_OWNER_KEY] = next.uid;
+        await syncSetUnlocked(ownerWrite);
+    }
+    localStorage.setItem("_fbu", JSON.stringify(next));
+    return info;
+}
+
 // The AI tools (ai-rails-store.js) sync only on pages that load that file. Elsewhere they are left alone.
 function syncAiRailsLoaded() {
     return typeof aiRailsToSyncItems === "function" && typeof aiRailsFromSyncItems === "function" &&

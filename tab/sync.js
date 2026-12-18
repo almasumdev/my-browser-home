@@ -125,6 +125,15 @@ function addDeletedSyncTombstones(collectionKey, ids, timestamp) {
     setDeletedSyncTombstones(nextState);
 }
 
+// A sign-in to another account swaps the whole local sync state: the tombstones and dirty flags that go with
+// the collections. Never throws (a full localStorage must not leave a half switched account). The in-memory
+// dirty marks of this page are dropped; other open pages follow at their next sync.
+function replaceSyncLocalState(tombstones, dirtyMap) {
+    try { setDeletedSyncTombstones(tombstones || createEmptySyncTombstoneState()); } catch (e) {}
+    syncDirty = {};
+    try { setPersistedSyncDirtyMap(dirtyMap && typeof dirtyMap === "object" ? dirtyMap : {}); } catch (e) {}
+}
+
 function getDirtySyncKeys() {
     var keys = [];
     var seen = {};
