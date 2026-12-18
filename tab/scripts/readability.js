@@ -4,9 +4,11 @@
 //   --clock-veil, --grid-veil                          a soft blurred veil behind that text, 0 to .55
 //   data-tile, --tile-a                                the one glass every shortcut tile uses (layer one)
 //   data-glass, --bar-a-dark / --bar-a-light           the bar glass, always the same tone as the tiles
+//   --rail-a                                           the glass of the AI circles on the sides (ai-rails.css):
+//                                                      tileCandidate per side column, the higher of the two
 // The page has one tone, from the photo alone (photoPageTone in theme-core.js, set as data-glass by
 // theme.js and theme-boot.js). Here the tiles and the bar get the alpha that keeps that tone clear.
-// Per icon, on the shortcut tiles and the bar chips, it adds a plate or a thin ring only when the logo
+// Per icon, on the shortcut tiles, the AI circles and the bar chips, it adds a plate or a thin ring only when the logo
 // would fade into its tile (layer two, data-layer on the icon's box). A logo that is a square with sharp
 // corners is clipped to a soft corner (data-corner="soft" on its box, clip-path on the img).
 // The rules are pure functions in theme-core.js and favicon-core.js. theme.js calls readabilitySetPhoto
@@ -26,6 +28,7 @@ var readState = {
   measure: null,        // the last measurement (under, rowLum, bar colour, ...)
   tile: null,           // the tile half of the last pickPageTone result
   bar: null,            // the bar half of it
+  rail: null,           // the AI circles: { alpha, cols }, or null when there are none
   tone: (window.themeBootApplied && window.themeBootApplied.tone) || null,   // the page tone on screen
   tileKey: "",          // icon set the tone was picked for
   startedAt: Date.now(),
@@ -213,6 +216,16 @@ function readUnion(els) {
   return r;
 }
 
+// The AI circles on screen, per group: the left column, the right column, the narrow row.
+var READ_RAIL_IDS = ["ai-rail-left", "ai-rail-right", "ai-row"];
+function readRailDiscs(id) {
+  var host = document.getElementById(id);
+  if (!host) return [];
+  return Array.prototype.filter.call(host.querySelectorAll(".ai-disc"), function (el) {
+    return el.getClientRects().length > 0;
+  });
+}
+
 function readTileEls() {
   return Array.prototype.slice.call(document.querySelectorAll("#shortcut-grid .shortcut-icon-wrapper, #shortcut-grid .add-icon"));
 }
@@ -323,6 +336,9 @@ function readMeasure() {
 
     var tiles = readTileEls();
     m.under = tiles.map(function (el) { return readCircleMean(soft, el.getBoundingClientRect()); });
+    m.rails = READ_RAIL_IDS.map(function (id) {
+      return readRailDiscs(id).map(function (el) { return readCircleMean(soft, el.getBoundingClientRect()); });
+    });
     var row = readUnion(tiles);
     if (row) {
       var band = readPixels(soft, { left: 40, right: w - 40, top: row.top - 16, bottom: row.bottom + 16 }, 6000);
@@ -432,6 +448,7 @@ function readPickTone() {
   readState.tileKey = key;
   readApplyTile(pick.tone, pick.tile.alpha);
   readApplyGlass(pick.tone, pick.bar);
+  readApplyRails();
   readApplyLayers();
 
   var url = readPhotoThemeUrl();
@@ -445,6 +462,28 @@ function readPickTone() {
 function readSchedulePick(delay) {
   clearTimeout(readState.layerTimer);
   readState.layerTimer = setTimeout(readPickTone, delay);
+}
+
+// The AI circles get the same glass rule as the shortcut row (tileCandidate in the page tone), worked
+// out for each side column on its own. The higher alpha of the two is used for both, so the sides match.
+function readApplyRails() {
+  var m = readState.measure;
+  var groups = m && m.rails ? m.rails.filter(function (g) { return g && g.length; }) : [];
+  if (!groups.length || !readState.tile) {
+    readState.rail = null;
+    if (document.body.style.getPropertyValue("--rail-a")) document.body.style.removeProperty("--rail-a");
+    return;
+  }
+  var tone = readState.tile.tone;
+  var alpha = 0;
+  groups.forEach(function (g) { alpha = Math.max(alpha, tileCandidate(g, tone, null).alpha); });
+  alpha = Math.min(TILE_GLASS_ALPHA_MAX, alpha);
+  var cols = [];
+  groups.forEach(function (g) {
+    g.forEach(function (u) { cols.push(roundRgb(tileGlassColor(u, tone, alpha))); });
+  });
+  readState.rail = { alpha: alpha, cols: cols };
+  readSetVar("--rail-a", alpha);
 }
 
 /* ===== Layer two: per icon ===== */
@@ -505,6 +544,7 @@ function readSetLayer(box, dec) {
 function readIconBox(img) {
   if (img.classList.contains("shortcut-icon")) return img.closest(".shortcut-icon-wrapper");
   if (img.classList.contains("bar-chip-fav")) return img.closest(".bar-chip-favbox");
+  if (img.classList.contains("ai-icon")) return img.closest(".ai-disc");
   return null;
 }
 
@@ -536,7 +576,8 @@ function readApplyIcon(img, tileCols, barCols) {
   if (!box) return;
   var an = readAnalyze(img);
   readApplyCorner(img, box, an);
-  var cols = img.classList.contains("shortcut-icon") ? tileCols : barCols;
+  var cols = img.classList.contains("shortcut-icon") ? tileCols
+    : img.classList.contains("ai-icon") ? (readState.rail ? readState.rail.cols : tileCols) : barCols;
   readSetLayer(box, an && cols ? decideIconLayer(an, cols) : null);
 }
 
@@ -544,7 +585,7 @@ function readApplyLayers() {
   if (!readState.measure) return;
   var tileCols = readState.tile ? readState.tile.cols : null;
   var barCols = [readBarColor()];
-  var imgs = document.querySelectorAll("#shortcut-grid img.shortcut-icon, #bookmark-bar img.bar-chip-fav");
+  var imgs = document.querySelectorAll("#shortcut-grid img.shortcut-icon, #bookmark-bar img.bar-chip-fav, .ai-rail img.ai-icon, .ai-row img.ai-icon");
   for (var i = 0; i < imgs.length; i++) readApplyIcon(imgs[i], tileCols, barCols);
 }
 
@@ -552,7 +593,7 @@ function readApplyLayers() {
 function readOnImageLoad(e) {
   var img = e.target;
   if (!img || img.tagName !== "IMG") return;
-  if (!img.classList.contains("shortcut-icon") && !img.classList.contains("bar-chip-fav")) return;
+  if (!img.classList.contains("shortcut-icon") && !img.classList.contains("bar-chip-fav") && !img.classList.contains("ai-icon")) return;
   if (!readState.measure) return;
   // Either kind of icon can change the page tone: pick again (it only re-applies layers when the set is the same).
   readSchedulePick(60);
@@ -576,6 +617,14 @@ function readOnImageLoad(e) {
   var grid = document.getElementById("shortcut-grid");
   if (grid && typeof MutationObserver === "function") {
     new MutationObserver(function () { readSchedule(READ_RESIZE_MS); }).observe(grid, { childList: true });
+  }
+
+  // The AI circles were drawn again (the panel or sync changed them): measure the photo under them.
+  if (typeof MutationObserver === "function") {
+    READ_RAIL_IDS.forEach(function (id) {
+      var host = document.getElementById(id);
+      if (host) new MutationObserver(function () { readSchedule(READ_RESIZE_MS); }).observe(host, { childList: true });
+    });
   }
 
   // Bar chips can finish loading before they are in the page: look at them once they are. Their icons

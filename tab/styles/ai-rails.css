@@ -1,0 +1,166 @@
+/*
+ * AI tools on both sides of the new tab (tab/scripts/ai-rails.js). Display only: set up in the side panel.
+ * Same frosted glass as the shortcut tiles (shortcuts.css): the tone follows body[data-tile], and
+ * readability.js sets --rail-a (the alpha the two side columns need over the photo) and, per icon, the
+ * plate or ring of layer two (data-layer, data-corner on .ai-disc).
+ * Stacking: rails 20, their name tip 21, Backgrounds button 30, bar 40, popups 50, menus 60, dialog 90.
+ */
+
+body {
+  --tile-fx-up: inset 0 1px 0 rgba(255, 255, 255, .20), inset 0 0 0 1px rgba(255, 255, 255, .16),
+    0 2px 4px rgba(0, 0, 0, .20), 0 14px 26px -10px rgba(0, 0, 0, .55);
+}
+body[data-tile="light"] {
+  --tile-fx-up: inset 0 1px 0 rgba(255, 255, 255, .95), inset 0 0 0 1px rgba(255, 255, 255, .6),
+    0 0 0 .5px rgba(15, 23, 42, .16), 0 2px 4px rgba(15, 23, 42, .12), 0 14px 26px -10px rgba(15, 23, 42, .38);
+}
+
+/* ===== Side columns ===== */
+/* The column has 12px of room around the circles for the hover lift, the shadow and the focus ring.
+   Only the circles take the pointer, so the empty room never blocks the page. */
+.ai-rail {
+  --ai-sz: 60px; --ai-gap: 16px; --ai-inset: 24px; --ai-ico: 30px; --ai-pad: 12px;
+  position: fixed; z-index: 20;
+  top: calc(var(--bar-h) + var(--ai-inset) - var(--ai-pad));
+  display: flex; flex-direction: column; align-items: center; gap: var(--ai-gap);
+  box-sizing: border-box;
+  width: calc(var(--ai-sz) + 2 * var(--ai-pad));
+  /* Ends at least 72px above the bottom edge, clear of the Backgrounds button. */
+  max-height: calc(100vh - var(--bar-h) - var(--ai-inset) - 72px + 2 * var(--ai-pad));
+  padding: var(--ai-pad);
+  pointer-events: none;
+}
+.ai-rail--left { left: calc(var(--ai-inset) - var(--ai-pad)); }
+.ai-rail--right { right: calc(var(--ai-inset) - var(--ai-pad)); }
+.ai-rail[hidden], .ai-row[hidden] { display: none; }
+/* Too tall for the window: it scrolls (no bar), and ai-rails.js fades the circles at its edges. */
+.ai-rail.is-scroll {
+  justify-content: flex-start;
+  overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+.ai-rail.is-scroll::-webkit-scrollbar { display: none; }
+
+/* ===== One circle ===== */
+.ai-tile {
+  position: relative; flex: none; display: block;
+  width: var(--ai-sz); height: var(--ai-sz); border-radius: 50%;
+  pointer-events: auto; text-decoration: none; cursor: pointer;
+  -webkit-user-drag: none; -webkit-tap-highlight-color: transparent;
+}
+.ai-tile:focus { outline: none; }
+.ai-tile:focus-visible { outline: 2px solid var(--ring); outline-offset: 3px; }
+
+/* The glass is on this inner disc, so the link itself can carry the focus ring and keep its place while
+   the disc lifts. */
+.ai-disc {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  border-radius: 50%; color: var(--tile-ink);
+  background: var(--tile-sheen), rgba(var(--tile-rgb), var(--rail-a, var(--tile-a)));
+  -webkit-backdrop-filter: blur(16px) saturate(160%) brightness(var(--tile-br));
+  backdrop-filter: blur(16px) saturate(160%) brightness(var(--tile-br));
+  box-shadow: var(--tile-fx);
+  opacity: var(--ai-fade, 1);
+  transition: transform .2s var(--ease-out), box-shadow .2s var(--ease-out), opacity .12s linear;
+}
+.ai-tile:hover .ai-disc {
+  transform: translateY(-2px) scale(1.04);
+  box-shadow: var(--tile-fx-up);
+  background: linear-gradient(var(--tile-wash), var(--tile-wash)), var(--tile-sheen), rgba(var(--tile-rgb), var(--rail-a, var(--tile-a)));
+}
+.ai-tile:active .ai-disc { transform: scale(.96); transition-duration: .08s; }
+
+.ai-icon {
+  position: relative; z-index: 1; display: block;
+  width: var(--ai-ico); height: var(--ai-ico); object-fit: contain;
+  -webkit-user-drag: none;
+}
+/* The letter avatar is a filled circle, so it gets more of the room (36px in a 60px circle). */
+.ai-icon.fav-letter { width: calc(var(--ai-ico) * 1.2); height: calc(var(--ai-ico) * 1.2); }
+
+/* ===== Layer two, as on the shortcut tiles, scaled to the icon =====
+   Plate: 22/24 of the icon box with a 5/24 corner, the logo at 68% inside it. Ring: a thin outline. */
+.ai-disc[data-layer="plate"]::before {
+  content: ""; position: absolute; left: 50%; top: 50%;
+  width: calc(var(--ai-ico) * 22 / 24); height: calc(var(--ai-ico) * 22 / 24);
+  margin: calc(var(--ai-ico) * -11 / 24) 0 0 calc(var(--ai-ico) * -11 / 24);
+  border-radius: calc(var(--ai-ico) * 5 / 24);
+  background: var(--plate);
+  box-shadow: inset 0 0 0 .5px rgba(var(--plate-edge), .16), 0 .5px 1px rgba(15, 23, 42, .14), 0 1px 2px rgba(15, 23, 42, .10);
+  pointer-events: none;
+}
+.ai-disc[data-layer="plate"] .ai-icon { transform: scale(.68); }
+.ai-disc[data-layer="ring"] .ai-icon { filter: drop-shadow(0 0 .7px var(--ring-c)) drop-shadow(0 0 .7px var(--ring-c)); }
+.ai-disc[data-corner="soft"][data-layer="ring"] .ai-icon { filter: none; }
+.ai-disc[data-corner="soft"][data-layer="ring"]::after {
+  content: ""; position: absolute; z-index: 2;
+  left: calc(50% - var(--ai-ico) / 2 + var(--sq-l) * var(--ai-ico));
+  top: calc(50% - var(--ai-ico) / 2 + var(--sq-t) * var(--ai-ico));
+  width: calc(var(--sq-w) * var(--ai-ico));
+  height: calc(var(--sq-h) * var(--ai-ico));
+  border-radius: calc(var(--sq-r) * var(--ai-ico));
+  box-shadow: 0 0 0 .5px var(--ring-c), 0 0 1.4px .5px var(--ring-c);
+  pointer-events: none;
+}
+
+/* ===== Name tip (one element in #glass-layer, placed by ai-rails.js) ===== */
+#glass-layer > .ai-tip { pointer-events: none; }
+.ai-tip {
+  position: fixed; z-index: 21; top: 0; left: 0;
+  max-width: 240px; padding: 6px 10px; border-radius: 10px; box-sizing: border-box;
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  font: 500 13px/18px var(--font); color: var(--t1);
+  background: var(--g-sheen), var(--g-tint);
+  -webkit-backdrop-filter: var(--g-filter); backdrop-filter: var(--g-filter);
+  border: 1px solid var(--g-border);
+  box-shadow: var(--g-hi), 0 6px 18px -6px rgba(0, 0, 0, .4);
+  opacity: 0; visibility: hidden;
+  --tip-at: translateY(-50%); --tip-from: translateX(-4px);
+  transform: var(--tip-at) var(--tip-from);
+  transition: opacity .14s var(--ease-out), transform .14s var(--ease-out), visibility 0s linear .14s;
+}
+.ai-tip[data-side="right"] { --tip-from: translateX(4px); }
+.ai-tip[data-side="below"] { --tip-at: translateX(-50%); --tip-from: translateY(-4px); }
+.ai-tip.is-on {
+  opacity: 1; visibility: visible; --tip-from: translate(0, 0);
+  transition: opacity .14s var(--ease-out), transform .14s var(--ease-out), visibility 0s;
+}
+.ai-tip.is-still { transition: none; }
+
+/* ===== Under 900px wide: one row between the search box and the shortcuts ===== */
+.ai-row {
+  --ai-sz: 44px; --ai-ico: 22px;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 12px;
+  max-width: 600px; margin: clamp(0.75rem, 3dvh, 1.75rem) auto 0;
+}
+.ai-row-div { flex: none; width: 1px; height: 24px; margin: 0 2px; background: var(--line); }
+
+@media (min-width: 900px) {
+  .ai-row { display: none !important; }
+}
+@media (max-width: 899.98px) {
+  .ai-rail { display: none !important; }
+}
+
+/* 900 to 1199 wide: smaller columns, and the centre column keeps clear of them. */
+@media (min-width: 900px) and (max-width: 1199.98px) {
+  .ai-rail { --ai-sz: 48px; --ai-gap: 12px; --ai-inset: 16px; --ai-ico: 24px; }
+  body.has-ai-rails .container { padding-inline: 88px; }
+}
+/* Wider: the 1280px column keeps clear of the 60px circles too, once the window is narrow enough to reach them. */
+@media (min-width: 1200px) {
+  body.has-ai-rails .container { padding-inline: max(1.5rem, calc(108px - max(0px, (100vw - 1280px) / 2))); }
+}
+
+/* UI zoom on big screens, like the bar and the Backgrounds button */
+@media (min-width: 1920px) and (min-height: 1000px) {
+  .ai-rail { zoom: 1.1; }
+}
+@media (min-width: 2400px) and (min-height: 1300px) {
+  .ai-rail { zoom: 1.25; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ai-tile:hover .ai-disc, .ai-tile:active .ai-disc { transform: none; }
+  .ai-tip { --tip-from: translate(0, 0); }
+}

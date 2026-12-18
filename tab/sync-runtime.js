@@ -54,6 +54,31 @@ async function initSync() {
     return initialSyncPromise;
 }
 
+// The AI tools (ai-rails-store.js) sync only on pages that load that file. Elsewhere they are left alone.
+function syncAiRailsLoaded() {
+    return typeof aiRailsToSyncItems === "function" && typeof aiRailsFromSyncItems === "function" &&
+        typeof sanitizeAiRails === "function";
+}
+
+// Merges the AI tools like any other collection, on flat items with a side. Items that lost to another one
+// for the same site (two computers added it at once) get a tombstone, so every computer keeps the same one.
+function buildAiRailsMergeState(localValue, remoteDocs, localDeleted) {
+    if (!syncAiRailsLoaded()) {
+        return { loaded: false, local: null, merged: null, state: { remoteItems: [], mergedItems: [], mergedDeleted: localDeleted || {} } };
+    }
+    var local = sanitizeAiRails(localValue);
+    var state = mergeRemoteSyncCollection("aiRails", aiRailsToSyncItems(local), remoteDocs || [], localDeleted || {});
+    var back = aiRailsFromSyncItems(state.mergedItems);
+    if (back.dropped.length) {
+        var now = Date.now();
+        for (var i = 0; i < back.dropped.length; i++) {
+            if (state.mergedDeleted[back.dropped[i]] === undefined) state.mergedDeleted[back.dropped[i]] = now;
+        }
+    }
+    state.mergedItems = aiRailsToSyncItems(back.rails);
+    return { loaded: true, local: local, merged: back.rails, state: state };
+}
+
 async function buildSyncMergeState(remoteSnapshot, source) {
     source = source || "sync";
     if (typeof drainSyncOutbox === "function") {
@@ -64,16 +89,19 @@ async function buildSyncMergeState(remoteSnapshot, source) {
     var localFolders = (await syncGet("bookmarkFolders")) || [];
     var localBg = await syncGet("customBg");
     if (localBg === undefined) localBg = null;
+    var localAiRailsRaw = syncAiRailsLoaded() ? await syncGet("aiRails") : null;
     var localDeletedState = getDeletedSyncTombstoneState();
 
     var shortcutState = mergeRemoteSyncCollection("shortcuts", localShortcuts, remoteSnapshot.shortcuts || [], localDeletedState.shortcuts || {});
     var bookmarkState = mergeRemoteSyncCollection("bookmarks", localBookmarks, remoteSnapshot.bookmarks || [], localDeletedState.bookmarks || {});
     var folderState = mergeRemoteSyncCollection("bookmarkFolders", localFolders, remoteSnapshot.bookmarkFolders || [], localDeletedState.bookmarkFolders || {});
+    var aiRails = buildAiRailsMergeState(localAiRailsRaw, remoteSnapshot.aiRails, localDeletedState.aiRails);
 
     var mergedDeletedState = {
         shortcuts: shortcutState.mergedDeleted,
         bookmarks: bookmarkState.mergedDeleted,
-        bookmarkFolders: folderState.mergedDeleted
+        bookmarkFolders: folderState.mergedDeleted,
+        aiRails: aiRails.state.mergedDeleted
     };
     var remoteBg = remoteSnapshot.settings && Object.prototype.hasOwnProperty.call(remoteSnapshot.settings, "customBg") ? remoteSnapshot.settings.customBg : null;
     var dirtyBgStamp = isSyncDirty("customBg") ? Date.now() : null;
@@ -106,7 +134,11 @@ async function buildSyncMergeState(remoteSnapshot, source) {
         shortcutState: shortcutState,
         bookmarkState: bookmarkState,
         folderState: folderState,
-        remoteBg: remoteBg
+        remoteBg: remoteBg,
+        aiRailsLoaded: aiRails.loaded,
+        localAiRails: aiRails.local,
+        mergedAiRails: aiRails.merged,
+        aiRailsState: aiRails.state
     };
 }
 
@@ -156,6 +188,7 @@ async function applyMergedSyncState(mergeState, source) {
         b: mergeState.localBookmarks,
         f: mergeState.localFolders,
         bg: mergeState.localBg,
+        a: mergeState.localAiRails,
         d: mergeState.localDeletedState
     });
     var mergedAfter = JSON.stringify({
@@ -163,6 +196,7 @@ async function applyMergedSyncState(mergeState, source) {
         b: mergeState.mergedBookmarks,
         f: mergeState.mergedFolders,
         bg: mergeState.mergedBg,
+        a: mergeState.mergedAiRails,
         d: mergeState.mergedDeletedState
     });
 
@@ -175,12 +209,14 @@ async function applyMergedSyncState(mergeState, source) {
         };
     }
 
-    await syncSet({
+    var mergedWrite = {
         shortcuts: mergeState.mergedShortcuts,
         bookmarks: mergeState.mergedBookmarks,
         bookmarkFolders: mergeState.mergedFolders,
         customBg: mergeState.mergedBg
-    });
+    };
+    if (mergeState.aiRailsLoaded) mergedWrite.aiRails = mergeState.mergedAiRails;
+    await syncSet(mergedWrite);
     // Re-read the tombstones just before writing so one another page committed
     // while this merge was running is not overwritten.
     setDeletedSyncTombstones(unionTombstonesAddedSinceSnapshot(
@@ -204,6 +240,13 @@ async function applyMergedSyncState(mergeState, source) {
     };
 }
 
+// The dirty keys a finished merge may clear. aiRails only when this page merged it (it loads ai-rails-store.js).
+function syncClearableDirtyKeys(mergeState) {
+    var keys = ["shortcuts", "bookmarks", "bookmarkFolders", "customBg"];
+    if (mergeState && mergeState.aiRailsLoaded) keys.push("aiRails");
+    return keys;
+}
+
 async function fbSaveAll() {
     if (!getSyncId()) return;
     if (typeof commitAllDeferredSyncChanges === "function") commitAllDeferredSyncChanges();
@@ -219,6 +262,9 @@ async function fbSaveAll() {
         var shortcutWrites = getCollectionRemoteWrites("shortcuts", mergeState.mergedShortcuts, mergeState.shortcutState.mergedDeleted, remoteSnapshot.shortcuts || []);
         var bookmarkWrites = getCollectionRemoteWrites("bookmarks", mergeState.mergedBookmarks, mergeState.bookmarkState.mergedDeleted, remoteSnapshot.bookmarks || []);
         var folderWrites = getCollectionRemoteWrites("bookmarkFolders", mergeState.mergedFolders, mergeState.folderState.mergedDeleted, remoteSnapshot.bookmarkFolders || []);
+        var aiRailWrites = mergeState.aiRailsLoaded
+            ? getCollectionRemoteWrites("aiRails", mergeState.aiRailsState.mergedItems, mergeState.aiRailsState.mergedDeleted, remoteSnapshot.aiRails || [])
+            : { upserts: [], tombstones: [] };
         var settingsUpdatedAt = mergeState.mergedBg === mergeState.remoteBg && remoteSnapshot.settings && remoteSnapshot.settings.updatedAt
             ? remoteSnapshot.settings.updatedAt
             : (isSyncDirty("customBg") ? Date.now() : (remoteSnapshot.settings && remoteSnapshot.settings.updatedAt ? remoteSnapshot.settings.updatedAt : Date.now()));
@@ -227,7 +273,8 @@ async function fbSaveAll() {
         var collectionWrites = {
             shortcuts: shortcutWrites,
             bookmarks: bookmarkWrites,
-            bookmarkFolders: folderWrites
+            bookmarkFolders: folderWrites,
+            aiRails: aiRailWrites
         };
 
         for (var collectionKey in collectionWrites) {
@@ -247,7 +294,7 @@ async function fbSaveAll() {
 
         if (writeOps.length === 0 && !applied.changed) {
             logSyncEvent("push", "noop", { reason: "no-item-writes" });
-            clearSyncDirty(["shortcuts", "bookmarks", "bookmarkFolders", "customBg"], dirtySnapshotAt);
+            clearSyncDirty(syncClearableDirtyKeys(mergeState), dirtySnapshotAt);
             setSyncIcon("synced");
             return;
         }
@@ -259,6 +306,7 @@ async function fbSaveAll() {
                 bookmarks: mergeState.mergedBookmarks,
                 bookmarkFolders: mergeState.mergedFolders,
                 customBg: mergeState.mergedBg,
+                aiRails: mergeState.mergedAiRails,
                 deleted: mergeState.mergedDeletedState
             });
             lastSeenRemoteRevision = settingsUpdatedAt;
@@ -266,9 +314,10 @@ async function fbSaveAll() {
                 writes: writeOps.length,
                 shortcuts: shortcutWrites.upserts.length + shortcutWrites.tombstones.length,
                 bookmarks: bookmarkWrites.upserts.length + bookmarkWrites.tombstones.length,
-                bookmarkFolders: folderWrites.upserts.length + folderWrites.tombstones.length
+                bookmarkFolders: folderWrites.upserts.length + folderWrites.tombstones.length,
+                aiRails: aiRailWrites.upserts.length + aiRailWrites.tombstones.length
             });
-            clearSyncDirty(["shortcuts", "bookmarks", "bookmarkFolders", "customBg"], dirtySnapshotAt);
+            clearSyncDirty(syncClearableDirtyKeys(mergeState), dirtySnapshotAt);
             setSyncIcon("synced");
         } catch (e) {
             logSyncEvent("push", "error", {
@@ -296,7 +345,7 @@ async function fbLoadAll() {
         var remoteSnapshot = await loadRemoteSyncSnapshot(syncId);
         var mergeState = await buildSyncMergeState(remoteSnapshot, "pull");
         await applyMergedSyncState(mergeState, "pull");
-        clearSyncDirty(["shortcuts", "bookmarks", "bookmarkFolders", "customBg"], dirtySnapshotAt);
+        clearSyncDirty(syncClearableDirtyKeys(mergeState), dirtySnapshotAt);
         setSyncIcon("synced");
     } catch (e) {
         logSyncEvent("pull", "error", { docPath: docPath, message: e && e.message ? e.message : String(e) });

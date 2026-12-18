@@ -1,7 +1,7 @@
 /*
  * Side panel shell: the tab bar, the backdrop and the requested-tab handoff.
- * Each tab's content lives in its own file (panel-backgrounds.js, and later
- * panel-bookmarks.js and panel-accounts.js). This file loads last.
+ * Each tab's content lives in its own file (panel-bookmarks.js, panel-backgrounds.js,
+ * panel-accounts.js and panel-ai.js). This file loads last.
  *
  * For the tab files:
  *   - A tab's container is #panel-<name>. It stays empty until the tab is first shown.
@@ -11,7 +11,7 @@
  *   - applyPanelBackdrop(entry) redraws the backdrop and the glass from a themeCache entry.
  */
 
-var PANEL_TABS = ["bookmarks", "backgrounds", "accounts"];
+var PANEL_TABS = ["bookmarks", "backgrounds", "accounts", "ai"];
 var PANEL_DEFAULT_TAB = "bookmarks";
 var PANEL_LAST_TAB_KEY = "panelLastTab";
 var PANEL_REQUESTED_TAB_KEY = "panelRequestedTab";

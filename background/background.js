@@ -55,7 +55,7 @@ function isExtensionPageSender(sender) {
 // and clears the mirror; the open panels reconnect and post again.
 var PANEL_OPEN_WINDOWS_KEY = 'panelOpenWindows';
 var PANEL_PORT_NAME = 'panel';
-var PANEL_TAB_NAMES = ['bookmarks', 'backgrounds', 'accounts'];
+var PANEL_TAB_NAMES = ['bookmarks', 'backgrounds', 'accounts', 'ai'];
 var panelOpenWindows = new Map();
 
 function publishPanelOpenWindows() {

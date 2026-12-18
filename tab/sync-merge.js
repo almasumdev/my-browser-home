@@ -135,7 +135,7 @@ function getMergedTombstones(localDeleted, remoteDeleted) {
 }
 
 var SYNC_SCHEMA_VERSION = 2;
-var SYNC_COLLECTION_KEYS = ["shortcuts", "bookmarks", "bookmarkFolders"];
+var SYNC_COLLECTION_KEYS = ["shortcuts", "bookmarks", "bookmarkFolders", "aiRails"];
 var LOCAL_ONLY_URL_ITEM_FIELDS = ["favicon"];
 
 function stripLocalOnlyUrlItemFields(item) {
@@ -205,7 +205,22 @@ function getSyncCollectionConfig(collectionKey) {
             }
         };
     }
+    if (collectionKey === "aiRails") {
+        // Light check here. ai-rails-store.js cleans every field (aiRailsFromSyncItems) after the merge.
+        return {
+            isValidItem: isAiRailSyncItem,
+            scopeKeyFn: function (item) {
+                return item && item.side;
+            }
+        };
+    }
     throw new Error("Unknown sync collection: " + collectionKey);
+}
+
+// One AI tool on a side of the new tab: a web link and a side.
+function isAiRailSyncItem(item) {
+    return !!(item && typeof item.url === "string" && /^https?:\/\//i.test(item.url) &&
+        (item.side === "left" || item.side === "right"));
 }
 
 function getSyncUserRoot(uid) {
@@ -261,7 +276,7 @@ function cloneSyncDocForCollection(collectionKey, item) {
         if (copy.position === undefined) copy.position = 0;
         if (!copy.updatedAt) copy.updatedAt = Date.now();
     }
-    if (collectionKey === "bookmarkFolders") {
+    if (collectionKey === "bookmarkFolders" || collectionKey === "aiRails") {
         if (copy.position === undefined) copy.position = 0;
         if (!copy.updatedAt) copy.updatedAt = Date.now();
     }
@@ -411,14 +426,16 @@ async function loadRemoteSyncSnapshot(uid) {
         fbListCollectionAll(getSyncCollectionPath(uid, "bookmarks")),
         fbListCollectionAll(getSyncCollectionPath(uid, "bookmarkFolders")),
         fbGet(getSyncSettingsDocPath(uid)).catch(function () { return null; }),
-        fbGet(getSyncMetaDocPath(uid)).catch(function () { return null; })
+        fbGet(getSyncMetaDocPath(uid)).catch(function () { return null; }),
+        fbListCollectionAll(getSyncCollectionPath(uid, "aiRails"))
     ]);
     return {
         shortcuts: results[0] || [],
         bookmarks: results[1] || [],
         bookmarkFolders: results[2] || [],
         settings: results[3] || null,
-        meta: results[4] || null
+        meta: results[4] || null,
+        aiRails: results[5] || []
     };
 }
 

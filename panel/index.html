@@ -25,6 +25,7 @@
             <button type="button" role="tab" id="panel-tab-bookmarks" class="panel-tab g-seg-btn" data-tab="bookmarks" data-value="bookmarks" aria-controls="panel-bookmarks" aria-selected="false" tabindex="-1">Bookmarks</button>
             <button type="button" role="tab" id="panel-tab-backgrounds" class="panel-tab g-seg-btn" data-tab="backgrounds" data-value="backgrounds" aria-controls="panel-backgrounds" aria-selected="false" tabindex="-1">Backgrounds</button>
             <button type="button" role="tab" id="panel-tab-accounts" class="panel-tab g-seg-btn" data-tab="accounts" data-value="accounts" aria-controls="panel-accounts" aria-selected="false" tabindex="-1">Accounts</button>
+            <button type="button" role="tab" id="panel-tab-ai" class="panel-tab g-seg-btn" data-tab="ai" data-value="ai" aria-controls="panel-ai" aria-selected="false" tabindex="-1" title="AI tools on your new tab">AI</button>
         </div>
 
         <div class="panel-pages">
@@ -34,6 +35,8 @@
             <section id="panel-backgrounds" class="panel-pane" role="tabpanel" aria-labelledby="panel-tab-backgrounds" tabindex="-1" hidden></section>
             <!-- Filled by panel-accounts.js -->
             <section id="panel-accounts" class="panel-pane" role="tabpanel" aria-labelledby="panel-tab-accounts" tabindex="-1" hidden></section>
+            <!-- Filled by panel-ai.js -->
+            <section id="panel-ai" class="panel-pane" role="tabpanel" aria-labelledby="panel-tab-ai" tabindex="-1" hidden></section>
         </div>
     </main>
 
@@ -57,6 +60,7 @@
     <script src="../tab/glass/glass-ui.js"></script>
     <script src="../tab/bookmarks-store.js"></script>
     <script src="../tab/shortcuts-store.js"></script>
+    <script src="../tab/ai-rails-store.js"></script>
     <script src="../tab/accounts-services.js"></script>
     <script src="../tab/accounts-core.js"></script>
     <script src="../tab/theme-core.js"></script>
@@ -66,6 +70,7 @@
     <script src="../content/page-bar-core.js"></script>
     <script src="panel-bookmarks.js"></script>
     <script src="panel-accounts.js"></script>
+    <script src="panel-ai.js"></script>
     <script src="panel.js"></script>
 </body>
 

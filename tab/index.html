@@ -23,6 +23,7 @@
     <link rel="stylesheet" href="styles/bookmarks.css" />
     <link rel="stylesheet" href="styles/bar.css" />
     <link rel="stylesheet" href="styles/sync.css" />
+    <link rel="stylesheet" href="styles/ai-rails.css" />
 </head>
 
 <body data-glass="dark">
@@ -56,12 +57,19 @@
             </div>
         </div>
 
+        <!-- AI tools in one row, under 900px wide (filled by ai-rails.js) -->
+        <nav id="ai-row" class="ai-row" aria-label="AI tools" hidden></nav>
+
         <!-- Shortcuts -->
         <div class="shortcuts-wrapper">
             <div id="shortcut-grid" class="shortcut-grid"></div>
         </div>
 
     </div>
+
+    <!-- AI tools on both sides, 900px wide and up (filled by ai-rails.js, set up in the side panel) -->
+    <nav id="ai-rail-left" class="ai-rail ai-rail--left" aria-label="AI tools, left side" hidden></nav>
+    <nav id="ai-rail-right" class="ai-rail ai-rail--right" aria-label="AI tools, right side" hidden></nav>
 
     <!-- Backgrounds button (bottom right). Opens the side panel. -->
     <button type="button" id="open-backgrounds" class="glass g-bg-btn" title="Backgrounds (opens the side panel)" aria-label="Open backgrounds" aria-pressed="false"></button>
@@ -128,6 +136,7 @@
     <script src="./glass/glass-ui.js"></script>
     <script src="./bookmarks-store.js"></script>
     <script src="./shortcuts-store.js"></script>
+    <script src="./ai-rails-store.js"></script>
     <script src="./theme-core.js"></script>
     <script src="./accounts-services.js"></script>
     <script src="./accounts-core.js"></script>
@@ -138,6 +147,7 @@
     <script src="scripts/sync-popup.js"></script>
     <script src="scripts/shortcuts.js"></script>
     <script src="scripts/shortcuts-favicons.js"></script>
+    <script src="scripts/ai-rails.js"></script>
     <script src="scripts/theme.js"></script>
     <script src="scripts/readability.js"></script>
     <script src="./glass/bookmark-views.js"></script>

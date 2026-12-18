@@ -25,7 +25,7 @@ var realtimeDocUnsubscribe = null;
 var realtimeAuthObserver = null;
 var realtimeListenerUid = null;
 var pendingRemoteDoc = null;
-var SYNC_COLLECTION_KEYS = ["shortcuts", "bookmarks", "bookmarkFolders"];
+var SYNC_COLLECTION_KEYS = ["shortcuts", "bookmarks", "bookmarkFolders", "aiRails"];
 var SYNC_DIRTY_STORAGE_KEY = "_syncDirtyState";
 var SYNC_TOMBSTONE_STORAGE_KEY = "_syncDeletedState";
 
@@ -47,7 +47,8 @@ function createEmptySyncTombstoneState() {
     return {
         shortcuts: {},
         bookmarks: {},
-        bookmarkFolders: {}
+        bookmarkFolders: {},
+        aiRails: {}
     };
 }
 
@@ -80,7 +81,8 @@ function getDeletedSyncTombstoneState() {
             return {
                 shortcuts: cloneSyncValue(legacyParsed),
                 bookmarks: cloneSyncValue(legacyParsed),
-                bookmarkFolders: cloneSyncValue(legacyParsed)
+                bookmarkFolders: cloneSyncValue(legacyParsed),
+                aiRails: {}
             };
         }
     } catch (e) {
