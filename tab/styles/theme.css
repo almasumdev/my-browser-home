@@ -53,6 +53,23 @@ body[data-grid-ink="dark"] .shortcuts-wrapper {
     font-weight: 500;
 }
 
+/* When one veil for the whole area cannot make every piece of text read (a label over a dark patch in a
+   light row), readability.js gives just that piece a soft pill in the veil tone, --halo-a strong. */
+#time[data-halo],
+#date[data-halo],
+.shortcut-label[data-halo],
+.add-shortcut-btn .add-text[data-halo] {
+    width: fit-content;
+    max-width: 100%;
+    margin-left: auto;
+    margin-right: auto;
+    box-sizing: border-box;
+    padding: 0 0.4em;
+    border-radius: 999px;
+    background: rgba(var(--veil-rgb), var(--halo-a, 0));
+    box-shadow: 0 0 6px 3px rgba(var(--veil-rgb), var(--halo-a, 0));
+}
+
 .shortcut-menu-btn {
     color: var(--ink);
     text-shadow: var(--halo);

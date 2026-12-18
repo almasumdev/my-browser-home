@@ -210,4 +210,24 @@ assert('bright sky over a dark row is estimated dark, from the row', c.estimateP
 assert('a bright photo is estimated light', c.estimatePageTone(photo(() => [235, 232, 228]), 64, 40) === 'light');
 assert('a dark top over a bright row is estimated light', c.estimatePageTone(photo((x, y) => (y < 12 ? [20, 20, 24] : [235, 232, 228])), 64, 40) === 'light');
 
+// ---- labels: the worst label decides, not the pooled row ----
+const LIGHT_BG = [236, 230, 226], DARK_PATCH = [52, 34, 28];
+// Nine labels on a light row, one short label ("x") on a dark brush.
+const rowLabels = Array.from({ length: 9 }, () => fill(LIGHT_BG, 60)).concat([fill(DARK_PATCH, 20)]);
+const pooled = c.pickRegionInk([].concat(...rowLabels));
+const pooledWorst = Math.min(...rowLabels.map((g) => c.inkContrastWithVeil(g, pooled.ink, pooled.veil)));
+assert('pooled, the dark patch is outvoted and its label fails', pooled.ink === 'dark' && pooled.veil === 0 && pooledWorst < 2);
+let lab = c.pickLabelsInk(rowLabels);
+assert('per label, one ink and one row veil get every label to 4.5:1', lab.worst >= 4.5 && lab.veil > 0 && lab.veil <= 0.55 && lab.halos.every((h) => h === 0));
+assert('the lightest fix: the row veil is the lowest that works', Math.min(...rowLabels.map((g) => c.inkContrastWithVeil(g, lab.ink, Math.round((lab.veil - 0.05) * 100) / 100))) < 4.5);
+// The row veil only half reaches the labels (they sit at the blurred edge): the row cannot do it, so
+// just the label on the dark patch gets its own pill.
+lab = c.pickLabelsInk(rowLabels, rowLabels.map(() => 0.3));
+assert('when the row veil cannot do it, only the label that needs it gets a halo', lab.veil === 0 && lab.worst >= 4.5 &&
+  lab.halos.slice(0, 9).every((h) => h === 0) && lab.halos[9] > 0 && lab.halos[9] <= 0.85);
+assert('the row keeps one ink', lab.ink === 'dark' || lab.ink === 'light');
+assert('one plain label needs nothing', c.pickLabelsInk([fill([10, 12, 20])]).veil === 0 && c.pickLabelsInk([fill([10, 12, 20])]).ink === 'light');
+assert('no labels is quiet', c.pickLabelsInk([]).worst === 21);
+assert('empty pieces keep their place in the halo list', c.pickLabelsInk([[], fill([10, 12, 20])]).halos.length === 2);
+
 console.log('All readability tests passed');

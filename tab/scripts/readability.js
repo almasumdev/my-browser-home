@@ -202,6 +202,89 @@ function readTileEls() {
   return Array.prototype.slice.call(document.querySelectorAll("#shortcut-grid .shortcut-icon-wrapper, #shortcut-grid .add-icon"));
 }
 
+// The tight box of an element's text (the line boxes, not the whole block), or null.
+function readTextRect(el) {
+  var r = null;
+  try {
+    var range = document.createRange();
+    range.selectNodeContents(el);
+    var rects = range.getClientRects();
+    for (var i = 0; i < rects.length; i++) {
+      var b = rects[i];
+      if (!b.width || !b.height) continue;
+      r = r ? { left: Math.min(r.left, b.left), top: Math.min(r.top, b.top), right: Math.max(r.right, b.right), bottom: Math.max(r.bottom, b.bottom) }
+        : { left: b.left, top: b.top, right: b.right, bottom: b.bottom };
+    }
+  } catch (e) {}
+  if (!r) {
+    var e2 = el.getBoundingClientRect();
+    if (!e2.width || !e2.height) return null;
+    r = { left: e2.left, top: e2.top, right: e2.right, bottom: e2.bottom };
+  }
+  r.width = r.right - r.left;
+  r.height = r.bottom - r.top;
+  return r;
+}
+
+function readNormalCdf(z) {
+  // Abramowitz and Stegun 7.1.26, plenty for a veil share.
+  var t = 1 / (1 + 0.3275911 * Math.abs(z) / Math.SQRT2);
+  var erf = 1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-z * z / 2);
+  return z >= 0 ? (1 + erf) / 2 : (1 - erf) / 2;
+}
+
+// How much of the area veil (the ::before of host, a pill blurred by its filter) lands on a rect: the
+// blurred pill's strength at the rect's centre, 0 to 1. Read from the computed style, so it follows the CSS.
+function readVeilCover(host, rect) {
+  if (!host || !rect) return 1;
+  try {
+    var cs = getComputedStyle(host, "::before"), hb = host.getBoundingClientRect();
+    var top = parseFloat(cs.top), right = parseFloat(cs.right), bottom = parseFloat(cs.bottom), left = parseFloat(cs.left);
+    if (![top, right, bottom, left].every(isFinite)) return 1;
+    var x0 = hb.left + left, x1 = hb.right - right, y0 = hb.top + top, y1 = hb.bottom - bottom;
+    var blur = /blur\(([\d.]+)px\)/.exec(cs.filter || "");
+    var sd = blur ? Math.max(0.5, parseFloat(blur[1])) : 0.5;
+    var cx = (rect.left + rect.right) / 2, cy = (rect.top + rect.bottom) / 2;
+    return (readNormalCdf((x1 - cx) / sd) - readNormalCdf((x0 - cx) / sd)) * (readNormalCdf((y1 - cy) / sd) - readNormalCdf((y0 - cy) / sd));
+  } catch (e) {
+    return 1;
+  }
+}
+
+// Ink, veil and per-piece halos for text pieces that share one ink (pickLabelsInk). veilHost carries the
+// area veil. Returns { ink, veil, worst, halos: [{ el, h }] }.
+function readTextPieces(pic, els, veilHost, cap) {
+  var groups = [], cover = [], kept = [];
+  els.forEach(function (el) {
+    var r = readTextRect(el);
+    if (!r) return;
+    var px = readPixels(pic, r, cap);
+    if (!px.length) return;
+    groups.push(px);
+    cover.push(readVeilCover(veilHost, r));
+    kept.push(el);
+  });
+  var pick = pickLabelsInk(groups, cover);
+  return { ink: pick.ink, veil: pick.veil, worst: pick.worst,
+    halos: kept.map(function (el, i) { return { el: el, h: pick.halos[i] || 0 }; }) };
+}
+
+// A soft pill behind one piece of text, in the veil tone of its area (theme.css, [data-halo]).
+function readApplyHalos(list) {
+  var on = new Set();
+  list.forEach(function (item) {
+    if (!item.h) return;
+    on.add(item.el);
+    item.el.setAttribute("data-halo", "");
+    item.el.style.setProperty("--halo-a", String(item.h));
+  });
+  document.querySelectorAll(".time-container [data-halo], .shortcuts-wrapper [data-halo]").forEach(function (el) {
+    if (on.has(el)) return;
+    el.removeAttribute("data-halo");
+    el.style.removeProperty("--halo-a");
+  });
+}
+
 /* ===== Measuring ===== */
 
 function readSchedule(delay) {
@@ -239,15 +322,13 @@ function readMeasure() {
       tones = Object.assign({}, READ_TONES_NO_PHOTO);
       m.forceTone = READ_TONE_NO_PHOTO;
     } else {
-      var clockRect = readUnion([document.getElementById("time"), document.getElementById("date")]);
-      var clock = clockRect ? pickRegionInk(readPixels(sharp, clockRect, 6000)) : { ink: "light", veil: 0 };
-      var labelEls = document.querySelectorAll("#shortcut-grid .shortcut-label, #shortcut-grid .add-text");
-      var labelPx = [];
-      for (var i = 0; i < labelEls.length; i++) {
-        var lr = labelEls[i].getBoundingClientRect();
-        if (lr.width && lr.height) labelPx = labelPx.concat(readPixels(sharp, lr, 600));
-      }
-      var grid = labelPx.length ? pickRegionInk(labelPx) : { ink: "light", veil: 0 };
+      // Each piece of text on its own: the worst one decides (pickLabelsInk).
+      var clockEls = [document.getElementById("time"), document.getElementById("date")].filter(Boolean);
+      var clock = readTextPieces(sharp, clockEls, document.querySelector(".digital-display"), 6000);
+      var labelEls = Array.prototype.slice.call(document.querySelectorAll("#shortcut-grid .shortcut-label, #shortcut-grid .add-text"));
+      var grid = readTextPieces(sharp, labelEls, document.getElementById("shortcut-grid"), 600);
+      m.halos = clock.halos.concat(grid.halos);
+      m.worst = { clock: clock.worst, grid: grid.worst };
       var sw = document.querySelector(".search-wrapper");
       var sr = sw ? sw.getBoundingClientRect() : null;
       var search = sr && sr.width > 100
@@ -265,6 +346,7 @@ function readMeasure() {
   }
 
   readApplyTones(tones);
+  readApplyHalos(m.halos || []);
   readState.measure = m;
   readState.tones = tones;
   readState.tileKey = null;

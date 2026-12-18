@@ -516,6 +516,7 @@ var READ_VEIL_KEEP_WHITE = 0.30;           // white stays when a veil this light
 var READ_VEIL_RGB = { light: [6, 10, 18], dark: [248, 250, 252] };   // dark veil behind white, light behind dark
 var READ_INK_RGB = { light: [255, 255, 255], dark: [14, 20, 32] };
 var READ_FAILED_VEIL = 0.35;
+var READ_HALO_MAX = 0.85;                  // a soft pill right behind one label's text, when the row veil cannot do it
 
 // Layer one: the glass every shortcut tile uses. Alpha steps by .05 from amin up to TILE_ALPHA_MAX.
 var TILE_GLASS = {
@@ -581,6 +582,67 @@ function pickRegionInk(pixels) {
   if (vw <= READ_VEIL_KEEP_WHITE) return { ink: "light", veil: vw };
   if (vd < vw) return { ink: "dark", veil: vd };
   return { ink: "light", veil: vw };
+}
+
+// Ink, veil and halos for a group of text pieces that share one ink: the shortcut labels, or the clock
+// and the date. groups: one pixel list per piece (the photo under that piece's own text). cover: per
+// piece, the share of the area veil that really lands on it (the veil is a blurred pill, weaker near its
+// edges; 1 when left out). The worst piece decides, so a small label on a dark patch is not outvoted.
+//   1. One area veil (.55 or less) that gets every piece to 4.5:1: the same choice as pickRegionInk
+//      (no veil first, white on a tie, white while .30 or less is enough, else the lighter veil).
+//   2. Otherwise no area veil, and each piece that needs it gets its own soft pill (halo, up to .85) in
+//      the opposite tone, as light as it can be. The ink with fewer pieces left under 4.5:1 wins, then
+//      the lighter halos, then white.
+// Returns { ink, veil, halos (one per piece, 0 for none), worst (the worst piece's contrast) }.
+function pickLabelsInk(groups, cover) {
+  var list = [], cov = [];
+  (groups || []).forEach(function (g, i) {
+    if (!g || !g.length) return;
+    list.push(g);
+    cov.push(cover && typeof cover[i] === "number" ? Math.max(0, Math.min(1, cover[i])) : 1);
+  });
+  var none = (groups || []).map(function () { return 0; });
+  if (!list.length) return { ink: "light", veil: 0, halos: none, worst: 21 };
+  function worstAt(ink, a) {
+    var w = 21;
+    for (var i = 0; i < list.length; i++) w = Math.min(w, inkContrastWithVeil(list[i], ink, Math.round(a * cov[i] * 1000) / 1000));
+    return w;
+  }
+  function rowVeil(ink) {
+    for (var step = 0; step * 0.05 <= READ_VEIL_MAX + 1e-9; step++) {
+      var a = Math.round(step * 5) / 100;
+      if (worstAt(ink, a) >= READ_INK_TARGET) return a;
+    }
+    return -1;
+  }
+  function row(ink, veil) { return { ink: ink, veil: veil, halos: none, worst: worstAt(ink, veil) }; }
+  var vw = rowVeil("light"), vd = rowVeil("dark");
+  if (vw === 0) return row("light", 0);
+  if (vd === 0) return row("dark", 0);
+  if (vw > 0 && vw <= READ_VEIL_KEEP_WHITE) return row("light", vw);
+  if (vw > 0 && vd > 0) return vd < vw ? row("dark", vd) : row("light", vw);
+  if (vw > 0) return row("light", vw);
+  if (vd > 0) return row("dark", vd);
+
+  function haloPlan(ink) {
+    var halos = [], fails = 0, sum = 0, worst = 21;
+    list.forEach(function (g) {
+      var h = READ_HALO_MAX, c = inkContrastWithVeil(g, ink, h);
+      for (var step = 0; step * 0.05 <= READ_HALO_MAX + 1e-9; step++) {
+        var a = Math.round(step * 5) / 100, ca = inkContrastWithVeil(g, ink, a);
+        if (ca >= READ_INK_TARGET) { h = a; c = ca; break; }
+      }
+      if (c < READ_INK_TARGET) fails++;
+      halos.push(h); sum += h; worst = Math.min(worst, c);
+    });
+    return { ink: ink, fails: fails, sum: sum, halos: halos, worst: worst };
+  }
+  var pw = haloPlan("light"), pd = haloPlan("dark");
+  var p = (pd.fails < pw.fails || (pd.fails === pw.fails && pd.sum < pw.sum - 1e-9)) ? pd : pw;
+  // Back to one halo per given group (empty groups get none).
+  var halos = [], k = 0;
+  (groups || []).forEach(function (g) { halos.push(g && g.length ? p.halos[k++] : 0); });
+  return { ink: p.ink, veil: 0, halos: halos, worst: p.worst };
 }
 
 // The search box is real glass that follows its ink: white text on dark glass, or dark text on light
