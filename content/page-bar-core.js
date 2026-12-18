@@ -200,3 +200,49 @@ function pbFolderPickList(folders) {
   walk("", 1);
   return out;
 }
+
+// ===== Model requests and the open that waits for them =====
+// A page asks the service worker for the model more than once, and an answer can arrive late. Only the newest
+// request counts: an older answer is dropped. An open that waits for the first full model is a token: a close, the
+// shortcut again or a hidden tab cancels it, and a later open makes a new token.
+function pbCreateRequestGate() {
+  var seq = 0;
+  var busy = false;
+  var tokenCount = 0;
+  var pending = null;
+  return {
+    // A request goes out. Every earlier one is out of date from now on.
+    next: function () { busy = true; return ++seq; },
+    // An answer came back. true: it is the newest request and may be used.
+    finish: function (n) {
+      if (n !== seq) return false;
+      busy = false;
+      return true;
+    },
+    // Whatever is in flight is out of date. Returns true when something was in flight.
+    invalidate: function () {
+      var was = busy;
+      busy = false;
+      seq++;
+      return was;
+    },
+    // An open waits for the model. Null when one already waits.
+    wait: function (focus) {
+      if (pending) return null;
+      pending = { focus: !!focus, token: ++tokenCount };
+      return pending;
+    },
+    waiting: function () { return pending; },
+    // The open that waited is taken (the model is here) or dropped.
+    take: function () {
+      var p = pending;
+      pending = null;
+      return p;
+    },
+    cancelOpen: function () {
+      var had = !!pending;
+      pending = null;
+      return had;
+    }
+  };
+}

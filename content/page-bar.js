@@ -125,7 +125,7 @@
   var lastTool = null;
   var loadStarted = false;
   var wantFull = false;       // the bar was asked to open once: from then on the answers carry the whole model (the first ones do not)
-  var openWanted = null;      // { focus }: an open waits for the model to arrive
+  var gate = pbCreateRequestGate(); // the newest model request, and the open that waits for the first full model
   var accountInfo = null;     // { initials, color, image } for the round button, from the model answer. No name, no email.
   var accCache = null;        // { at, data }: the last accounts answer, for ACC_CACHE_MS
   var accToken = 0;           // changes when the accounts popup opens or closes, so late answers are dropped
@@ -164,7 +164,6 @@
   var aliveTimer = 0;
   var resizeQueued = false;
   var syncQueued = false;
-  var loadSeq = 0;
 
   var listeners = [];
   var colorQuery = null;
@@ -1474,8 +1473,7 @@
     if (!canShow()) return false;
     if (!model) {
       // The first open: the page only knows the mode so far. The whole model is asked for now, and the bar opens when it is here.
-      if (!openWanted) {
-        openWanted = { focus: !!focus };
+      if (gate.wait(focus)) {
         wantFull = true;
         load(false);
       }
@@ -1509,6 +1507,8 @@
 
   // Closes the bar: it shrinks back into the corner. restore: the focus goes back to the page. instant: no animation.
   function closeBar(restore, instant) {
+    // Any close (the x, Esc, a click outside, hiding) also cancels an open that still waits for the model.
+    gate.cancelOpen();
     if (!visible) {
       if (instant && closing) finishClose();
       return;
@@ -1556,7 +1556,7 @@
   // Turned off, or hidden on this site: the bar goes at once.
   function disarm() {
     armed = false;
-    openWanted = null;
+    gate.cancelOpen();
     modelSig = "";
     accountInfo = null;
     accountSig = "";
@@ -2215,9 +2215,8 @@
       hideAll(false);
     }
     // An open was waiting for the model.
-    if (openWanted && model) {
-      var wanted = openWanted;
-      openWanted = null;
+    if (gate.waiting() && model) {
+      var wanted = gate.take();
       if (!visible && !closing) openBar(wanted.focus);
     }
   }
@@ -2225,14 +2224,14 @@
   // Asks what the page needs, once at document_start: only whether the bar is on here and the zoom (lite), not the bookmarks.
   // The whole model is asked for when the bar is first opened, and with every later answer.
   function load(retry) {
-    var seq = ++loadSeq;
+    var seq = gate.next();
     dirty = false;
     return send({ type: PAGE_BAR_GET_MODEL, lite: !wantFull }).then(function (res) {
-      if (dead || seq !== loadSeq) return;
+      // An older answer never overwrites a newer request, and a request made out of date (hidden tab, new change) is dropped.
+      if (dead || !gate.finish(seq)) return;
       if (!res || res.ok !== true) {
-        if (openWanted) {
+        if (gate.take()) {
           // The model did not come: the open is given up, and the next one asks again.
-          openWanted = null;
           showToast("Couldn't load your bookmarks. Try again.");
         }
         if (retry) setTimeout(function () { if (!dead) load(false); }, 1000);
@@ -2261,8 +2260,13 @@
     if (!msg || typeof msg.type !== "string") return false;
     if (msg.type === PAGE_BAR_CHANGED) {
       accCache = null;
-      if (document.hidden) dirty = true;
-      else load(false);
+      if (document.hidden) {
+        // Nobody sees the tab: what is in flight is old now, and the tab asks again when it is shown.
+        gate.invalidate();
+        dirty = true;
+      } else {
+        load(false);
+      }
     } else if (msg.type === PAGE_BAR_ZOOM) {
       setZoom(msg.zoom);
     } else if (msg.type === PAGE_BAR_TOGGLE) {
@@ -2281,6 +2285,8 @@
       closeBar(true);
       return;
     }
+    // Pressed again while the first open still waits for the bookmarks: that open is cancelled, nothing shows.
+    if (gate.cancelOpen()) return;
     openBar(true);
   }
 
@@ -2302,7 +2308,12 @@
 
   function onVisibility(e) {
     if (dead || !e.isTrusted) return;
-    if (document.hidden) return;
+    if (document.hidden) {
+      // A tab that goes to the background opens nothing when the answer comes, and an answer in flight is out of date.
+      gate.cancelOpen();
+      if (gate.invalidate()) dirty = true;
+      return;
+    }
     if (!alive()) { teardown(); return; }
     if (dirty) load(false);
   }

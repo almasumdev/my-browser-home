@@ -228,3 +228,32 @@ assert('a folder whose parent does not exist is shown at the top', context.pbFol
 assert('junk entries are skipped', context.pbFolderPickList([null, 5, { name: 'No id' }, { id: '', name: 'Empty' }, { id: 'ok', name: 'Fine' }]).map(f => f.id).join() === ',ok');
 assert('a folder called __proto__ is just a folder', context.pbFolderPickList([{ id: '__proto__', name: 'P', parentId: null }, { id: 'c', name: 'C', parentId: '__proto__' }]).map(f => f.id + ':' + f.depth).join() === 'null:0,__proto__:1,c:2');
 assert('the pick list has only id, name and depth', context.pbFolderPickList([{ id: 'a', name: 'A', parentId: null, count: 3 }]).every(f => same(Object.keys(f).sort(), ['depth', 'id', 'name'])));
+
+// ----- model requests and the open that waits for the model -----
+{
+  const g = context.pbCreateRequestGate();
+  const a = g.next();
+  const b = g.next();
+  assert('an older answer is dropped when a newer request went out', g.finish(a) === false);
+  assert('the newest answer is used', g.finish(b) === true);
+
+  const c = g.next();
+  assert('invalidate reports that something was in flight', g.invalidate() === true);
+  assert('an answer in flight when the tab went hidden is dropped', g.finish(c) === false);
+  assert('invalidate with nothing in flight reports false', g.invalidate() === false);
+
+  const d = g.next();
+  assert('a request after an invalidate counts again', g.finish(d) === true);
+  assert('with nothing in flight again, invalidate reports false once more', g.invalidate() === false);
+
+  const w = g.wait(true);
+  assert('an open that waits is a token with its focus', w && w.focus === true && typeof w.token === 'number');
+  assert('a second open while one waits makes no new token', g.wait(false) === null && g.waiting() === w);
+  assert('a close or the shortcut cancels the waiting open', g.cancelOpen() === true && g.waiting() === null);
+  assert('cancelling again says there was nothing to cancel', g.cancelOpen() === false);
+  assert('the answer finds no open to run after a cancel', g.take() === null);
+
+  const w2 = g.wait(false);
+  assert('a later open makes a new token', w2 && w2.token !== w.token && w2.focus === false);
+  assert('take gives the open once', g.take() === w2 && g.take() === null);
+}
