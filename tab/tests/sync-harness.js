@@ -60,6 +60,10 @@ function createShared() {
 
 // options.realRemote: leave the real fbGet, fbSet, fbListCollection(All) in place (the page then talks to
 // hooks.fetch). Otherwise they are replaced by in-memory versions over shared.remoteByUid.
+// options.realStorage: leave the real syncGet, syncGetMany and syncSetUnlocked in place. They then use the
+// chrome.storage.local of this harness (over shared.chromeLocal), where shared.failGet(keys) and
+// shared.failSet(obj) can return true to make one call fail with chrome.runtime.lastError. shared.failLocalSet(key)
+// can return true to make a localStorage.setItem throw.
 function createPage(shared, options) {
     options = options || {};
     const timeoutQueue = [];
@@ -68,6 +72,17 @@ function createPage(shared, options) {
     const dispatched = [];
     const bubbles = [];
     const hooks = { afterReadMany: null, beforeSet: null, afterSet: null, fetch: null, onList: null };
+    const changedListeners = [];
+    let lastError = null;
+    function storageCall(failed, work, cb) {
+        // chrome.runtime.lastError is only set while the callback runs.
+        if (failed) {
+            lastError = { message: 'storage failed' };
+            try { cb(work(true)); } finally { lastError = null; }
+            return;
+        }
+        cb(work(false));
+    }
 
     const context = {
         console: console,
@@ -88,10 +103,33 @@ function createPage(shared, options) {
         crypto: { randomUUID: function () { shared.uuid++; return 'uuid-' + shared.uuid; } },
         localStorage: {
             getItem: function (key) { return Object.prototype.hasOwnProperty.call(shared.localStorageData, key) ? shared.localStorageData[key] : null; },
-            setItem: function (key, value) { shared.localStorageData[key] = String(value); },
+            setItem: function (key, value) {
+                if (shared.failLocalSet && shared.failLocalSet(key)) throw new Error('localStorage is full');
+                shared.localStorageData[key] = String(value);
+            },
             removeItem: function (key) { delete shared.localStorageData[key]; }
         },
-        chrome: { storage: { onChanged: { addListener: function () {} } }, runtime: { sendMessage: function () {}, lastError: null } },
+        chrome: {
+            storage: {
+                onChanged: { addListener: function (fn) { changedListeners.push(fn); } },
+                local: {
+                    get: function (keys, cb) {
+                        const list = Array.isArray(keys) ? keys : [keys];
+                        storageCall(shared.failGet && shared.failGet(list), function (failed) {
+                            const result = {};
+                            if (!failed) list.forEach(function (k) { if (shared.chromeLocal[k] !== undefined) result[k] = clone(shared.chromeLocal[k]); });
+                            return result;
+                        }, cb);
+                    },
+                    set: function (obj, cb) {
+                        storageCall(shared.failSet && shared.failSet(obj), function (failed) {
+                            if (!failed) Object.assign(shared.chromeLocal, clone(obj));
+                        }, function () { if (cb) cb(); });
+                    }
+                }
+            },
+            runtime: { sendMessage: function () {}, get lastError() { return lastError; } }
+        },
         document: { visibilityState: 'visible', addEventListener: function () {}, getElementById: function () { return null; } },
         window: {
             dispatchEvent: function (event) { dispatched.push(event); },
@@ -116,11 +154,11 @@ function createPage(shared, options) {
     const rawStorage = { syncGet: context.syncGet, syncGetMany: context.syncGetMany, syncSetUnlocked: context.syncSetUnlocked };
     [
         'tab/sync.js', 'tab/sync-outbox.js', 'tab/sync-auth.js', 'tab/sync-merge.js', 'tab/storage.js', 'tab/sync-runtime.js',
-        'tab/sync-defer.js', 'tab/utils.js', 'tab/ai-rails-store.js'
+        'tab/sync-defer.js', 'tab/utils.js', 'tab/ai-rails-store.js', 'tab/bookmarks-store.js', 'tab/shortcuts-store.js'
     ].forEach(function (filePath) {
         vm.runInContext(fs.readFileSync(filePath, 'utf8'), context);
     });
-    Object.assign(context, rawStorage);
+    if (!options.realStorage) Object.assign(context, rawStorage);
 
     if (!options.realRemote) {
         context.fbGet = async function (path) {
@@ -155,6 +193,8 @@ function createPage(shared, options) {
         hooks: hooks,
         dispatched: dispatched,
         bubbles: bubbles,
+        // Fires chrome.storage.onChanged for this page, as the browser does after a write by another page.
+        storageChanged: function (changes) { changedListeners.forEach(function (fn) { fn(changes, 'local'); }); },
         windowListeners: windowListeners,
         runTimeout: async function (delay) {
             for (let i = 0; i < timeoutQueue.length; i++) {

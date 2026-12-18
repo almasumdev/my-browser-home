@@ -385,6 +385,153 @@ function remoteName(page, firestore, path) {
         assert('only the batch that was already on its way was sent, and only to the old account', fire.patches().length <= 2 && fire.patches().every(function (r) { return r.path.indexOf('users/u1/') === 0; }));
     }
 
+    // --- Background: the edit time travels with the edit, also through retries (finding 7) ---
+    {
+        function bgCase(otherEditAt) {
+            const shared = H.createShared();
+            const fire = createFirestore();
+            const page = createRemotePage(shared, fire);
+            seedMeta(page);
+            shared.chromeLocal.customBg = 'bg-local';
+            page.context.markSyncDirty('customBg');
+            const editAt = page.context.getSyncDirtyStamp('customBg');
+            page.seed('users/u1/settings/main', { customBg: 'bg-old', updatedAt: editAt - 1000, rev: editAt - 1000 });
+            let once = false;
+            fire.onPatch = async function (path) {
+                if (path === 'users/u1/settings/main' && !once) {
+                    once = true;
+                    const at = editAt + otherEditAt;
+                    // Another computer saves its own background just before this write arrives.
+                    fire.put(path, page.context.map({ customBg: 'bg-other', updatedAt: at, rev: at }));
+                }
+            };
+            return { shared: shared, fire: fire, page: page, editAt: editAt };
+        }
+        function settingsNow(c) { return c.page.context.unmap({ fields: c.fire.docs['users/u1/settings/main'].fields }); }
+        // The other computer's edit is older than this one: after the refused write, this one still wins, with ITS time.
+        const older = bgCase(-500);
+        await older.page.context.fbSaveAll();
+        const olderDoc = settingsNow(older);
+        assert('an older background from another computer loses on the retry', olderDoc.customBg === 'bg-local' && older.shared.chromeLocal.customBg === 'bg-local');
+        assert('and it is written with the time of the edit, not the time of the retry', olderDoc.updatedAt === older.editAt && olderDoc.rev === older.editAt);
+        assert('the first write was refused and the second went through', older.fire.patches().filter(function (r) { return r.path === 'users/u1/settings/main'; }).map(function (r) { return r.status; }).join(',') === '400,200');
+        // The other computer's edit is newer: it wins on the retry and this computer follows it.
+        const newer = bgCase(+500);
+        await newer.page.context.fbSaveAll();
+        assert('a newer background from another computer wins on the retry', settingsNow(newer).customBg === 'bg-other' && newer.shared.chromeLocal.customBg === 'bg-other');
+        assert('and nothing is left to send', !newer.page.context.isSyncDirty('customBg') && newer.shared.localStorageData._syncState === 'synced');
+        // The stamp is the one of the edit: an edit made before the other computer's is never "refreshed" to win.
+        const stale = bgCase(+1);
+        await H.sleep(5);
+        await stale.page.context.fbSaveAll();
+        assert('an edit that is older than the other computer\'s stays older, however late it is pushed', settingsNow(stale).customBg === 'bg-other');
+    }
+
+    // --- An owner mismatch is found before the schema migration writes anything (finding 9) ---
+    {
+        const shared = H.createShared();
+        shared.chromeLocal._syncOwnerUid = 'u9';
+        shared.chromeLocal.shortcuts = [shortcut('theirs')];
+        const fire = createFirestore();
+        const page = createRemotePage(shared, fire);
+        page.seed('users/u1/data/main', { shortcuts: [{ name: 'legacy', url: 'https://legacy.test/' }], customBg: 'bg-legacy' });
+        page.context.markSyncDirty('shortcuts');
+        await page.context.fbSaveAll();
+        assert('no request that writes was sent for data of another account', fire.patches().length === 0 && shared.localStorageData._syncState === 'error');
+        assert('the account was not marked as migrated', !fire.docs['users/u1/meta/sync']);
+        await page.context.fbLoadAll();
+        assert('a pull checks the owner first, too', fire.patches().length === 0 && !fire.docs['users/u1/meta/sync']);
+    }
+
+    // --- The schema migration only creates, ids are fixed, the marker comes last (finding 9) ---
+    {
+        const legacy = { shortcuts: [{ name: 'one', url: 'https://one.test/' }, { name: 'two', url: 'https://two.test/' }], customBg: 'bg-legacy' };
+        const shared = H.createShared();
+        const fire = createFirestore();
+        const page = createRemotePage(shared, fire);
+        page.seed('users/u1/data/main', legacy);
+        const firstId = page.context.legacyMigrationId('shortcuts', legacy.shortcuts[0], 0);
+        assert('an id-less legacy record gets the same id every time', firstId === page.context.legacyMigrationId('shortcuts', legacy.shortcuts[0], 0) && firstId !== page.context.legacyMigrationId('shortcuts', legacy.shortcuts[1], 1) && /^legacy-/.test(firstId));
+        // A document of an earlier, interrupted migration was edited on another computer meanwhile.
+        page.seed('users/u1/shortcuts/' + firstId, Object.assign(remoteShortcut(firstId, { name: 'one (edited elsewhere)', url: 'https://one.test/', updatedAt: 8000, rev: 8000 }), { id: firstId }));
+        // Another computer finishes its migration just before the marker of this one is written.
+        let metaPatches = 0;
+        fire.onPatch = async function (path) {
+            if (path === 'users/u1/meta/sync' && metaPatches++ === 0) page.seed('users/u1/meta/sync', { schemaVersion: 2 });
+        };
+        await page.context.fbSaveAll();
+        const writes = fire.patches();
+        const idx = {};
+        writes.forEach(function (r, i) { idx[r.path] = i; });
+        assert('every migration write of an item or the settings is create-only', writes.filter(function (r) { return /\/shortcuts\/|\/settings\//.test(r.path) && r.query['currentDocument.updateTime'] === undefined; }).length > 0 &&
+            writes.slice(0, idx['users/u1/meta/sync']).every(function (r) { return r.query['currentDocument.exists'] === 'false'; }));
+        assert('the existing document stays as the other computer left it', remoteName(page, fire, 'users/u1/shortcuts/' + firstId) === 'one (edited elsewhere)');
+        assert('the other record was created', writes.some(function (r) { return r.path !== 'users/u1/shortcuts/' + firstId && /\/shortcuts\//.test(r.path) && r.status === 200; }));
+        assert('the marker is written after all of them', idx['users/u1/meta/sync'] === writes.length - 1 || writes.slice(idx['users/u1/meta/sync'] + 1).every(function (r) { return r.path.indexOf('/meta/') === -1; }));
+        assert('and the marker of the other computer stays (its write was refused, no error)', fire.docs['users/u1/meta/sync'] && shared.localStorageData._syncState === 'synced');
+        const ids = shared.chromeLocal.shortcuts.map(function (s) { return s.id; }).sort();
+        assert('this computer has the migrated records once each', ids.length === 2 && ids.indexOf(firstId) !== -1);
+
+        // A write that fails stops the migration before the marker, and a second run makes the same ids.
+        const shared2 = H.createShared();
+        const fire2 = createFirestore();
+        const page2 = createRemotePage(shared2, fire2);
+        page2.seed('users/u1/data/main', legacy);
+        fire2.onPatch = async function (path) {
+            if (/\/shortcuts\//.test(path)) throw new Error('network');
+        };
+        let error = '';
+        try { await page2.context.fbSaveAll(); } catch (e) { error = e.message; }
+        assert('a failed migration write ends the sync', error !== '' && !fire2.docs['users/u1/meta/sync']);
+        fire2.onPatch = null;
+        await page2.context.fbSaveAll();
+        const remoteIds = fire2.collection('users/u1/shortcuts').map(function (p) { return p.split('/').pop(); }).sort();
+        assert('the next run completes it with the same ids, no copies', remoteIds.length === 2 && remoteIds.indexOf(firstId) !== -1 && fire2.docs['users/u1/meta/sync']);
+    }
+
+    // --- Conflicts that never end: what was not sent is dirty again, and a retry is scheduled (finding 10) ---
+    {
+        const shared = H.createShared();
+        const fire = createFirestore();
+        const page = createRemotePage(shared, fire);
+        seedMeta(page);
+        // A first sign-in: nothing is marked dirty.
+        shared.chromeLocal.shortcuts = [shortcut('a', { name: 'mine', updatedAt: 5000 })];
+        fire.onPatch = async function (path) {
+            if (path === 'users/u1/shortcuts/a') fire.put(path, page.context.map(Object.assign(remoteShortcut('a', { name: 'theirs', updatedAt: 2000, rev: 2000 }), { id: 'a' })));
+        };
+        assert('nothing is dirty before the push', !page.context.isSyncDirty('shortcuts'));
+        const result = await page.context.fbSaveAll();
+        assert('three refused rounds are reported as incomplete', result === 'incomplete' && shared.localStorageData._syncState === 'error');
+        assert('the collection that was not sent is dirty now', page.context.isSyncDirty('shortcuts'));
+        assert('and a retry is scheduled', page.hasTimeout(5000));
+        // The retry is the normal auto save: at most three tries, then it stops.
+        let runs = 0;
+        for (const delay of [5000, 3000, 6000]) {
+            if (await page.runTimeout(delay)) runs++;
+        }
+        assert('the retries are bounded (the first one and two back-offs)', runs === 3 && !page.hasTimeout(3000) && !page.hasTimeout(6000) && !page.hasTimeout(5000));
+        assert('the data is still marked for the next time', page.context.isSyncDirty('shortcuts'));
+        // The other computer is quiet again: the next push finishes.
+        fire.onPatch = null;
+        assert('a manual push then completes', (await page.context.fbSaveAll()) === 'synced' && !page.context.isSyncDirty('shortcuts') && remoteName(page, fire, 'users/u1/shortcuts/a') === 'mine');
+
+        // The retry itself finishes the job when the other computer calms down.
+        const shared2 = H.createShared();
+        const fire2 = createFirestore();
+        const page2 = createRemotePage(shared2, fire2);
+        seedMeta(page2);
+        shared2.chromeLocal.shortcuts = [shortcut('a', { name: 'mine', updatedAt: 5000 })];
+        let noisy = true;
+        fire2.onPatch = async function (path) {
+            if (noisy && path === 'users/u1/shortcuts/a') fire2.put(path, page2.context.map(Object.assign(remoteShortcut('a', { name: 'theirs', updatedAt: 2000, rev: 2000 }), { id: 'a' })));
+        };
+        await page2.context.fbSaveAll();
+        noisy = false;
+        await page2.runTimeout(5000);
+        assert('the scheduled retry uploads it', remoteName(page2, fire2, 'users/u1/shortcuts/a') === 'mine' && !page2.context.isSyncDirty('shortcuts') && shared2.localStorageData._syncState === 'synced');
+    }
+
     console.log('sync-preconditions tests passed');
 })().catch(function (error) {
     console.error('FAIL ' + (error && error.message ? error.message : error));
