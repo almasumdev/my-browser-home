@@ -13,14 +13,14 @@
 //
 // Every handle remembers the account that owned the local data when it began (handle.owner, from the locked
 // step that made the change; or opts.owner). commit and undo check it inside the local data lock and drop the
-// change when the computer belongs to another account now: an Undo must never put A's item into B's data, and
-// A's deletion must never become a tombstone of B. The stores pass handle.owner to updateX(change, { owner })
+// change when the computer's items were given to another account on purpose meanwhile ("Add them to this
+// account"): an Undo must not put A's item into B's data, nor A's deletion become a tombstone of B. The stores pass handle.owner to updateX(change, { owner })
 // in their revert and commitLater steps; mutateSyncData then refuses with syncOwnerChanged.
 //
 // commit() runs once: commitNow, then markSyncDirty for each key, then
 // commitLater, then autoSync. commitNow and the dirty flags run under the local data lock (after the owner check);
-// on pagehide they run at once instead (a page that closes cannot wait for a lock), checked against the signed-in
-// account. undo() resolves to false once committed, and also
+// on pagehide they run at once instead (a page that closes cannot wait for a lock). An owner that cannot be read
+// is retried, never taken as a verdict. undo() resolves to false once committed, and also
 // when revert() resolves to false (the item was deleted elsewhere meanwhile). A refused Undo puts the
 // handle back to waiting, so the change still commits after the usual time.
 // A timer commits after SYNC_DEFER_MS. commitAllDeferredSyncChanges() commits
@@ -75,13 +75,6 @@ async function readDeferredOwnerLocked() {
     }
 }
 
-// pagehide: the signed-in account is the only owner information that is there without waiting.
-function deferredOwnerStillValidSync(entry) {
-    if (!entry.owner || typeof readStoredSyncSession !== "function") return true;
-    var stored = readStoredSyncSession();
-    return !(stored && stored.uid && stored.uid !== entry.owner);
-}
-
 // commitNow and the dirty flags. Synchronous, localStorage only.
 function applyDeferredCommitNow(entry) {
     try {
@@ -112,8 +105,11 @@ function runDeferredSyncCommitLater(entry) {
     });
 }
 
-// Resolves true when this call did the commit, false when it was already done or the account changed.
-// sync (pagehide only): the first part runs at once, without the lock.
+// Resolves true when this call did the commit, false when it was already done, the account changed (the
+// computer's items were given to another account on purpose: the change is dropped) or the owner could not be
+// read (the handle waits and tries again).
+// sync (pagehide only): the first part runs at once, without the lock. Nothing on this computer is ever cleared
+// for another account, so the tombstone is simply written: the page cannot wait for a read.
 function runDeferredSyncCommit(entry, sync) {
     if (entry.done) return Promise.resolve(false);
     entry.done = true;
@@ -124,21 +120,28 @@ function runDeferredSyncCommit(entry, sync) {
     removeDeferredSyncEntry(entry);
 
     if (sync) {
-        if (!deferredOwnerStillValidSync(entry)) return Promise.resolve(false);
         applyDeferredCommitNow(entry);
         return runDeferredSyncCommitLater(entry);
     }
     var locked = typeof withLocalDataLock === "function"
         ? withLocalDataLock(async function () {
             var owner = await readDeferredOwnerLocked();
-            if (owner === null || !deferredOwnerMatches(entry.owner, owner)) return false;
+            if (owner === null) return "unreadable";
+            if (!deferredOwnerMatches(entry.owner, owner)) return "changed";
             applyDeferredCommitNow(entry);
-            return true;
+            return "done";
         })
-        : Promise.resolve().then(function () { applyDeferredCommitNow(entry); return true; });
-    return locked.then(function (committed) {
-        if (!committed) {
-            logDeferredSyncError("commit", new Error("dropped: the account on this computer changed"));
+        : Promise.resolve().then(function () { applyDeferredCommitNow(entry); return "done"; });
+    return locked.then(function (state) {
+        if (state === "unreadable") {
+            // A storage read that failed is not a verdict: the change stays open and commits on the next try.
+            logDeferredSyncError("commit", new Error("the account could not be read, trying again"));
+            entry.done = false;
+            if (entry.rearm) entry.rearm();
+            return false;
+        }
+        if (state === "changed") {
+            logDeferredSyncError("commit", new Error("dropped: the items on this computer were given to another account"));
             return false;
         }
         return runDeferredSyncCommitLater(entry);
@@ -204,6 +207,7 @@ function beginDeferredSyncChange(opts) {
             return handle.commit();
         }, SYNC_DEFER_MS);
     }
+    entry.rearm = arm;
     arm();
     return handle;
 }

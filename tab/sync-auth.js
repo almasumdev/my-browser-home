@@ -11,11 +11,8 @@ function withLocalDataLock(work) {
 
 // chrome.storage.local keys of the sync bookkeeping (never mirrored to localStorage):
 //   _syncOwnerUid   the account the local collections belong to (set with the collections, in one write)
-//   _syncResetFor   set in the same write as an account switch: the tombstones and dirty flags in localStorage
-//                   still have to be emptied for that account. Whoever sees it under the local data lock does
-//                   that first (settleSyncTransitionLocked), so an interrupted switch is completed, never half used.
 var SYNC_OWNER_KEY = "_syncOwnerUid";
-var SYNC_RESET_KEY = "_syncResetFor";
+var SYNC_OWNER_MISMATCH_TEXT = "This computer's items belong to another account.";
 
 function setupRealtimeSync() {
     return false;
@@ -67,17 +64,11 @@ async function signIn() {
 
     // initSync takes the local data lock itself, so it finishes before this sign-in takes it.
     if (typeof waitForSyncReady === "function") await waitForSyncReady();
-    // The local data belongs to one account. Signing in to another one is only allowed when the old account is
-    // fully synced; the data is then cleared for the new account (switchSyncAccount in sync-runtime.js, which
-    // writes "_fbu" last, inside the local data lock). When it is refused nothing changes on this computer.
-    var info = null;
-    if (typeof switchSyncAccount === "function") {
-        try {
-            info = await switchSyncAccount(next);
-        } catch (e) {
-            if (e && e.syncSwitchRefused && typeof showSyncBubble === "function") showSyncBubble(e.message, "error");
-            throw e;
-        }
+    // The local data is never cleared by a sign-in. claimLocalDataForSignIn reads the owner (a failed read fails
+    // the sign-in), gives data without an owner to this account and writes "_fbu", inside the local data lock.
+    var claim = { mismatch: false };
+    if (typeof claimLocalDataForSignIn === "function") {
+        claim = await claimLocalDataForSignIn(next);
     } else {
         localStorage.setItem("_fbu", JSON.stringify(next));
     }
@@ -88,7 +79,12 @@ async function signIn() {
     lastSeenRemoteRevision = null;
 
     if (typeof updateSyncUI === "function") updateSyncUI(currentUser);
-    if (info && info.switched) dispatchSyncUiRefresh(info.uiRefresh);
+    if (claim.mismatch) {
+        // The items on this computer belong to another account: nothing is synced until the person chooses
+        // (the sync popup offers "Add them to this account" and "Sign out").
+        if (typeof showSyncBubble === "function") showSyncBubble(SYNC_OWNER_MISMATCH_TEXT, "error");
+        return currentUser;
+    }
     try {
         // The lock is released by now: fbSaveAll takes the sync lock, then the local lock.
         if (typeof fbSaveAll === "function") await fbSaveAll();

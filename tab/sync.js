@@ -125,15 +125,6 @@ function addDeletedSyncTombstones(collectionKey, ids, timestamp) {
     setDeletedSyncTombstones(nextState);
 }
 
-// The tombstones and dirty flags that go with the local collections, emptied. Used when the collections are
-// cleared for another account (switchSyncAccount, settleSyncTransitionLocked). Throws when localStorage
-// cannot be written: the caller then keeps its "reset still pending" mark.
-function clearSyncLocalState() {
-    setDeletedSyncTombstones(createEmptySyncTombstoneState());
-    setPersistedSyncDirtyMap({});
-    syncDirty = {};
-}
-
 // When this key was last marked dirty (the time of the change), 0 when it is not dirty.
 function getSyncDirtyStamp(key) {
     return Math.max(syncDirty[key] || 0, getPersistedSyncDirtyMap()[key] || 0);

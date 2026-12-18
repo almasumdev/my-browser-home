@@ -116,7 +116,7 @@ function syncGetMany(keys) {
     });
 }
 
-// The sync bookkeeping keys ("_syncOwnerUid", "_syncResetFor", the outbox) live in chrome.storage.local only:
+// The sync bookkeeping keys ("_syncOwnerUid", the outbox) live in chrome.storage.local only:
 // nothing reads them from localStorage.
 function mirrorSyncValuesToLocalStorage(obj) {
     for (var k in obj) {
@@ -182,7 +182,6 @@ function syncSet(obj) {
 // opts.owner: the account the caller's earlier step belonged to (a deferred change: an Undo window). When the
 // computer now belongs to another account, nothing is read or written and this rejects with syncOwnerChanged.
 // That check is made inside the lock, in the same section as the change.
-// An interrupted account switch (SYNC_RESET_KEY) is completed first, before anything is read.
 var lastSyncMutationOwner = "";
 
 // The owner the most recent mutateSyncData of this page saw (see beginDeferredSyncChange).
@@ -197,8 +196,7 @@ async function mutateSyncData(keys, change, opts) {
     var dirty = [];
     var result;
     await runUnderLocalDataLock(async function () {
-        var got = await syncGetMany(keys.concat([SYNC_OWNER_KEY, SYNC_RESET_KEY]));
-        if (got[SYNC_RESET_KEY] && typeof settleSyncTransitionLocked === "function") await settleSyncTransitionLocked();
+        var got = await syncGetMany(keys.concat([SYNC_OWNER_KEY]));
         var owner = typeof got[SYNC_OWNER_KEY] === "string" ? got[SYNC_OWNER_KEY] : "";
         lastSyncMutationOwner = owner;
         if (guardOwner && owner && guardOwner !== owner) {
