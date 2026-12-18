@@ -126,11 +126,11 @@ var PAGE_BAR_CSS = `
 .pb-wrap[data-open] .pb-bar { pointer-events: auto; opacity: 1; visibility: visible; }
 
 /* ===== Corner icon =====
-   A small round glass button, 36 by 36, floating 12px from the top and the right edge (ICON_* in page-bar.js). It is the only
+   A small round glass button, 36 by 36, floating 12px from the top and the right edge (ICON_* in page-bar.js; --pb-icon-top moves it down when a site control sits there). It is the only
    thing that takes the pointer while the bar is closed: it has pointer events only while it shows. It drifts in from the edge,
    grows and fades. */
 .pb-trig {
-  position: fixed; top: 12px; right: 12px; z-index: 1;
+  position: fixed; top: var(--pb-icon-top, 12px); right: 12px; z-index: 1;
   display: flex; align-items: center; justify-content: center; width: 36px; height: 36px; margin: 0; padding: 0;
   border-radius: 50%; box-shadow: var(--pb-hi), var(--pb-pill-shadow);
   cursor: pointer; pointer-events: none; opacity: 0; visibility: hidden; transform: translateX(10px) scale(.6);

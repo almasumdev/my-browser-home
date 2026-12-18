@@ -71,6 +71,8 @@
   var ICON_H = 36;
   var ICON_TOP = 12;          // it floats this far from the top ...
   var ICON_RIGHT = 12;        // ... and from the right edge
+  var ICON_STEP = 4;          // when a site control is under it, it moves down by this much at a time ...
+  var ICON_TOP_MAX = 100;     // ... down to this far from the top (its bottom edge stays in reach of the zone)
   var DWELL_MS = 120;         // the pointer rests in the zone this long before the icon shows
   var FAST_PX_MS = 1.2;       // a pointer faster than this (px per ms) is passing through, not resting
   var ICON_HIDE_MS = 800;     // the icon goes this long after the pointer left the zone
@@ -112,6 +114,7 @@
   var visible = false;        // the bar is open (it is shrinking back while closing)
   var closing = false;        // the bar is shrinking back into the corner
   var iconShown = false;      // the corner icon is up
+  var iconTop = ICON_TOP;     // where the icon is (or last was) from the top: lower than ICON_TOP when a site control sits at the corner
   var shownAt = -CLICK_SETTLE_MS;   // when the bar opened without the keyboard (performance.now), for CLICK_SETTLE_MS
   var createdAt = 0;          // when the last save created a bookmark (performance.now), for SAVE_KEEP_MS
   var built = false;
@@ -405,7 +408,7 @@
     var dark = null;
     try {
       var x = atIcon ? Math.round(viewportWidth() - (ICON_RIGHT + ICON_W / 2) * ez) : Math.round(viewportWidth() / 2);
-      var y = Math.round((atIcon ? ICON_TOP + ICON_H / 2 : BAR_GAP + BAR_H / 2) * ez);
+      var y = Math.round((atIcon ? iconTop + ICON_H / 2 : BAR_GAP + BAR_H / 2) * ez);
       var stack = document.elementsFromPoint(x, y);
       var start = null;
       for (var i = 0; i < stack.length; i++) {
@@ -1170,7 +1173,8 @@
   // The zone is about 64px from the right edge and the top 120px of the window, in the bar's own pixels (page zoom compensated).
   // The common case (the pointer is elsewhere) costs two comparisons and no layout read.
   function inCorner(x, y) {
-    if (y < 0 || y > ZONE_Y * ez) return false;
+    var bottom = iconShown ? Math.max(ZONE_Y, iconTop + ICON_H + 12) : ZONE_Y;   // a lowered icon keeps its own place inside the zone
+    if (y < 0 || y > bottom * ez) return false;
     if (x < window.innerWidth - ZONE_X * ez - 40) return false;
     return x >= viewportWidth() - ZONE_X * ez;
   }
@@ -1230,18 +1234,31 @@
     }
   }
 
-  // The icon's own place is looked at too: if a site's control sits where the icon would cover it (a button in the top right
-  // corner), the icon stays away, and the shortcut still opens the bar.
-  function iconCoversControl() {
+  // The icon's own place is looked at too. A site can have its own controls in the top right corner (Google Docs and Sheets
+  // put the account button and Share there), and the icon must not sit on them. So it goes down the right edge in small steps
+  // to the first place where nothing clickable is under it. When there is no such place it still shows at the corner: an icon
+  // that never comes up is worse than one that covers a button for as long as the pointer rests there.
+  var ICON_PROBE = [1, 6, 18, 30, 35];   // where inside the icon's box a site control is looked for (its corners are not part of the circle)
+  function coversControl(top) {
     var w = viewportWidth();
-    var xs = [w - (ICON_RIGHT + 5) * ez, w - (ICON_RIGHT + ICON_W / 2) * ez, w - (ICON_RIGHT + ICON_W - 5) * ez];
-    var ys = [(ICON_TOP + 5) * ez, (ICON_TOP + ICON_H / 2) * ez, (ICON_TOP + ICON_H - 5) * ez];
-    for (var i = 0; i < xs.length; i++) {
-      for (var j = 0; j < ys.length; j++) {
-        if (overInteractive(xs[i], ys[j])) return true;
+    var left = w / ez - ICON_RIGHT - ICON_W;
+    for (var i = 0; i < ICON_PROBE.length; i++) {
+      for (var j = 0; j < ICON_PROBE.length; j++) {
+        var dx = ICON_PROBE[i] - ICON_W / 2;
+        var dy = ICON_PROBE[j] - ICON_H / 2;
+        if (dx * dx + dy * dy > ICON_W * ICON_W / 4 + 2) continue;
+        if (overInteractive((left + ICON_PROBE[i]) * ez, (top + ICON_PROBE[j]) * ez)) return true;
       }
     }
     return false;
+  }
+
+  function freeIconTop() {
+    if (!coversControl(ICON_TOP)) return ICON_TOP;
+    for (var top = ICON_TOP + ICON_STEP; top <= ICON_TOP_MAX; top += ICON_STEP) {
+      if (!coversControl(top)) return top;
+    }
+    return ICON_TOP;
   }
 
   // The pointer has been in the zone for DWELL_MS: the icon shows when it is resting there, not passing through.
@@ -1254,7 +1271,7 @@
       zoneTimer = setTimeout(onDwell, 60);
       return;
     }
-    if (document.hidden || !canShow() || overInteractive(ptr.x, ptr.y) || iconCoversControl()) return;
+    if (document.hidden || !canShow() || overInteractive(ptr.x, ptr.y)) return;
     showIcon();
   }
 
@@ -1268,6 +1285,8 @@
     if (!alive()) { teardown(); return; }
     if (!ensureHost()) return;
     if (iconGoneTimer) { clearTimeout(iconGoneTimer); iconGoneTimer = 0; }
+    iconTop = freeIconTop();
+    wrap.style.setProperty("--pb-icon-top", iconTop + "px");
     pickTheme(true);
     applyZoom();
     // The icon starts from its hidden place, so the slide runs.
@@ -1317,7 +1336,7 @@
     var sx0 = Math.max(0.02, Math.min(0.5, ICON_W / w));
     var sy0 = ICON_H / BAR_H;
     var tx0 = BAR_GAP - ICON_RIGHT;   // from the bar's top right corner to the icon's
-    var ty0 = ICON_TOP - BAR_GAP;
+    var ty0 = iconTop - BAR_GAP;
     var frames = [];
     for (var i = 0; i <= BAR_STEPS; i++) {
       var k = i / BAR_STEPS;
