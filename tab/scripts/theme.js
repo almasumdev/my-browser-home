@@ -164,7 +164,7 @@ function showSidePanelFailure() {
 function setupBackgroundsButton() {
   var btn = document.getElementById("open-backgrounds");
   if (!btn) return;
-  if (!btn.firstChild && typeof gIcon === "function") btn.appendChild(gIcon("image", 18));
+  if (!btn.firstChild && typeof gIcon === "function") btn.appendChild(gIcon("settings", 18));
 
   if (typeof chrome !== "undefined" && chrome.windows && chrome.windows.getCurrent) {
     try {
@@ -270,8 +270,8 @@ function applyBackgroundsButtonState() {
   if (!btn) return;
   var on = sidePanelTab === "backgrounds";
   btn.setAttribute("aria-pressed", on ? "true" : "false");
-  btn.setAttribute("aria-label", on ? "Close backgrounds" : "Open backgrounds");
-  btn.title = on ? "Close backgrounds" : "Backgrounds (opens the side panel)";
+  btn.setAttribute("aria-label", on ? "Close settings" : "Settings");
+  btn.title = on ? "Close settings" : "Settings (opens the side panel)";
 }
 
 function setSidePanelOpenMap(map) {

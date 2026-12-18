@@ -309,7 +309,7 @@ Every popup below is one `.glass` element in `#glass-layer`. Shared behaviour:
 - Use `role="status"`. Only one toast at a time; a new one replaces the old.
 
 ### 5.12 Backgrounds button
-- Bottom-right of the new tab, 40px circle (44 at 900 and below), `.glass`, image icon. Opens the side panel on Backgrounds. Title "Backgrounds (opens the side panel)".
+- Bottom-right of the new tab, 40px circle (44 at 900 and below), `.glass`, settings (gear) icon. Opens the side panel on Backgrounds. Title "Settings (opens the side panel)".
 
 ---
 

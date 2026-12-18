@@ -302,19 +302,19 @@ async function testNewTabButton() {
   const tick = function () { return new Promise(function (resolve) { setTimeout(resolve, 5); }); };
 
   let t = build();
-  assert('closed: the button reads Open backgrounds, not pressed', t.attrs['aria-label'] === 'Open backgrounds' && t.attrs['aria-pressed'] === 'false');
+  assert('closed: the button reads Settings, not pressed', t.attrs['aria-label'] === 'Settings' && t.attrs['aria-pressed'] === 'false');
   t.button.click();
   assert('closed: a click opens the panel on Backgrounds in window 5', t.calls.open.length === 1 && t.calls.open[0].windowId === 5 && t.calls.sessionSet[0].panelRequestedTab === 'backgrounds' && t.calls.close.length === 0);
 
   t.change({ 5: 'backgrounds' });
-  assert('open on Backgrounds: pressed, Close backgrounds', t.attrs['aria-pressed'] === 'true' && t.attrs['aria-label'] === 'Close backgrounds');
+  assert('open on Backgrounds: pressed, Close settings', t.attrs['aria-pressed'] === 'true' && t.attrs['aria-label'] === 'Close settings');
   t.button.click(); await tick();
   assert('open on Backgrounds: a click closes the panel and does not open it', t.calls.close.length === 1 && t.calls.close[0].windowId === 5 && t.calls.open.length === 1);
-  assert('after closing the button reads Open backgrounds again', t.attrs['aria-pressed'] === 'false' && t.attrs['aria-label'] === 'Open backgrounds');
+  assert('after closing the button reads Settings again', t.attrs['aria-pressed'] === 'false' && t.attrs['aria-label'] === 'Settings');
 
   t = build();
   t.change({ 5: 'bookmarks' });
-  assert('open on Bookmarks: not pressed', t.attrs['aria-pressed'] === 'false' && t.attrs['aria-label'] === 'Open backgrounds');
+  assert('open on Bookmarks: not pressed', t.attrs['aria-pressed'] === 'false' && t.attrs['aria-label'] === 'Settings');
   t.button.click(); await tick();
   assert('open on Bookmarks: a click switches to Backgrounds and does not close', t.calls.close.length === 0 && t.calls.open.length === 1 && t.calls.sessionSet[0].panelRequestedTab === 'backgrounds');
 
