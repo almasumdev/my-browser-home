@@ -14,6 +14,8 @@
  * textInput, composition*, paste, copy, cut, select). Bookmark URLs, other bookmarks, folder names and account
  * data are never exposed. Folder names are drawn as generated content (pbLabel).
  * Because those guards run first, this file does not listen for input events: it reads the value when it needs it.
+ * The name is saved only by a trusted click on Done or a trusted Enter, and read at that moment. Closing the bubble any
+ * other way (a click outside, Esc, the bar closing, a page change, Remove, the side panel link) discards what was typed.
  */
 
 var PB_SAVE_AUTO_CLOSE_MS = 6000;
@@ -63,8 +65,11 @@ function pbOpenSaveBubble(ctx) {
   }
 
   // ===== Name =====
-  // Sends the name when it is not empty and not the one the bookmark already has.
+  // Sends the name when it is not empty and not the one the bookmark already has. Only called from a trusted Done click or a
+  // trusted Enter, and the value is read here, at that moment: closing the bubble any other way throws the edit away, so a
+  // page that changes the focused input (execCommand and the like) cannot get its text saved by an outside click.
   function applyName() {
+    if (closed) return;
     var value = input ? pbCleanName(input.value) : "";
     if (!value || value === state.name) return;
     var id = state.id;
@@ -78,7 +83,6 @@ function pbOpenSaveBubble(ctx) {
   function onClose(reason) {
     closed = true;
     if (timer) { clearTimeout(timer); timer = 0; }
-    if (reason === "outside" || reason === "hide" || reason === "replace" || reason === "done") applyName();
     if (input) input.value = "";
     // A bubble opened with the mouse took the page's focus: it goes back.
     if (!viaKeyboard) ctx.restoreFocus();
@@ -240,7 +244,7 @@ function pbOpenSaveBubble(ctx) {
       closeBubble("done");
     });
     removeBtn = textButton("pb-btn", "Remove", removeBookmark);
-    doneBtn = textButton("pb-btn pb-btn--primary", "Done", function () { closeBubble("done"); });
+    doneBtn = textButton("pb-btn pb-btn--primary", "Done", function () { applyName(); closeBubble("done"); });
     foot.appendChild(linkBtn);
     foot.appendChild(removeBtn);
     foot.appendChild(doneBtn);
@@ -299,7 +303,11 @@ function pbOpenSaveBubble(ctx) {
     if (active === input) {
       // Enter ends a word in an input method, it is not Done.
       if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) {
-        closeBubble("done");
+        // Only a real key press saves the name; a made-up Enter does nothing.
+        if (e.isTrusted) {
+          applyName();
+          closeBubble("done");
+        }
         return true;
       }
       return undefined;

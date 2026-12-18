@@ -826,13 +826,14 @@ function handlePageBarMessage(request, sender, sendResponse) {
                 var enabled = pageBarEnabledFor(state, sender);
                 var answer = {
                     ok: true,
+                    enabled: enabled,
                     mode: state.settings.mode,
                     site: getFullDomain(sender.url),
                     siteHidden: pbIsSiteHidden(state.settings, getFullDomain(sender.url)),
                     zoom: zoom
                 };
-                // lite: the page only wants the mode, the site state and the zoom. The model comes with
-                // the next request, when the bar is about to show.
+                // lite: the page only wants whether it may run, the mode, the site state and the zoom. The model comes with
+                // a full request, when the bar is first opened.
                 if (enabled && request.lite !== true) {
                     answer.model = pageBarModelOf(state);
                     // Only what the round avatar needs. No name and no email, and none in Incognito.

@@ -58,7 +58,7 @@
   var ICON_WAIT_MS = 1000;    // how long a site icon shimmers before the letter shows
   var ICON_BATCH = 4;
   var TOAST_MS = 3000;
-  var ALIVE_MS = 2000;
+  var ALIVE_MS = 500;         // while something shows: is the extension still there, and did the page open a modal dialog
   var ACC_CACHE_MS = 60000;   // the accounts list is asked for again after this long
   var ACC_MAX = 20;
   var ACC_MAX_SERVICES = 12;
@@ -72,7 +72,8 @@
   var ICON_TOP = 12;          // it floats this far from the top ...
   var ICON_RIGHT = 12;        // ... and from the right edge
   var ICON_STEP = 4;          // when a site control is under it, it moves down by this much at a time ...
-  var ICON_TOP_MAX = 100;     // ... down to this far from the top (its bottom edge stays in reach of the zone)
+  var ICON_TOP_MAX = 100;     // ... down to this far from the top (its bottom edge stays in reach of the zone); no free place: no icon
+  var NO_SPOT_MS = 2000;      // "no free place" is not searched for again this soon
   var DWELL_MS = 120;         // the pointer rests in the zone this long before the icon shows
   var FAST_PX_MS = 1.2;       // a pointer faster than this (px per ms) is passing through, not resting
   var ICON_HIDE_MS = 800;     // the icon goes this long after the pointer left the zone
@@ -123,6 +124,8 @@
   var prevFocus = null;
   var lastTool = null;
   var loadStarted = false;
+  var wantFull = false;       // the bar was asked to open once: from then on the answers carry the whole model (the first ones do not)
+  var openWanted = null;      // { focus }: an open waits for the model to arrive
   var accountInfo = null;     // { initials, color, image } for the round button, from the model answer. No name, no email.
   var accCache = null;        // { at, data }: the last accounts answer, for ACC_CACHE_MS
   var accToken = 0;           // changes when the accounts popup opens or closes, so late answers are dropped
@@ -273,11 +276,17 @@
     return type === "text/html" || type === "application/xhtml+xml";
   }
 
+  // A native modal dialog (showModal) is open: the rest of the page is inert, the bar with it, so it stays away.
+  function hasModal() {
+    try { return !!document.querySelector(":modal"); } catch (e) { return false; }
+  }
+
   function canShow() {
     return pbShouldShow({
       mode: mode,
       siteHidden: siteHidden,
       fullscreen: !!document.fullscreenElement,
+      modal: hasModal(),
       shown: visible || closing || iconShown,
       width: window.innerWidth,
       height: window.innerHeight,
@@ -769,6 +778,8 @@
   // (a click on a bar that is not really the top layer could be a trick) and the host is put back.
   function guard() {
     if (dead) return false;
+    // The bar is shrinking back: a bookmark or a button that moves under the pointer must not take a second click.
+    if (closing) return false;
     // A page can slide the bar in under the pointer just before a click: a click this soon is not trusted.
     if (performance.now() - shownAt < CLICK_SETTLE_MS) return false;
     if (hostIntact()) return true;
@@ -1144,7 +1155,9 @@
   }
 
   function checkAlive() {
-    if (!alive()) teardown();
+    if (!alive()) { teardown(); return; }
+    // A page can open a modal dialog while the icon or the bar is up (there is no event for it): they go.
+    if (armed && (visible || iconShown) && hasModal()) hideAll(false);
   }
 
   function stopAliveIfIdle() {
@@ -1236,8 +1249,8 @@
 
   // The icon's own place is looked at too. A site can have its own controls in the top right corner (Google Docs and Sheets
   // put the account button and Share there), and the icon must not sit on them. So it goes down the right edge in small steps
-  // to the first place where nothing clickable is under it. When there is no such place it still shows at the corner: an icon
-  // that never comes up is worse than one that covers a button for as long as the pointer rests there.
+  // to the first place where nothing clickable is under it. When there is none within ICON_TOP_MAX the icon does not show at
+  // all: it never covers a site's own control (Alt+Shift+M still opens the bar).
   var ICON_PROBE = [1, 6, 18, 30, 35];   // where inside the icon's box a site control is looked for (its corners are not part of the circle)
   function coversControl(top) {
     var w = viewportWidth();
@@ -1256,19 +1269,21 @@
   // The spot is decided once and kept. What is under the icon can change from one moment to the next (a hover card, a tooltip,
   // a menu that is moving), and a second look must not move the icon back to the corner or somewhere else. So the spot found
   // is remembered for this window size and used again for as long as nothing clickable is under it.
+  // Returns -1 when there is no free place. That answer is kept for NO_SPOT_MS (the search reads the layout many times).
   var spotKey = "";
   var spotTop = -1;
+  var noSpotAt = 0;
   function freeIconTop() {
     var key = Math.round(viewportWidth()) + "x" + window.innerHeight + "@" + ez;
     if (spotTop >= 0 && key === spotKey && !coversControl(spotTop)) return spotTop;
-    var found = ICON_TOP;
-    if (coversControl(ICON_TOP)) {
-      for (var top = ICON_TOP + ICON_STEP; top <= ICON_TOP_MAX; top += ICON_STEP) {
-        if (!coversControl(top)) { found = top; break; }
-      }
+    if (noSpotAt && key === spotKey && performance.now() - noSpotAt < NO_SPOT_MS) return -1;
+    var found = -1;
+    for (var top = ICON_TOP; top <= ICON_TOP_MAX; top += ICON_STEP) {
+      if (!coversControl(top)) { found = top; break; }
     }
     spotKey = key;
     spotTop = found;
+    noSpotAt = found < 0 ? performance.now() : 0;
     return found;
   }
 
@@ -1294,13 +1309,18 @@
   function showIcon() {
     if (dead || !armed || iconShown || visible || closing) return;
     if (!alive()) { teardown(); return; }
-    if (!ensureHost()) return;
     var fading = !!iconGoneTimer && !!wrap && wrap.style.getPropertyValue("--pb-icon-top") !== "";
-    if (iconGoneTimer) { clearTimeout(iconGoneTimer); iconGoneTimer = 0; }
     // The icon is still fading out from a moment ago: it comes back at the same spot with the same tone. Otherwise the spot and
-    // the tone are picked here, once, before it is visible, and stay until it is gone.
+    // the tone are picked here, once, before it is visible, and stay until it is gone. No free spot: nothing is added to the page.
+    var top = -1;
     if (!fading) {
-      iconTop = freeIconTop();
+      top = freeIconTop();
+      if (top < 0) return;
+    }
+    if (!ensureHost()) return;
+    if (iconGoneTimer) { clearTimeout(iconGoneTimer); iconGoneTimer = 0; }
+    if (!fading) {
+      iconTop = top;
       wrap.style.setProperty("--pb-icon-top", iconTop + "px");
       pickTheme(true);
     }
@@ -1451,13 +1471,23 @@
     if (dead || !armed) return false;
     if (visible) { if (focus) focusBar(); return true; }
     if (!alive()) { teardown(); return false; }
-    if (!canShow() || !model) return false;
+    if (!canShow()) return false;
+    if (!model) {
+      // The first open: the page only knows the mode so far. The whole model is asked for now, and the bar opens when it is here.
+      if (!openWanted) {
+        openWanted = { focus: !!focus };
+        wantFull = true;
+        load(false);
+      }
+      return true;
+    }
     if (zoneTimer) { clearTimeout(zoneTimer); zoneTimer = 0; }
     zoneIn = false;
     if (!ensureBuilt()) return false;
     if (iconGoneTimer) { clearTimeout(iconGoneTimer); iconGoneTimer = 0; }
     var wasClosing = closing;
     closing = false;
+    bar.style.removeProperty("pointer-events");
     if (!wasClosing) {
       // The bar is laid out at its real size first (it is not visible yet), so the chips are measured true.
       pickTheme(false);
@@ -1497,6 +1527,7 @@
       prevFocus = null;
     }
     closing = true;
+    if (bar) bar.style.setProperty("pointer-events", "none");
     if (instant || !bar || typeof bar.animate !== "function") finishClose();
     else playBar(false);
   }
@@ -1525,6 +1556,7 @@
   // Turned off, or hidden on this site: the bar goes at once.
   function disarm() {
     armed = false;
+    openWanted = null;
     modelSig = "";
     accountInfo = null;
     accountSig = "";
@@ -2140,30 +2172,34 @@
     var z = Number(res.zoom);
     zoom = isFinite(z) && z >= 0.25 && z <= 5 ? z : 1;
     ez = 1 / zoom;
-    if (mode === "off" || siteHidden || !res.model) {
+    if (mode === "off" || siteHidden || res.enabled !== true) {
       model = null;
       disarm();
       return;
     }
-    // A new answer with the same bookmarks changes nothing on screen: the chips and their icons are not drawn again.
-    var next = cleanModel(res.model);
-    var sig = JSON.stringify(next);
-    var changed = sig !== modelSig;
-    if (changed) {
-      model = next;
-      modelSig = sig;
-      indexModel();
-      // Icons already known stay; they are asked for again so a changed bookmark gets its new icon.
-      asked.clear();
-      iconCache.forEach(function (value, key) { if (!value) iconCache.delete(key); });
-      if (built) rebuildPending = true;
-    }
-    var look = isIncognito() ? null : cleanAccountLook(res.account);
-    var lookSig = JSON.stringify(look);
-    if (lookSig !== accountSig) {
-      accountSig = lookSig;
-      accountInfo = look;
-      paintAccountBtn();
+    // A lite answer (no model yet) only arms the corner icon. A full one brings the bookmarks and the avatar.
+    var changed = false;
+    if (res.model) {
+      // A new answer with the same bookmarks changes nothing on screen: the chips and their icons are not drawn again.
+      var next = cleanModel(res.model);
+      var sig = JSON.stringify(next);
+      changed = sig !== modelSig;
+      if (changed) {
+        model = next;
+        modelSig = sig;
+        indexModel();
+        // Icons already known stay; they are asked for again so a changed bookmark gets its new icon.
+        asked.clear();
+        iconCache.forEach(function (value, key) { if (!value) iconCache.delete(key); });
+        if (built) rebuildPending = true;
+      }
+      var look = isIncognito() ? null : cleanAccountLook(res.account);
+      var lookSig = JSON.stringify(look);
+      if (lookSig !== accountSig) {
+        accountSig = lookSig;
+        accountInfo = look;
+        paintAccountBtn();
+      }
     }
     armed = true;
     watchPointer();
@@ -2178,15 +2214,27 @@
     } else if (iconShown && !canShow()) {
       hideAll(false);
     }
+    // An open was waiting for the model.
+    if (openWanted && model) {
+      var wanted = openWanted;
+      openWanted = null;
+      if (!visible && !closing) openBar(wanted.focus);
+    }
   }
 
-  // Asks for the model, once at document_start. After that every answer brings the model.
+  // Asks what the page needs, once at document_start: only whether the bar is on here and the zoom (lite), not the bookmarks.
+  // The whole model is asked for when the bar is first opened, and with every later answer.
   function load(retry) {
     var seq = ++loadSeq;
     dirty = false;
-    return send({ type: PAGE_BAR_GET_MODEL }).then(function (res) {
+    return send({ type: PAGE_BAR_GET_MODEL, lite: !wantFull }).then(function (res) {
       if (dead || seq !== loadSeq) return;
       if (!res || res.ok !== true) {
+        if (openWanted) {
+          // The model did not come: the open is given up, and the next one asks again.
+          openWanted = null;
+          showToast("Couldn't load your bookmarks. Try again.");
+        }
         if (retry) setTimeout(function () { if (!dead) load(false); }, 1000);
         return;
       }
@@ -2276,7 +2324,7 @@
   on(document, "visibilitychange", onVisibility);
   if (chrome.runtime.onMessage) chrome.runtime.onMessage.addListener(onRuntimeMessage);
 
-  // The model is asked for at once, so the bar and the push are there as early as the answer allows.
+  // The light question is asked for at once: the corner icon is ready as early as the answer allows. The bookmarks come when the bar first opens.
   if (document.prerendering) {
     on(document, "prerenderingchange", start, { once: true });
   } else {

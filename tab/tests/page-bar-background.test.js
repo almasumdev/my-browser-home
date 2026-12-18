@@ -211,7 +211,8 @@ function keysOf(value, found) {
   assert('the model has no host key', !keysOf(res, []).some(k => k === 'host'));
   const lite = await ask(test, { type: 'PAGE_BAR_GET_MODEL', lite: true }, sender());
   assert('GET_MODEL lite gives the mode, site, state and zoom, and no model', lite.ok === true && lite.mode === 'always' && lite.site === 'example.org' &&
-    lite.siteHidden === false && lite.zoom === 1.25 && !('model' in lite));
+    lite.siteHidden === false && lite.zoom === 1.25 && lite.enabled === true && !('model' in lite));
+  assert('the full answer says the bar is enabled', res.enabled === true);
   const notLite = await ask(test, { type: 'PAGE_BAR_GET_MODEL', lite: 'yes' }, sender());
   assert('only lite true skips the model', notLite.ok === true && !!notLite.model);
   assert('storage.local and storage.sync are limited to trusted contexts', same(test.log.accessLevels, ['local:TRUSTED_CONTEXTS', 'sync:TRUSTED_CONTEXTS']));
@@ -403,6 +404,7 @@ function keysOf(value, found) {
     same(test.local.pageBarSettingsV1, { mode: 'always', hiddenSites: ['example.org'] }));
   res = await ask(test, { type: 'PAGE_BAR_GET_MODEL' }, sender());
   assert('a hidden site gets no model', res.ok === true && res.siteHidden === true && res.mode === 'always' && !('model' in res));
+  assert('a hidden site is not enabled', res.enabled === false);
   test.local.pageBarSettingsV1 = { mode: 'auto', hiddenSites: [] };
   res = await ask(test, { type: 'PAGE_BAR_GET_MODEL' }, sender({ url: 'https://other.example/' }));
   assert('a stored Top edge setting (auto) from an older version counts as always', res.ok === true && res.mode === 'always' && !!res.model);
@@ -441,6 +443,7 @@ function keysOf(value, found) {
   assert('TURN_OFF stores mode off', res.ok === true && test.local.pageBarSettingsV1.mode === 'off');
   res = await ask(test, { type: 'PAGE_BAR_GET_MODEL' }, sender());
   assert('a turned off bar gets no model', res.ok === true && res.mode === 'off' && !('model' in res));
+  assert('a turned off bar is not enabled', res.enabled === false);
   res = await ask(test, { type: 'PAGE_BAR_OPEN', id: 'b1', where: 'current' }, sender());
   assert('a turned off bar cannot open bookmarks', res.ok === false && test.log.updated.length === 0);
 

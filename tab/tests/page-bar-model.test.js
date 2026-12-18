@@ -179,7 +179,7 @@ assert('off mode never shows it', show({ mode: 'off' }) === false);
 assert('the old mode auto and an unknown mode never show it', show({ mode: 'auto' }) === false && show({ mode: 'x' }) === false);
 assert('a hidden site never shows it', show({ siteHidden: true }) === false);
 assert('fullscreen hides it', show({ fullscreen: true }) === false);
-assert('a modal dialog does not hide it', show({ modal: true }) === true);
+assert('a native modal dialog hides it, and an open bar goes too', show({ modal: true }) === false && show({ modal: true, shown: true }) === false && show({ modal: false }) === true);
 assert('480 wide still shows it, 479 does not', show({ width: 480 }) === true && show({ width: 479 }) === false);
 assert('320 high still shows it, 319 does not', show({ height: 320 }) === true && show({ height: 319 }) === false);
 assert('a bar that is up stays when the window gets smaller', show({ shown: true, width: 300, height: 200 }) === true && show({ shown: true, fullscreen: true }) === false && show({ shown: true, mode: 'off' }) === false);

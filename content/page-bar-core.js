@@ -134,13 +134,13 @@ function pbIsLight(c) {
 }
 
 // ===== Whether the bar may show =====
-// Only html pages that are big enough and not in fullscreen. A modal dialog does not hide it: the dialog's own
-// layer sits above the bar. The size is only asked for before the bar shows (shown: false): a bar that is up stays when
-// the window gets smaller (DevTools, a resize).
+// Only html pages that are big enough, not in fullscreen and with no native modal dialog open (modal: the page is inert
+// then, so a bar above it could not be used and would only cover the dialog). The size is only asked for before the bar
+// shows (shown: false): a bar that is up stays when the window gets smaller (DevTools, a resize).
 function pbShouldShow(s) {
   if (!s) return false;
   if (s.mode !== "always") return false;
-  if (s.siteHidden || s.fullscreen) return false;
+  if (s.siteHidden || s.fullscreen || s.modal) return false;
   if (!s.shown && (!(s.width >= 480) || !(s.height >= 320))) return false;
   var type = typeof s.contentType === "string" ? s.contentType.split(";")[0].trim().toLowerCase() : "";
   return type === "text/html" || type === "application/xhtml+xml";
