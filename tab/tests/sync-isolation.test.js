@@ -1,6 +1,8 @@
 // Run from the repo root: node tab/tests/sync-isolation.test.js
 // Local edits during a merge (the local data lock), account isolation (owner mark, the switch to another
 // account only when the old one is synced), and legacy items without id or stamp. The harness is tab/tests/sync-harness.js.
+const fs = require('fs');
+const vm = require('vm');
 const H = require('./sync-harness.js');
 const assert = H.assert;
 const clone = H.clone;
@@ -225,112 +227,74 @@ function activeIds(list) {
         return shared.remoteWrites.some(function (w) { return w.path.indexOf('users/u2/') === 0 && w.path.indexOf('/meta/') === -1 && w.path.indexOf('/settings/') === -1; });
     }
 
-    // --- 3. A sign-in to another account while the merge of the first one is being written: the merge is
-    //        finished and pushed first, the switch happens after it ---
-    {
-        const shared = H.createShared();
-        shared.chromeLocal.shortcuts = [shortcut('mine')];
-        shared.chromeLocal._syncOwnerUid = 'u1';
-        shared.remoteByUid.u1.shortcuts = [remoteShortcut('r', { updatedAt: 3000, rev: 3000 })];
-        shared.remoteByUid.u2.shortcuts = [remoteShortcut('x', { updatedAt: 3000, rev: 3000 })];
-        const first = H.createPage(shared);
-        const second = H.createPage(shared);
-        first.context.markSyncDirty('shortcuts');
-        let switching = null;
-        const realSet = first.context.syncSetUnlocked;
-        first.context.syncSetUnlocked = async function (obj) {
-            await realSet(obj);
-            if (obj.shortcuts && !switching) switching = signInThrough(second, 'u2');
-        };
-        await first.context.fbSaveAll();
-        await switching;
-        assert('the first account got its merged data before the switch', activeIds(shared.remoteByUid.u1.shortcuts) === 'mine,r');
-        assert('nothing of it is written to the second account', activeIds(shared.remoteByUid.u2.shortcuts) === 'x' && !wroteToU2(shared));
-        assert('the computer now holds the second account\'s data', idsOf(shared.chromeLocal.shortcuts) === 'x' && shared.chromeLocal._syncOwnerUid === 'u2');
-        assert('the screens are told to redraw', second.dispatched.some(function (e) { return e.type === 'syncdataloaded'; }));
-    }
-
-    // --- Switch refused: the old account has unsynced changes ---
-    {
-        // The push for the old account fails (offline).
-        const shared = H.createShared();
-        shared.chromeLocal.shortcuts = [shortcut('mine')];
-        shared.chromeLocal._syncOwnerUid = 'u1';
-        const page = H.createPage(shared);
-        page.context.markSyncDirty('shortcuts');
-        page.hooks.beforeSet = async function () { throw new Error('offline'); };
-        assert('the sign-in is refused when the old account cannot be pushed', await refusedWith(signInThrough(page, 'u2')));
-        assert('the person is told what to do', page.bubbles.some(function (b) { return b.text === REFUSED && b.kind === 'error'; }));
-        assert('nothing changed: old session, data, owner and dirty flag', JSON.parse(shared.localStorageData._fbu).uid === 'u1' && shared.chromeLocal.shortcuts.length === 1 &&
-            shared.chromeLocal._syncOwnerUid === 'u1' && page.context.isSyncDirty('shortcuts') && !shared.chromeLocal._syncResetFor);
-        assert('nothing was sent to the new account', !shared.remoteWrites.some(function (w) { return w.path.indexOf('users/u2/') === 0; }));
-        assert('and the page still works as the old account', page.context.getSyncId() === 'u1');
-
-        // Signed out with unsynced changes: nothing to push with, so the switch is refused.
-        const out = H.createShared();
-        delete out.localStorageData._fbu;
-        out.chromeLocal.shortcuts = [shortcut('mine')];
-        out.chromeLocal._syncOwnerUid = 'u1';
-        const outPage = H.createPage(out);
-        outPage.context.markSyncDirty('shortcuts');
-        assert('signed out with unsynced changes: refused', await refusedWith(signInThrough(outPage, 'u2')));
-        assert('and still signed out with the data kept', out.localStorageData._fbu === undefined && out.chromeLocal.shortcuts.length === 1 && out.chromeLocal._syncOwnerUid === 'u1');
-
-        // Signed out and nothing unsynced: switching is fine (otherwise nobody could ever sign in to another account).
-        const clean = H.createShared();
-        delete clean.localStorageData._fbu;
-        clean.chromeLocal.shortcuts = [shortcut('mine')];
-        clean.chromeLocal._syncOwnerUid = 'u1';
-        clean.remoteByUid.u2.shortcuts = [remoteShortcut('x', { updatedAt: 3000, rev: 3000 })];
-        const cleanPage = H.createPage(clean);
-        await signInThrough(cleanPage, 'u2');
-        assert('signed out and synced: the switch works and the new account\'s data arrives', clean.chromeLocal._syncOwnerUid === 'u2' && idsOf(clean.chromeLocal.shortcuts) === 'x');
-
-        // Something became dirty while the push ran: refused, nothing changes.
-        const late = H.createShared();
-        late.chromeLocal.shortcuts = [shortcut('mine')];
-        late.chromeLocal._syncOwnerUid = 'u1';
-        const latePage = H.createPage(late);
-        latePage.context.markSyncDirty('shortcuts');
-        latePage.hooks.beforeSet = async function () { latePage.hooks.beforeSet = null; await H.sleep(5); latePage.context.markSyncDirty('bookmarks'); };
-        assert('a change made during the push stops the switch', await refusedWith(signInThrough(latePage, 'u2')) && late.chromeLocal.shortcuts.length === 1 && late.chromeLocal._syncOwnerUid === 'u1');
-    }
-
-    // --- Switch allowed: old account synced, data cleared, new account's data loaded, nothing leaks ---
+    // --- Signing in to another account never touches this computer's items ---
     {
         const shared = H.createShared();
         shared.chromeLocal.shortcuts = [shortcut('mine')];
         shared.chromeLocal.customBg = 'bg-of-u1';
         shared.chromeLocal._syncOwnerUid = 'u1';
         shared.localStorageData._syncDeletedState = JSON.stringify({ shortcuts: { gone: 4242 }, bookmarks: {}, bookmarkFolders: {}, aiRails: {} });
+        shared.remoteByUid.u1.shortcuts = [remoteShortcut('r', { updatedAt: 3000, rev: 3000 })];
         shared.remoteByUid.u2.shortcuts = [remoteShortcut('x', { updatedAt: 3000, rev: 3000 })];
         const page = H.createPage(shared);
         page.context.markSyncDirty('shortcuts');
         await signInThrough(page, 'u2');
-        assert('the old account was pushed first, tombstone included', activeIds(shared.remoteByUid.u1.shortcuts) === 'mine' && shared.remoteByUid.u1.shortcuts.some(function (d) { return d.id === 'gone' && d.deletedAt === 4242; }));
-        assert('the computer now holds the new account\'s data only', idsOf(shared.chromeLocal.shortcuts) === 'x' && shared.chromeLocal.customBg === null && shared.chromeLocal._syncOwnerUid === 'u2');
-        assert('nothing of the old account reached the new one', activeIds(shared.remoteByUid.u2.shortcuts) === 'x' && !shared.remoteByUid.u2.shortcuts.some(function (d) { return d.id === 'gone' || d.id === 'mine'; }));
-        assert('tombstones and dirty flags are the new account\'s (empty)', tombstonesOf(shared).shortcuts.gone === undefined && !page.context.isSyncDirty('shortcuts') && !page.context.isSyncDirty('customBg'));
-        assert('the sign-in is the new account and the reset mark is gone', JSON.parse(shared.localStorageData._fbu).uid === 'u2' && !shared.chromeLocal._syncResetFor);
-        assert('nothing is parked and no message is shown', shared.chromeLocal._syncParkedV1 === undefined && page.bubbles.length === 0);
-        assert('the screens are told to redraw', page.dispatched.some(function (e) { return e.type === 'syncdataloaded'; }));
-        // And back: the first account's data comes from its remote.
+        assert('the sign-in succeeds', JSON.parse(shared.localStorageData._fbu).uid === 'u2' && page.context.getSyncId() === 'u2');
+        assert('the items, background, owner, tombstones and dirty flag are exactly as they were', idsOf(shared.chromeLocal.shortcuts) === 'mine' && shared.chromeLocal.customBg === 'bg-of-u1' &&
+            shared.chromeLocal._syncOwnerUid === 'u1' && tombstonesOf(shared).shortcuts.gone === 4242 && page.context.isSyncDirty('shortcuts'));
+        assert('nothing was written to either account', shared.remoteWrites.length === 0);
+        assert('the person is told whose items these are', page.bubbles.some(function (b) { return b.text === 'This computer\'s items belong to another account.' && b.kind === 'error'; }));
+        assert('the mismatch is reported to the popup', (await page.context.hasSyncOwnerMismatch()) === true);
+        // Nothing merges, uploads or pulls while the owner differs.
+        await page.context.fbSaveAll();
+        await page.context.fbLoadAll();
+        assert('a sync writes nothing, locally or remotely', shared.remoteWrites.length === 0 && idsOf(shared.chromeLocal.shortcuts) === 'mine' && shared.localStorageData._syncState === 'error');
+        assert('and the dirty flag stays', page.context.isSyncDirty('shortcuts'));
+        assert('the autosave of a change made now does not touch the other account either', (function () { page.context.autoSync(); return true; })() && (await page.runTimeout(10000), shared.remoteWrites.length === 0));
+
+        // Signing back in to the owner: everything is still there and goes up.
         await signInThrough(page, 'u1');
-        assert('signing back in brings the first account\'s data from the remote', idsOf(shared.chromeLocal.shortcuts) === 'mine' && shared.chromeLocal._syncOwnerUid === 'u1');
-        assert('and the second account is untouched', activeIds(shared.remoteByUid.u2.shortcuts) === 'x');
+        assert('back in the owner\'s account no mismatch is left', (await page.context.hasSyncOwnerMismatch()) === false);
+        assert('and the items are uploaded to it', activeIds(shared.remoteByUid.u1.shortcuts) === 'mine,r' && shared.remoteByUid.u1.shortcuts.some(function (d) { return d.id === 'gone' && d.deletedAt === 4242; }));
+        assert('the other account never saw them', shared.remoteByUid.u2.shortcuts.length === 1 && activeIds(shared.remoteByUid.u2.shortcuts) === 'x');
     }
 
-    // --- The deletion window of the switching page is committed and pushed to the old account first ---
+    // --- "Add them to this account" ---
     {
         const shared = H.createShared();
-        shared.chromeLocal.shortcuts = [shortcut('s1'), shortcut('s2', { orderKey: '2048' })];
+        shared.chromeLocal.shortcuts = [shortcut('mine')];
         shared.chromeLocal._syncOwnerUid = 'u1';
-        shared.remoteByUid.u1.shortcuts = [remoteShortcut('s1'), remoteShortcut('s2', { orderKey: '2048' })];
+        shared.remoteByUid.u2.shortcuts = [remoteShortcut('x', { updatedAt: 3000, rev: 3000 })];
         const page = H.createPage(shared);
-        await page.context.softDeleteShortcut('s1');
+        const other = H.createPage(shared);
         await signInThrough(page, 'u2');
-        assert('the pending deletion reached the old account, not the new one', shared.remoteByUid.u1.shortcuts.some(function (d) { return d.id === 's1' && d.deletedAt; }) && !wroteToU2(shared));
-        assert('and the switch went through', shared.chromeLocal._syncOwnerUid === 'u2' && shared.chromeLocal.shortcuts.length === 0);
+        other.context.scheduleAutoSync(10000);
+        await page.context.adoptLocalSyncDataForSignedInAccount();
+        assert('the items become the signed-in account\'s', shared.chromeLocal._syncOwnerUid === 'u2' && (await page.context.hasSyncOwnerMismatch()) === false);
+        assert('and a normal sync merged them into it', activeIds(shared.remoteByUid.u2.shortcuts) === 'mine,x' && idsOf(shared.chromeLocal.shortcuts).split(',').sort().join(',') === 'mine,x' && shared.localStorageData._syncState === 'synced');
+        assert('the first account got nothing', shared.remoteByUid.u1.shortcuts.length === 0);
+        other.storageChanged({ _syncOwnerUid: { oldValue: 'u1', newValue: 'u2' } });
+        assert('other pages drop what they remembered for the first account', !other.hasTimeout(10000));
+        let error = '';
+        const signedOut = H.createShared();
+        delete signedOut.localStorageData._fbu;
+        const out = H.createPage(signedOut);
+        try { await out.context.adoptLocalSyncDataForSignedInAccount(); } catch (e) { error = e.message; }
+        assert('without a sign-in there is nothing to add them to', error === 'Not signed in.' && signedOut.chromeLocal._syncOwnerUid === undefined);
+    }
+
+    // --- Signed out with another account's items: the same ---
+    {
+        const shared = H.createShared();
+        delete shared.localStorageData._fbu;
+        shared.chromeLocal.shortcuts = [shortcut('mine')];
+        shared.chromeLocal._syncOwnerUid = 'u1';
+        shared.remoteByUid.u2.shortcuts = [remoteShortcut('x', { updatedAt: 3000, rev: 3000 })];
+        const page = H.createPage(shared);
+        page.context.markSyncDirty('shortcuts');
+        await signInThrough(page, 'u2');
+        assert('signed out with another account\'s items: the sign-in works and nothing changes', JSON.parse(shared.localStorageData._fbu).uid === 'u2' && idsOf(shared.chromeLocal.shortcuts) === 'mine' &&
+            shared.chromeLocal._syncOwnerUid === 'u1' && shared.remoteWrites.length === 0 && page.context.isSyncDirty('shortcuts'));
     }
 
     // --- A first sign-in keeps the local data (no owner yet); the same account signing in again changes nothing ---
@@ -347,65 +311,140 @@ function activeIds(list) {
         assert('signing in again to the same account clears nothing and says nothing', shared.chromeLocal.shortcuts.length === 1 && page.bubbles.length === 0);
     }
 
-    // --- Deferred Undo / commit never cross to another account (finding 1) ---
+    // --- The popup: switching keeps the old account signed in, and offers the two choices ---
     {
+        const popupSource = fs.readFileSync('tab/scripts/sync-popup.js', 'utf8');
         const shared = H.createShared();
-        shared.chromeLocal.shortcuts = [shortcut('s1', { name: 'private' }), shortcut('s2', { orderKey: '2048' })];
+        shared.chromeLocal.shortcuts = [shortcut('mine')];
         shared.chromeLocal._syncOwnerUid = 'u1';
-        const first = H.createPage(shared);
-        const second = H.createPage(shared);
-        const handle = await first.context.softDeleteShortcut('s1');
-        assert('the handle knows its account', handle && handle.owner === 'u1');
-        await signInThrough(second, 'u2');
-        const undone = await handle.undo();
-        assert('Undo after the switch is dropped', undone === false && shared.chromeLocal.shortcuts.length === 0);
-        assert('and it does not stay armed to commit later', handle.isDone() === true && !first.hasTimeout(5000));
-        await first.context.fbSaveAll();
-        assert('nothing of the first account is uploaded to the second', !shared.remoteByUid.u2.shortcuts.some(function (d) { return d.id === 's1'; }) && shared.chromeLocal.shortcuts.length === 0);
+        shared.remoteByUid.u1.shortcuts = [remoteShortcut('mine')];
+        shared.remoteByUid.u2.shortcuts = [remoteShortcut('x', { updatedAt: 3000, rev: 3000 })];
+        const page = H.createPage(shared);
+        page.context.document.getElementById = function () { return null; };
+        const realBubble = page.context.showSyncBubble;
+        vm.runInContext(popupSource, page.context);
+        page.context.showSyncBubble = realBubble;
+        page.context.updateSyncUI = function () {};
+        page.context.markSyncDirty('shortcuts');
+        let signedInWhileAsking = null;
+        page.context.sendToServiceWorker = async function () {
+            signedInWhileAsking = page.context.getSyncId() === 'u1' && JSON.parse(shared.localStorageData._fbu).uid === 'u1';
+            return { idToken: 'google', redirectUri: 'https://redirect.test' };
+        };
+        page.hooks.fetch = async function (url) {
+            if (url.indexOf('signInWithIdp') !== -1) {
+                return { ok: true, status: 200, json: async function () { return { idToken: 'tok-u2', localId: 'u2', email: 'u2@test.local', refreshToken: 'r-u2' }; } };
+            }
+            return { ok: true, status: 200, json: async function () { return { fields: {} }; } };
+        };
+        await page.context.syncPopSwitchAccount();
+        await H.sleep(5);
+        assert('the old account is still signed in while the new sign-in is asked for', signedInWhileAsking === true);
+        assert('nothing was removed or uploaded by the switch', idsOf(shared.chromeLocal.shortcuts) === 'mine' && shared.chromeLocal._syncOwnerUid === 'u1' && shared.remoteWrites.length === 0);
+        assert('the popup knows about the mismatch', vm.runInContext('_syncPop.mismatch', page.context) === true);
+        await page.context.syncPopAdoptItems();
+        assert('"Add them to this account" merges the items into the new account', shared.chromeLocal._syncOwnerUid === 'u2' && activeIds(shared.remoteByUid.u2.shortcuts) === 'mine,x' && vm.runInContext('_syncPop.mismatch', page.context) === false);
+    }
 
-        // The deletion window ends after the switch: no tombstone and no dirty flag for the new account.
-        const shared2 = H.createShared();
-        shared2.chromeLocal.shortcuts = [shortcut('s1', { name: 'private' })];
-        shared2.chromeLocal._syncOwnerUid = 'u1';
-        const a = H.createPage(shared2);
-        const b = H.createPage(shared2);
-        const del = await a.context.softDeleteShortcut('s1');
+    // --- Another page's open Undo window and a sign-in to another account: nothing is lost ---
+    {
+        // An addition waiting for its commit.
+        const shared = H.createShared();
+        shared.chromeLocal.shortcuts = [];
+        shared.chromeLocal._syncOwnerUid = 'u1';
+        const a = H.createPage(shared);
+        const b = H.createPage(shared);
+        const added = await a.context.saveShortcut({ name: 'new one', url: 'https://new.test/' });
         await signInThrough(b, 'u2');
-        const committed = await del.commit();
-        assert('a commit after the switch is dropped', committed === false);
-        assert('no tombstone of the first account in the second', tombstonesOf(shared2).shortcuts.s1 === undefined && !b.context.isSyncDirty('shortcuts'));
-        await a.context.fbSaveAll();
-        assert('and nothing is uploaded for it', !shared2.remoteByUid.u2.shortcuts.some(function (d) { return d.id === 's1'; }));
+        assert('the addition is still there after the sign-in elsewhere', shared.chromeLocal.shortcuts.length === 1 && shared.chromeLocal._syncOwnerUid === 'u1');
+        assert('its commit works and marks the first account\'s data dirty', (await added.handle.commit()) === true && a.context.isSyncDirty('shortcuts'));
+        await signInThrough(b, 'u1');
+        await b.context.fbSaveAll();
+        assert('after signing back in it is pushed to the first account only', shared.remoteByUid.u1.shortcuts.some(function (d) { return d.name === 'new one' && !d.deletedAt; }) && shared.remoteByUid.u2.shortcuts.length === 0);
 
-        // Closing the page after the switch: the same check, without waiting for a lock.
+        // A deletion waiting for its commit: Undo still works, and so does the commit.
+        const shared2 = H.createShared();
+        shared2.chromeLocal.shortcuts = [shortcut('s1'), shortcut('s2', { orderKey: '2048' })];
+        shared2.chromeLocal._syncOwnerUid = 'u1';
+        shared2.remoteByUid.u1.shortcuts = [remoteShortcut('s1'), remoteShortcut('s2', { orderKey: '2048' })];
+        const c = H.createPage(shared2);
+        const d = H.createPage(shared2);
+        const undoable = await c.context.softDeleteShortcut('s1');
+        const committable = await c.context.softDeleteShortcut('s2');
+        await signInThrough(d, 'u2');
+        assert('Undo after a sign-in to another account puts the item back', (await undoable.undo()) === true && shared2.chromeLocal.shortcuts.some(function (s) { return s.id === 's1'; }));
+        assert('a commit writes the first account\'s tombstone', (await committable.commit()) === true && typeof tombstonesOf(shared2).shortcuts.s2 === 'number');
+        await signInThrough(d, 'u1');
+        await d.context.fbSaveAll();
+        assert('and it reaches the first account later', shared2.remoteByUid.u1.shortcuts.some(function (x) { return x.id === 's2' && x.deletedAt; }) && !shared2.remoteByUid.u2.shortcuts.length);
+
+        // Closing the page: the change commits at once, whatever account is signed in.
         const shared3 = H.createShared();
         shared3.chromeLocal.shortcuts = [shortcut('s1')];
         shared3.chromeLocal._syncOwnerUid = 'u1';
-        const c = H.createPage(shared3);
-        const d = H.createPage(shared3);
-        await c.context.softDeleteShortcut('s1');
-        await signInThrough(d, 'u2');
-        c.windowListeners.pagehide.forEach(function (fn) { fn(); });
-        await H.sleep(5);
-        assert('pagehide after the switch writes no tombstone', tombstonesOf(shared3).shortcuts.s1 === undefined && !c.context.isSyncDirty('shortcuts'));
+        const e = H.createPage(shared3);
+        const f = H.createPage(shared3);
+        await e.context.softDeleteShortcut('s1');
+        await signInThrough(f, 'u2');
+        e.windowListeners.pagehide.forEach(function (fn) { fn(); });
+        assert('pagehide commits the delete of the first account\'s data', typeof tombstonesOf(shared3).shortcuts.s1 === 'number' && e.context.isSyncDirty('shortcuts'));
 
-        // The same account: Undo and commit still work.
+        // The items were given to another account on purpose: an open Undo window is dropped, not mixed in.
+        const shared4 = H.createShared();
+        shared4.chromeLocal.shortcuts = [shortcut('s1', { name: 'private' }), shortcut('s2', { orderKey: '2048' })];
+        shared4.chromeLocal._syncOwnerUid = 'u1';
+        const g = H.createPage(shared4);
+        const h = H.createPage(shared4);
+        const handle = await g.context.softDeleteShortcut('s1');
+        assert('the handle knows its account', handle && handle.owner === 'u1');
+        await signInThrough(h, 'u2');
+        await h.context.adoptLocalSyncDataForSignedInAccount();
+        assert('Undo after the items were given to another account is dropped', (await handle.undo()) === false && !shared4.chromeLocal.shortcuts.some(function (s) { return s.id === 's1'; }));
+        assert('and it does not stay armed', handle.isDone() === true && !g.hasTimeout(5000));
+        const shared5 = H.createShared();
+        shared5.chromeLocal.shortcuts = [shortcut('s1')];
+        shared5.chromeLocal._syncOwnerUid = 'u1';
+        const i = H.createPage(shared5);
+        const j = H.createPage(shared5);
+        const del = await i.context.softDeleteShortcut('s1');
+        await signInThrough(j, 'u2');
+        await j.context.adoptLocalSyncDataForSignedInAccount();
+        assert('a commit after that is dropped, no tombstone', (await del.commit()) === false && tombstonesOf(shared5).shortcuts.s1 === undefined);
+
+        // The same account: Undo and commit work.
         const same = H.createShared();
         same.chromeLocal.shortcuts = [shortcut('s1')];
         same.chromeLocal._syncOwnerUid = 'u1';
         const p = H.createPage(same);
-        const h = await p.context.softDeleteShortcut('s1');
-        assert('Undo within the same account works', (await h.undo()) === true && same.chromeLocal.shortcuts.length === 1);
+        const hh = await p.context.softDeleteShortcut('s1');
+        assert('Undo within the same account works', (await hh.undo()) === true && same.chromeLocal.shortcuts.length === 1);
         const h2 = await p.context.softDeleteShortcut('s1');
         assert('and commit writes the tombstone', (await h2.commit()) === true && typeof tombstonesOf(same).shortcuts.s1 === 'number' && p.context.isSyncDirty('shortcuts'));
-        // Closing the page commits at once (no lock to wait for).
-        const close = H.createShared();
-        close.chromeLocal.shortcuts = [shortcut('s1')];
-        close.chromeLocal._syncOwnerUid = 'u1';
-        const cp = H.createPage(close);
-        await cp.context.softDeleteShortcut('s1');
-        cp.windowListeners.pagehide.forEach(function (fn) { fn(); });
-        assert('pagehide commits the delete without waiting', typeof tombstonesOf(close).shortcuts.s1 === 'number');
+    }
+
+    // --- A storage read that fails while a change commits is retried, not given up ---
+    {
+        const shared = H.createShared();
+        shared.chromeLocal.shortcuts = [shortcut('s1')];
+        shared.chromeLocal._syncOwnerUid = 'u1';
+        const page = H.createPage(shared, { realStorage: true });
+        const handle = await page.context.softDeleteShortcut('s1');
+        shared.failGet = function (keys) { return keys.indexOf('_syncOwnerUid') !== -1; };
+        assert('a failed owner read does not commit', (await handle.commit()) === false);
+        assert('the change is not retired: it waits for the next try', handle.isDone() === false && page.hasTimeout(5000) && tombstonesOf(shared).shortcuts.s1 === undefined);
+        shared.failGet = null;
+        await page.runTimeout(5000);
+        assert('the next try writes the tombstone', typeof tombstonesOf(shared).shortcuts.s1 === 'number' && page.context.isSyncDirty('shortcuts') && handle.isDone() === true);
+        // An addition: still there and still committed later.
+        const add = H.createShared();
+        add.chromeLocal._syncOwnerUid = 'u1';
+        const addPage = H.createPage(add, { realStorage: true });
+        const saved = await addPage.context.saveShortcut({ name: 'kept', url: 'https://kept.test/' });
+        add.failGet = function (keys) { return keys.indexOf('_syncOwnerUid') !== -1; };
+        await saved.handle.commit();
+        add.failGet = null;
+        await addPage.runTimeout(5000);
+        assert('an addition whose commit hit a failed read is still there and gets its dirty flag', add.chromeLocal.shortcuts.length === 1 && addPage.context.isSyncDirty('shortcuts'));
     }
 
     // --- A failed storage read is not "no owner" (finding 3) ---
@@ -450,61 +489,6 @@ function activeIds(list) {
         assert('an owner that is really absent is adopted by the first sign-in', fresh.chromeLocal._syncOwnerUid === 'u1' && fresh.chromeLocal.shortcuts.length === 1);
     }
 
-    // --- A switch that did not finish is completed before anything else uses the state (finding 4) ---
-    {
-        const shared = H.createShared();
-        shared.chromeLocal.shortcuts = [shortcut('mine')];
-        shared.chromeLocal._syncOwnerUid = 'u1';
-        shared.localStorageData._syncDeletedState = JSON.stringify({ shortcuts: { gone: 4242 }, bookmarks: {}, bookmarkFolders: {}, aiRails: {} });
-        const page = H.createPage(shared);
-        page.context.markSyncDirty('shortcuts');
-        // The collections and the owner are written in one write; then localStorage cannot be written.
-        shared.failLocalSet = function (key) { return key === '_syncDeletedState' && !!shared.chromeLocal._syncResetFor; };
-        let error = '';
-        try { await signInThrough(page, 'u2'); } catch (e) { error = e.message; }
-        shared.failLocalSet = null;
-        assert('the sign-in fails, and the write that happened is complete and marked', error !== '' && shared.chromeLocal._syncOwnerUid === 'u2' &&
-            shared.chromeLocal.shortcuts.length === 0 && shared.chromeLocal._syncResetFor === 'u2' && JSON.parse(shared.localStorageData._fbu).uid === 'u1');
-        // The next use completes it: here a save in another page.
-        shared.localStorageData._syncDeletedState = JSON.stringify({ shortcuts: { gone: 4242 }, bookmarks: {}, bookmarkFolders: {}, aiRails: {} });
-        await H.addShortcutThroughLock(H.createPage(shared), shortcut('new', { orderKey: '2048' }));
-        assert('the next saved change first empties the old tombstones, flags and the mark', tombstonesOf(shared).shortcuts.gone === undefined && !shared.chromeLocal._syncResetFor);
-        // The old session meets the new owner: error, nothing uploaded.
-        const old = H.createPage(shared);
-        shared.remoteWrites.length = 0;
-        old.context.markSyncDirty('shortcuts');
-        await old.context.fbSaveAll();
-        assert('the old session is refused (owner mismatch), nothing is uploaded', shared.localStorageData._syncState === 'error' && shared.remoteWrites.length === 0);
-
-        // The mark is also completed by a merge and by a start.
-        const viaMerge = H.createShared();
-        H.signInAs(viaMerge, 'u2', 'g2');
-        viaMerge.chromeLocal._syncOwnerUid = 'u2';
-        viaMerge.chromeLocal._syncResetFor = 'u2';
-        viaMerge.localStorageData._syncDeletedState = JSON.stringify({ shortcuts: { gone: 4242 }, bookmarks: {}, bookmarkFolders: {}, aiRails: {} });
-        viaMerge.remoteByUid.u2.shortcuts = [remoteShortcut('x', { updatedAt: 3000, rev: 3000 })];
-        const mergePage = H.createPage(viaMerge);
-        await mergePage.context.fbSaveAll();
-        assert('a merge completes the reset before it reads the tombstones', !viaMerge.chromeLocal._syncResetFor && !viaMerge.remoteByUid.u2.shortcuts.some(function (d) { return d.id === 'gone'; }));
-        const viaStart = H.createShared();
-        viaStart.chromeLocal._syncOwnerUid = 'u2';
-        viaStart.chromeLocal._syncResetFor = 'u2';
-        viaStart.localStorageData._syncDeletedState = JSON.stringify({ shortcuts: { gone: 4242 }, bookmarks: {}, bookmarkFolders: {}, aiRails: {} });
-        await H.createPage(viaStart).context.initSync();
-        assert('the start completes it too', !viaStart.chromeLocal._syncResetFor && tombstonesOf(viaStart).shortcuts.gone === undefined);
-
-        // Interrupted before the data write: nothing changed, the switch can simply be tried again.
-        const early = H.createShared();
-        early.chromeLocal.shortcuts = [shortcut('mine')];
-        early.chromeLocal._syncOwnerUid = 'u1';
-        const earlyPage = H.createPage(early);
-        const realUnlocked = earlyPage.context.syncSetUnlocked;
-        earlyPage.context.syncSetUnlocked = async function (obj) { if (obj._syncResetFor) throw new Error('write failed'); return realUnlocked(obj); };
-        let earlyError = '';
-        try { await signInThrough(earlyPage, 'u2'); } catch (e) { earlyError = e.message; }
-        assert('a failed switch write changes nothing', earlyError === 'write failed' && early.chromeLocal._syncOwnerUid === 'u1' && early.chromeLocal.shortcuts.length === 1 && early.chromeLocal._syncResetFor === undefined);
-    }
-
     // --- The outbox carries the account (finding 5) ---
     {
         const add = H.createPage(H.createShared()).context.syncOutboxAdd;
@@ -535,27 +519,21 @@ function activeIds(list) {
         await H.createPage(legacy).context.drainSyncOutbox();
         assert('entries from an older version (no owner) apply as before', tombstonesOf(legacy).bookmarks.old === 5000);
 
-        // A deletion recorded for account 1, a drain that cannot be acknowledged: the switch is refused.
+        // A worker deletion that cannot be acknowledged yet: the sync stops before it uploads anything, so the
+        // deletion cannot come back from the remote.
         const shared = H.createShared();
         shared.chromeLocal.shortcuts = [shortcut('mine')];
         shared.chromeLocal._syncOwnerUid = 'u1';
         shared.chromeLocal._syncOutboxV1 = { seq: 1, owner: 'u1', keys: { bookmarks: 5000 }, tombstones: { bookmarks: { old: 5000 } } };
         shared.failSet = function (obj) { return obj._syncOutboxAckV1 !== undefined; };
         const page = H.createPage(shared, { realStorage: true });
-        assert('a drain that cannot be acknowledged refuses the switch', await refusedWith(signInThrough(page, 'u2')));
-        assert('and the deletion never reaches the second account', !wroteToU2(shared) && shared.chromeLocal._syncOwnerUid === 'u1' && shared.chromeLocal.shortcuts.length === 1);
-        // An entry arrives during the push (the worker saved a deletion) and cannot be acknowledged: the last check finds it.
-        const late = H.createShared();
-        late.chromeLocal.shortcuts = [shortcut('mine')];
-        late.chromeLocal._syncOwnerUid = 'u1';
-        const latePage = H.createPage(late, { realStorage: true });
-        latePage.context.markSyncDirty('shortcuts');
-        latePage.hooks.afterSet = function () {
-            latePage.hooks.afterSet = null;
-            late.chromeLocal._syncOutboxV1 = { seq: 1, owner: 'u1', keys: { bookmarks: 5000 }, tombstones: { bookmarks: { old: 5000 } } };
-            late.failSet = function (obj) { return obj._syncOutboxAckV1 !== undefined; };
-        };
-        assert('a worker entry that arrives during the push and cannot be acknowledged refuses the switch', await refusedWith(signInThrough(latePage, 'u2')) && late.chromeLocal._syncOwnerUid === 'u1');
+        page.context.markSyncDirty('shortcuts');
+        let error = '';
+        try { await page.context.fbSaveAll(); } catch (e) { error = e.message; }
+        assert('a drain that cannot be acknowledged stops the sync, nothing is uploaded', error !== '' && shared.remoteWrites.length === 0 && shared.localStorageData._syncState === 'error');
+        shared.failSet = null;
+        await page.context.fbSaveAll();
+        assert('and the next sync applies it', tombstonesOf(shared).bookmarks.old === 5000 && shared.chromeLocal._syncOutboxAckV1 === 1 && activeIds(shared.remoteByUid.u1.shortcuts) === 'mine');
     }
 
     // --- Dirty state and timers follow the account in every page (finding 6) ---
@@ -579,10 +557,11 @@ function activeIds(list) {
         third.context.scheduleAutoSync(10000);
         third.storageChanged({ _syncOwnerUid: { oldValue: 'u1', newValue: 'u2' } });
         assert('the owner key change resets the page state and timers', !third.context.isSyncDirty('customBg') && !third.hasTimeout(10000) && third.context.pendingChanges === false);
-        // The page that made the switch is not reset again by its own change event.
+        // The page that made the change is not reset again by its own change event.
+        await switching.context.adoptLocalSyncDataForSignedInAccount();
         switching.context.scheduleAutoSync(10000);
         switching.storageChanged({ _syncOwnerUid: { oldValue: 'u1', newValue: 'u2' } });
-        assert('the page that switched keeps its timers', switching.hasTimeout(10000));
+        assert('the page that gave the items to the account keeps its timers', switching.hasTimeout(10000));
         // Sign-out in another page.
         const signedOut = H.createPage(shared);
         signedOut.context.syncDirty.customBg = Date.now();
@@ -622,6 +601,32 @@ function activeIds(list) {
         assert('a move keeps legacy items without an id', reorder.chromeLocal.shortcuts.every(function (s) { return s.id === undefined; }));
     }
 
+
+    // --- An item from the first versions takes the synced fields of its remote counterpart (finding 6) ---
+    {
+        const shared = H.createShared();
+        shared.chromeLocal.shortcuts = [{ name: 'dup', url: 'https://dup.test/', orderKey: '1024', favicon: 'fav.png' }];
+        shared.remoteByUid.u1.shortcuts = [remoteShortcut('uuid-remote', { name: 'dup', url: 'https://dup.test/', orderKey: '3072', updatedAt: 5000, rev: 5000 })];
+        const page = H.createPage(shared);
+        page.context.markSyncDirty('shortcuts');
+        await page.context.fbSaveAll();
+        const item = shared.chromeLocal.shortcuts[0];
+        assert('the adopted item has the remote order, id and time', shared.chromeLocal.shortcuts.length === 1 && item.id === 'uuid-remote' && item.orderKey === '3072' && item.updatedAt === 5000);
+        assert('the remote order is not set back to the old local one', shared.remoteByUid.u1.shortcuts.filter(function (d) { return d.id === 'uuid-remote'; })[0].orderKey === '3072');
+        assert('local-only fields stay', item.favicon === 'fav.png');
+    }
+
+    // --- Saved ids are announced to the page that saved them (finding 10) ---
+    {
+        const shared = H.createShared();
+        shared.chromeLocal.shortcuts = [{ name: 'dup', url: 'https://dup.test/', orderKey: '1024' }];
+        shared.remoteByUid.u1.shortcuts = [remoteShortcut('uuid-remote', { name: 'dup', url: 'https://dup.test/', orderKey: '1024', updatedAt: 5000, rev: 5000 })];
+        const page = H.createPage(shared);
+        page.context.markSyncDirty('shortcuts');
+        await page.context.fbSaveAll();
+        const events = page.dispatched.filter(function (e) { return e.type === 'syncdataloaded'; });
+        assert('the id that was saved is announced, even when the merge itself changed nothing', events.length > 0 && events.some(function (e) { return e.detail.structuralKeys.indexOf('shortcuts') !== -1; }));
+    }
 
     console.log('sync-isolation tests passed');
 })().catch(function (error) {

@@ -56,7 +56,9 @@ function createFirestore() {
                 if (!docs[path]) return reply(404, { error: { code: 404, status: 'NOT_FOUND' } });
                 return reply(200, { name: 'projects/my-browser-tab/databases/(default)/documents/' + path, fields: docs[path].fields, updateTime: docs[path].updateTime });
             }
-            if (fs.onPatch) await fs.onPatch(path, query);
+            // onPatch may change the stored documents, and may return { status, body } to answer with that.
+            const forced = fs.onPatch ? await fs.onPatch(path, query) : undefined;
+            if (forced && forced.status) return reply(forced.status, forced.body);
             const existing = docs[path];
             if (query['currentDocument.updateTime'] !== undefined) {
                 if (!existing) return reply(404, { error: { code: 404, status: 'NOT_FOUND', message: 'No document to update' } });
@@ -530,6 +532,66 @@ function remoteName(page, firestore, path) {
         noisy = false;
         await page2.runTimeout(5000);
         assert('the scheduled retry uploads it', remoteName(page2, fire2, 'users/u1/shortcuts/a') === 'mine' && !page2.context.isSyncDirty('shortcuts') && shared2.localStorageData._syncState === 'synced');
+    }
+
+    // --- Only a verified "already exists" counts as a migration conflict (finding 8) ---
+    {
+        const legacy = { shortcuts: [{ name: 'one', url: 'https://one.test/' }] };
+        // A 409 that is not ALREADY_EXISTS and no document there: an error, the marker is not written.
+        const shared = H.createShared();
+        const fire = createFirestore();
+        const page = createRemotePage(shared, fire);
+        page.seed('users/u1/data/main', legacy);
+        fire.onPatch = async function (path) {
+            if (/\/shortcuts\//.test(path)) return { status: 409, body: { error: { code: 409, status: 'ABORTED', message: 'too much contention' } } };
+        };
+        let error = '';
+        try { await page.context.fbSaveAll(); } catch (e) { error = e.message; }
+        assert('a refused create that is not "already exists" ends the migration with an error', error !== '' && !fire.docs['users/u1/meta/sync'] && fire.collection('users/u1/shortcuts').length === 0);
+        assert('a 404 does not count either', await (async function () {
+            const s2 = H.createShared();
+            const f2 = createFirestore();
+            const p2 = createRemotePage(s2, f2);
+            p2.seed('users/u1/data/main', legacy);
+            f2.onPatch = async function (path) { if (/\/shortcuts\//.test(path)) return { status: 404, body: { error: { code: 404, status: 'NOT_FOUND' } } }; };
+            try { await p2.context.fbSaveAll(); } catch (e) {}
+            return !f2.docs['users/u1/meta/sync'];
+        })());
+        // The same answer, but a read shows the document is there: that is a conflict, the migration goes on.
+        const shared3 = H.createShared();
+        const fire3 = createFirestore();
+        const page3 = createRemotePage(shared3, fire3);
+        page3.seed('users/u1/data/main', legacy);
+        fire3.onPatch = async function (path) {
+            if (/\/shortcuts\//.test(path) && !fire3.collection('users/u1/shortcuts').length) {
+                page3.seed(path, Object.assign(remoteShortcut(path.split('/').pop(), { name: 'one', url: 'https://one.test/' }), { id: path.split('/').pop() }));
+                return { status: 409, body: { error: { code: 409, status: 'ABORTED' } } };
+            }
+        };
+        await page3.context.fbSaveAll();
+        assert('a document that a read confirms is a conflict, and the migration finishes', fire3.docs['users/u1/meta/sync'] && shared3.localStorageData._syncState === 'synced');
+    }
+
+    // --- A settings-only conflict still schedules a retry (finding 9) ---
+    {
+        const shared = H.createShared();
+        const fire = createFirestore();
+        const page = createRemotePage(shared, fire);
+        seedMeta(page);
+        // Nothing is dirty. The background on this computer differs from the one on the remote, whose time is not usable.
+        shared.chromeLocal.customBg = 'bg-local';
+        page.seed('users/u1/settings/main', { customBg: 'bg-remote' });
+        fire.onPatch = async function (path) {
+            if (path === 'users/u1/settings/main') fire.put(path, page.context.map({ customBg: 'bg-remote-' + fire.requests.length }));
+        };
+        assert('nothing is dirty before the push', !page.context.isSyncDirty('customBg') && !page.context.isSyncDirty('shortcuts'));
+        const result = await page.context.fbSaveAll();
+        assert('three refused rounds on the settings only are incomplete', result === 'incomplete' && fire.patches().filter(function (r) { return r.path === 'users/u1/settings/main'; }).length === 3);
+        assert('and a retry is scheduled although no collection is dirty', page.hasTimeout(5000));
+        fire.onPatch = null;
+        const before = fire.requests.length;
+        await page.runTimeout(5000);
+        assert('the retry runs the sync again', fire.requests.length > before);
     }
 
     console.log('sync-preconditions tests passed');
