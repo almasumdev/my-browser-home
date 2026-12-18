@@ -96,26 +96,21 @@ r = c.pickRegionInk(fill([0, 0, 0], 50).concat(fill([255, 255, 255], 50)));
 assert('when nothing reaches 4.5:1 it is white with the strongest veil', r.ink === 'light' && r.veil === 0.55);
 assert('the search glass follows the photo', c.pickGlassInk([20, 30, 40]) === 'light' && c.pickGlassInk([230, 230, 230]) === 'dark');
 
-// ---- pickPrimaryTile ----
+// ---- tileCandidate: the tile glass for a given tone ----
 const row = (rgb) => fill(rgb, 11);
-let t = c.pickPrimaryTile(row([22, 32, 50]), 0.015, []);
+let t = c.tileCandidate(row([22, 32, 50]), 'dark', []);
 assert('no photo (navy) gives dark glass at 50%', t.tone === 'dark' && t.alpha === 0.5);
 assert('one tile colour per place in the row', t.cols.length === 11 && t.valid === true);
-t = c.pickPrimaryTile(row([240, 240, 240]), 0.85, []);
-assert('a bright row with no logos gets light glass at 55%', t.tone === 'light' && t.alpha === 0.55);
-t = c.pickPrimaryTile(row([240, 240, 240]), 0.85, [WHITE_GLYPH, WHITE_GLYPH, DARK_GLYPH]);
-assert('fewest plates wins over the photo', t.tone === 'dark' && t.plates === 1);
-t = c.pickPrimaryTile(row([240, 240, 240]), 0.85, [WHITE_SQUARE, DARK_SQUARE]);
-assert('a tie on plates and rings goes to the glass that matches the photo', t.tone === 'light' && t.plates === 0 && t.rings === 1);
-t = c.pickPrimaryTile(row([60, 60, 60]), 0.04, [WHITE_GLYPH]);
-assert('a dark row with white logos stays dark', t.tone === 'dark' && t.plates === 0);
+t = c.tileCandidate(row([240, 240, 240]), 'light', []);
+assert('a bright row gets light glass at 55%', t.tone === 'light' && t.alpha === 0.55);
+t = c.tileCandidate(row([240, 240, 240]), 'light', [WHITE_GLYPH, WHITE_GLYPH, DARK_GLYPH]);
+assert('icons are only counted, the tone stays', t.tone === 'light' && t.plates === 2);
 const uneven = fill([0, 0, 0], 6).concat(fill([255, 255, 255], 5));
-t = c.pickPrimaryTile(uneven, 0.4, []);
-assert('an uneven row raises the alpha until the tiles look alike', t.alpha > c.TILE_GLASS[t.tone].amin && c.tileRowFits(t.cols, t.tone));
+t = c.tileCandidate(uneven, 'dark', []);
+assert('an uneven row raises the alpha until the tiles look alike', t.alpha > c.TILE_GLASS.dark.amin && c.tileRowFits(t.cols, 'dark'));
 assert('the alpha never passes .90', t.alpha <= 0.9);
-t = c.pickPrimaryTile([], 0, []);
+t = c.tileCandidate([], 'dark', []);
 assert('an empty row still gives a tile', t.tone === 'dark' && t.cols.length === 1);
-
 
 // ---- own background on the icon's own box (padded icons, round icons, photos) ----
 const inCircle = (x, y, cx, cy, r) => (x + 0.5 - cx) ** 2 + (y + 0.5 - cy) ** 2 <= r * r;
@@ -183,32 +178,35 @@ b = c.barCandidate(band([120, 130, 140]), 'dark');
 assert('over a mid tone the bar keeps its token alpha', b.valid && b.alpha === 0.58);
 assert('the bar colour follows tokens.css', c.barGlassColor([100, 100, 100], 'dark').map(Math.round).join() === '40,44,51');
 
-// ---- pickPageTone: one tone for the bar and the tiles ----
+// ---- pickPageTone: the given tone on both surfaces, icons never change it ----
 const SKY = band([214, 224, 236]);      // bright top band (valley at dawn)
 const FOREST = row([28, 36, 30]);       // dark forest behind the row
-let pt = c.pickPageTone({ under: FOREST, rowLum: 0.02, tileIcons: [], barPixels: SKY, barIcons: [] });
-assert('bright top and dark row: one tone for both, from the row', pt.tone === 'dark' && pt.tile.tone === 'dark' && pt.bar.tone === 'dark');
-assert('the dark bar over the bright sky is valid', pt.bar.valid && pt.valid);
-pt = c.pickPageTone({ under: row([180, 180, 180]), rowLum: 0.02, tileIcons: [], barPixels: SKY, barIcons: [DARK_GLYPH, DARK_GLYPH] });
-assert('bar chip icons count toward the plates', pt.tone === 'light' && pt.plates === 0);
-pt = c.pickPageTone({ under: row([180, 180, 180]), rowLum: 0.5, tileIcons: [WHITE_GLYPH], barPixels: SKY, barIcons: [] });
-assert('row icons count too', pt.tone === 'dark');
-pt = c.pickPageTone({ under: row([180, 180, 180]), rowLum: 0.5, tileIcons: [], barPixels: SKY, barIcons: [] });
-assert('a tie goes to the row photo luminance', pt.tone === 'light');
-pt = c.pickPageTone({ under: row([22, 32, 50]), rowLum: 0.5, tileIcons: [DARK_GLYPH], barPixels: band([15, 23, 42]), barIcons: [], tone: 'dark' });
-assert('no photo: one dark tone, whatever the icons', pt.tone === 'dark' && pt.bar.tone === 'dark' && pt.tile.tone === 'dark');
-assert('pickPrimaryTile still agrees with the row half', c.pickPrimaryTile(FOREST, 0.02, []).tone === c.pickPageTone({ under: FOREST, rowLum: 0.02, barPixels: band([20, 20, 20]) }).tile.tone);
+let pt = c.pickPageTone({ tone: 'dark', under: FOREST, tileIcons: [], barPixels: SKY, barIcons: [] });
+assert('the bar and the tiles take the given tone', pt.tone === 'dark' && pt.tile.tone === 'dark' && pt.bar.tone === 'dark');
+assert('the dark bar over a bright sky is made valid by its alpha', pt.bar.valid && pt.valid);
+pt = c.pickPageTone({ tone: 'light', under: row([180, 180, 180]), tileIcons: [WHITE_GLYPH, WHITE_GLYPH], barPixels: SKY, barIcons: [WHITE_GLYPH] });
+assert('icons that need plates do not change the tone', pt.tone === 'light' && pt.plates === 3);
+assert('no tone given is dark', c.pickPageTone({ under: FOREST, barPixels: SKY }).tone === 'dark');
 assert('the cache keeps a stronger bar alpha', c.sanitizeReadableTones({ clock: 'light', search: 'light', grid: 'light', clockVeil: 0, gridVeil: 0, tile: 'dark', tileA: 0.5, barA: 0.7 }).barA === 0.7);
 
-// ---- the page tone estimated from the photo alone (side panel, before the new tab measured it) ----
+// ---- photoPageTone: the page tone from the photo alone ----
 function photo(fn) {
   const w = 64, h = 40, d = new Uint8ClampedArray(w * h * 4);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) d.set(fn(x, y).concat(255), (y * w + x) * 4);
   return d;
 }
-assert('bright sky over a dark row is estimated dark, from the row', c.estimatePageTone(photo((x, y) => (y < 12 ? [214, 224, 236] : [28, 36, 30])), 64, 40) === 'dark');
-assert('a bright photo is estimated light', c.estimatePageTone(photo(() => [235, 232, 228]), 64, 40) === 'light');
-assert('a dark top over a bright row is estimated light', c.estimatePageTone(photo((x, y) => (y < 12 ? [20, 20, 24] : [235, 232, 228])), 64, 40) === 'light');
+const toneOf = (fn) => c.photoPageTone(photo(fn), 64, 40);
+assert('a bright photo is light', toneOf(() => [235, 232, 228]).tone === 'light');
+assert('a dark photo is dark', toneOf(() => [24, 22, 30]).tone === 'dark');
+assert('a mid-dark photo is dark', toneOf(() => [95, 95, 95]).tone === 'dark');
+assert('a mid-bright photo is light', toneOf(() => [150, 150, 150]).tone === 'light');
+assert('a mid-bright bar band over a dark row is dark: the row weighs more', toneOf((x, y) => (y < 4 ? [150, 150, 150] : [28, 36, 30])).tone === 'dark');
+assert('a dark top over a bright row is light', toneOf((x, y) => (y < 4 ? [20, 20, 24] : [235, 232, 228])).tone === 'light');
+const g = Math.round(255 * Math.pow(c.PHOTO_TONE_LIGHT_FROM, 1 / 2.2));
+const near = toneOf(() => [g, g, g]);
+assert('near the line it is in the dead band and still picks one tone', near.dead === true && (near.tone === 'light' || near.tone === 'dark'));
+assert('the same photo always gives the same tone', toneOf(() => [g, g, g]).tone === near.tone);
+assert('icons are not an input', c.photoPageTone.length === 3);
 
 // ---- labels: the worst label decides, not the pooled row ----
 const LIGHT_BG = [236, 230, 226], DARK_PATCH = [52, 34, 28];

@@ -174,7 +174,7 @@ function panelStartOpenState() {
 /* ===== Backdrop and glass ===== */
 
 // Draws the blurred photo behind the panel and takes the page tone, the same one the new tab's bar and
-// shortcut tiles use (getThemeTone: measured by the new tab, else estimated from the photo). entry is a
+// shortcut tiles use (getThemeTone: from the photo alone, the same function and bytes). entry is a
 // themeCache entry, or null for the plain fallback (dark).
 var panelBackdropEntry = null;
 function applyPanelBackdrop(entry) {
@@ -226,11 +226,6 @@ chrome.storage.onChanged.addListener(function (changes, areaName) {
   } else if (areaName === "local") {
     panelOnThemeChanged(changes);
   }
-});
-
-// The new tab measured a photo (its tone map in localStorage changed): follow it.
-window.addEventListener("storage", function (e) {
-  if (e.key === THEME_TONES_KEY || e.key === null) panelApplyTone();
 });
 
 panelThemeReady = preloadCache().then(function () {

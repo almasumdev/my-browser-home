@@ -42,8 +42,8 @@
 
   // The text and tile tones measured for this photo last time (same shape as sanitizeReadableTones in
   // theme-core.js), or null. Without them the page starts with white text and dark tiles.
-  // tile is the one tone of the page: the bar glass follows it too. barA is the bar glass alpha when it
-  // had to be stronger than its token.
+  // tile is the tone the tiles were drawn in and tileA their alpha; barA is the bar glass alpha when it
+  // had to be stronger than its token. The page tone itself is entry.glass (from the photo alone).
   function parseBootTones(t) {
     if (!t || typeof t !== "object") return null;
     function ink(v) { return v === "light" || v === "dark"; }
@@ -58,14 +58,19 @@
     return out;
   }
 
-  // The glass of the bar, menus and dialogs: the page tone when one was measured, else the stored glass.
+  // The one page tone (bar, tiles, search, menus, dialogs): entry.glass, written by theme-core.js from
+  // the photo alone (getThemeTone), so it matches the side panel. tones is kept for the shape of the API.
   function bootGlass(entry, tones) {
-    return tones && tones.tile ? tones.tile : entry.glass;
+    return entry.glass;
   }
 
   function applyToBody(body, entry) {
     var tones = parseBootTones(entry.tones);
-    body.setAttribute("data-glass", bootGlass(entry, tones));
+    var glass = bootGlass(entry, tones);
+    body.setAttribute("data-glass", glass);
+    // The tiles always take the page tone; their alpha only when it was measured for that same tone.
+    body.setAttribute("data-tile", glass);
+    if (tones && tones.tile !== glass) { delete tones.tile; delete tones.tileA; delete tones.barA; }
     if (!tones) return;
     body.setAttribute("data-clock-ink", tones.clock);
     body.setAttribute("data-search-ink", tones.search);
@@ -76,7 +81,6 @@
       if (tones.tile) body.style.setProperty("--tile-a", String(tones.tileA));
       if (tones.barA) body.style.setProperty("--bar-a-" + tones.tile, String(tones.barA));
     }
-    if (tones.tile) body.setAttribute("data-tile", tones.tile);
   }
 
   function boot() {
@@ -98,7 +102,7 @@
     (document.head || document.documentElement).appendChild(style);
     var tones = parseBootTones(entry.tones);
     window.themeBootApplied = { url: entry.url, dataUrl: entry.dataUrl, glass: bootGlass(entry, tones), brightness: bootBrightness(entry),
-      tone: tones && tones.tile ? tones.tile : null };
+      tone: entry.glass };
 
     if (document.body) {
       applyToBody(document.body, entry);

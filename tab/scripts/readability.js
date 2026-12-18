@@ -4,7 +4,8 @@
 //   --clock-veil, --grid-veil                          a soft blurred veil behind that text, 0 to .55
 //   data-tile, --tile-a                                the one glass every shortcut tile uses (layer one)
 //   data-glass, --bar-a-dark / --bar-a-light           the bar glass, always the same tone as the tiles
-// The page has one tone: pickPageTone tries light and dark on the bar and on the tiles together.
+// The page has one tone, from the photo alone (photoPageTone in theme-core.js, set as data-glass by
+// theme.js and theme-boot.js). Here the tiles and the bar get the alpha that keeps that tone clear.
 // Per icon, on the shortcut tiles and the bar chips, it adds a plate or a thin ring only when the logo
 // would fade into its tile (layer two, data-layer on the icon's box). A logo that is a square with sharp
 // corners is clipped to a soft corner (data-corner="soft" on its box, clip-path on the img).
@@ -69,9 +70,16 @@ function readApplyGlass(tone, bar) {
   });
 }
 
-// The page tone readability.js has picked (or the one the first paint used), or null before either.
+// The page tone readability.js has applied (or the one the first paint used), or null before either.
 function readabilityTone() {
   return readState.tone;
+}
+
+// The tone to draw: dark without a photo or when it failed, else the photo's tone on <body>.
+function readPageTone() {
+  var m = readState.measure;
+  if (m && m.forceTone) return m.forceTone;
+  return document.body.dataset.glass === "light" ? "light" : "dark";
 }
 
 // The theme url of the shown photo, when it is the saved one (not a preview), for the first-paint cache.
@@ -118,10 +126,17 @@ function readabilitySetPhoto(url) {
   img.src = url;
 }
 
-// The bar glass changed (light or dark): only the bar chips need their layer again. Before the first
-// measurement (theme.js fell back without a photo) it measures the page as it is.
+// The page tone changed (theme.js): the tiles and the bar take it, with their alpha worked out again.
+// Before the first measurement (theme.js fell back without a photo) it measures the page as it is.
 function readabilityGlassChanged() {
-  if (readState.measure) readApplyLayers();
+  if (readState.measure) {
+    if (readState.tone !== readPageTone()) {
+      readState.tileKey = null;
+      readPickTone();
+    } else {
+      readApplyLayers();
+    }
+  }
   else if (!readState.timer && !(readState.photo && !readState.image && !readState.failed)) readSchedule(0);
 }
 
@@ -339,7 +354,7 @@ function readMeasure() {
   } catch (e) {
     tones = Object.assign({}, READ_TONES_FAILED);
     var fail = TILE_GLASS.dark;
-    m = { under: [], rowLum: 0, bar: [64, 64, 64], barPx: [[64, 64, 64]], failed: true,
+    m = { under: [], rowLum: 0, bar: [64, 64, 64], barPx: [[64, 64, 64]], failed: true, forceTone: "dark",
       fixed: { tone: "dark",
         tile: { tone: "dark", alpha: READ_TONES_FAILED.tileA, cols: [roundRgb(tileGlassColor([96, 96, 96], "dark", READ_TONES_FAILED.tileA))], tint: fail.tint, br: fail.br },
         bar: barCandidate([[64, 64, 64]], "dark") } };
@@ -409,8 +424,8 @@ function readPickTone() {
     readState.layerTimer = setTimeout(readPickTone, 200);
     return;
   }
-  var pick = m.fixed || pickPageTone({ under: m.under, rowLum: m.rowLum, tileIcons: tileIcons,
-    barPixels: m.barPx, barIcons: barIcons, tone: m.forceTone });
+  var pick = m.fixed || pickPageTone({ under: m.under, tileIcons: tileIcons,
+    barPixels: m.barPx, barIcons: barIcons, tone: readPageTone() });
   readState.tile = pick.tile;
   readState.bar = pick.bar;
   readState.tone = pick.tone;

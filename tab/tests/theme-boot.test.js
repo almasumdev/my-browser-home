@@ -66,7 +66,7 @@ assert('the old text classes are gone', r.body.classes.size === 0);
 
 r = runBoot(fakeStorage({ themeBoot: JSON.stringify({ v: 1, url: URL_A, glass: 'dark', brightness: 40, dataUrl: PHOTO }), customBg: JSON.stringify(URL_A) }), true);
 assert('body already there is handled at once', r.body.attrs['data-glass'] === 'dark');
-assert('no cached tones leaves the defaults', r.body.attrs['data-clock-ink'] === undefined && r.body.attrs['data-tile'] === undefined && Object.keys(r.body.vars).length === 0);
+assert('no cached tones leaves the defaults, tiles in the page tone', r.body.attrs['data-clock-ink'] === undefined && r.body.attrs['data-tile'] === 'dark' && Object.keys(r.body.vars).length === 0);
 
 for (const [label, tones] of [
   ['an unknown ink', Object.assign({}, TONES, { clock: 'blue' })],
@@ -77,13 +77,15 @@ for (const [label, tones] of [
   assert('ignores tones with ' + label, r.body.attrs['data-glass'] === 'dark' && r.body.attrs['data-clock-ink'] === undefined);
 }
 r = runBoot(fakeStorage({ themeBoot: JSON.stringify({ v: 1, url: URL_A, glass: 'dark', dataUrl: PHOTO, tones: Object.assign({}, TONES, { tileA: 2 }) }), customBg: JSON.stringify(URL_A) }), true);
-assert('a bad tile keeps the text tones', r.body.attrs['data-clock-ink'] === 'dark' && r.body.attrs['data-tile'] === undefined);
+assert('a bad tile keeps the text tones', r.body.attrs['data-clock-ink'] === 'dark' && r.body.attrs['data-tile'] === 'dark' && r.body.vars['--tile-a'] === undefined);
 
-// One tone for the page: the cached tile tone wins over the photo-only glass, so the bar and the tiles match.
+// One tone for the page, from the photo (entry.glass): the tiles follow it; tile alpha from another tone is dropped.
 r = runBoot(fakeStorage({ themeBoot: JSON.stringify({ v: 1, url: URL_A, glass: 'light', dataUrl: PHOTO, tones: Object.assign({}, TONES, { tile: 'dark', tileA: 0.5, barA: 0.7 }) }), customBg: JSON.stringify(URL_A) }), true);
-assert('the bar glass follows the cached page tone', r.body.attrs['data-glass'] === 'dark' && r.body.attrs['data-tile'] === 'dark');
-assert('the page tone is exposed for readability.js', r.window.themeBootApplied.tone === 'dark' && r.window.themeBootApplied.glass === 'dark');
-assert('a stronger bar alpha is painted at once', r.body.vars['--bar-a-dark'] === '0.7');
+assert('the bar and the tiles take the photo tone', r.body.attrs['data-glass'] === 'light' && r.body.attrs['data-tile'] === 'light');
+assert('the page tone is exposed for readability.js', r.window.themeBootApplied.tone === 'light' && r.window.themeBootApplied.glass === 'light');
+assert('alphas measured for the other tone are not used', r.body.vars['--tile-a'] === undefined && r.body.vars['--bar-a-dark'] === undefined && r.body.attrs['data-clock-ink'] === 'dark');
+r = runBoot(fakeStorage({ themeBoot: JSON.stringify({ v: 1, url: URL_A, glass: 'dark', dataUrl: PHOTO, tones: Object.assign({}, TONES, { tile: 'dark', tileA: 0.5, barA: 0.7 }) }), customBg: JSON.stringify(URL_A) }), true);
+assert('a stronger bar alpha for the same tone is painted at once', r.body.vars['--bar-a-dark'] === '0.7' && r.body.vars['--tile-a'] === '0.5');
 
 r = runBoot(fakeStorage({ themeBoot: good, customBg: JSON.stringify(URL_B) }), false);
 assert('entry for another theme is ignored', r.styles.length === 0 && !r.window.themeBootApplied);
@@ -122,7 +124,9 @@ function makeCore(opts) {
     createElement: () => {
       const canvas = {
         width: 0, height: 0,
-        getContext: () => ({ drawImage: () => draws.push([canvas.width, canvas.height]) }),
+        // The 64 x 40 photo analysis (the page tone) is not a first-paint draw.
+        getContext: () => ({ drawImage: () => { if (canvas.width !== 64 || canvas.height !== 40) draws.push([canvas.width, canvas.height]); },
+          getImageData: opts.pixels ? () => ({ data: opts.pixels }) : undefined }),
         toDataURL: (type, q) => 'data:image/jpeg;base64,' + 'A'.repeat(opts.encoded(canvas.width, q))
       };
       return canvas;
@@ -138,6 +142,7 @@ function makeCore(opts) {
     setTimeout, clearTimeout
   };
   vm.createContext(context);
+  vm.runInContext(fs.readFileSync('tab/favicon-core.js', 'utf8'), context);
   vm.runInContext(fs.readFileSync('tab/theme-core.js', 'utf8'), context);
   return { context, ls, draws };
 }
@@ -195,22 +200,34 @@ function makeCore(opts) {
   assert('sanitize drops a bad tile only', JSON.stringify(c.context.sanitizeReadableTones(Object.assign({}, TONES, { tile: 'x' }))) ===
     JSON.stringify({ clock: 'dark', search: 'dark', grid: 'light', clockVeil: 0, gridVeil: 0.15 }));
 
-  // One page tone for the new tab and the side panel.
+  // One page tone, from the photo alone, for the new tab and the side panel.
   c = makeCore({ width: 1920, height: 1080, encoded: () => 1 });
-  const entryA = { url: URL_A, dataUrl: small, glass: 'light', tone: 'dark' };
+  const V = c.context.PHOTO_TONE_VERSION;
+  const entryA = { url: URL_A, dataUrl: small, glass: 'light', tone: 'dark', toneV: V };
   assert('no photo is dark', c.context.getThemeTone(null) === 'dark');
-  assert('the estimate wins over the top-band glass', c.context.getThemeTone(entryA) === 'dark');
-  assert('an old entry falls back to its glass', c.context.getThemeTone({ url: URL_B, glass: 'light' }) === 'light');
-  assert('the cache keeps a valid estimate only', c.context.sanitizeThemeCacheEntry(entryA).tone === 'dark' && c.context.sanitizeThemeCacheEntry(Object.assign({}, entryA, { tone: 'x' })).tone === undefined);
-  c.context.rememberThemeTones(URL_A, Object.assign({}, TONES, { tile: 'light' }));
-  assert('the measured tone is shared per photo', JSON.parse(c.ls.data.themePageTones)[URL_A] === 'light');
-  assert('the measured tone wins over the estimate', c.context.getThemeTone(entryA) === 'light' && c.context.getThemeTone({ url: URL_B, tone: 'dark' }) === 'dark');
-  for (let i = 0; i < 45; i++) c.context.rememberMeasuredPageTone('https://example.test/' + i, 'dark');
-  const map = JSON.parse(c.ls.data.themePageTones);
-  assert('the shared map keeps the newest 40', Object.keys(map).length === 40 && map['https://example.test/44'] === 'dark' && !(URL_A in map));
+  assert('the photo tone wins over the old top-band glass', c.context.getThemeTone(entryA) === 'dark');
+  assert('an entry without a tone falls back to its glass for the moment', c.context.getThemeTone({ url: URL_B, glass: 'light' }) === 'light');
+  assert('a tone from an older rule is dropped', c.context.sanitizeThemeCacheEntry(Object.assign({}, entryA, { toneV: 1 })).tone === undefined &&
+    c.context.sanitizeThemeCacheEntry(entryA).tone === 'dark' && c.context.sanitizeThemeCacheEntry(Object.assign({}, entryA, { tone: 'x' })).tone === undefined);
+  assert('measured tiles never change the page tone', (c.context.rememberThemeTones(URL_A, Object.assign({}, TONES, { tile: 'light' })), c.context.getThemeTone(entryA) === 'dark'));
   vm.runInContext('cachedTheme = ' + JSON.stringify(entryA) + ';', c.context);
   await c.context.writeThemeBootCache(URL_A);
-  assert('the first-paint glass is the page tone', JSON.parse(c.ls.data.themeBoot).glass === 'dark');
+  assert('the first-paint glass is the photo tone', JSON.parse(c.ls.data.themeBoot).glass === 'dark');
+
+  // The new tab and the side panel: two pages, the same saved photo, the same function.
+  const W = 64, H = 40, px = new Uint8ClampedArray(W * H * 4);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) px.set(y < 4 ? [210, 220, 235, 255] : [40 + x, 45, 50 + y, 255], (y * W + x) * 4);
+  const pages = ['tab', 'panel'].map(() => makeCore({ width: 1920, height: 1080, encoded: () => 1, pixels: px }));
+  const old = { url: URL_B, dataUrl: small, glass: 'light', brightness: 120 };
+  const tones = [];
+  for (const pg of pages) {
+    vm.runInContext('cachedTheme = ' + JSON.stringify(old) + ';', pg.context);
+    await pg.context.ensureThemeTone(pg.context.cachedTheme);
+    tones.push(pg.context.getThemeTone(old));
+  }
+  const direct = pages[0].context.photoPageTone(px, W, H).tone;
+  assert('the new tab and the panel get the same tone for the same photo', tones[0] === tones[1] && tones[0] === direct);
+  assert('that tone is saved with the entry, so later reads agree too', pages[0].context.cachedTheme.tone === direct && pages[0].context.cachedTheme.toneV === V);
 
   console.log('All theme boot tests passed');
 })().catch((e) => { console.error(e); process.exit(1); });

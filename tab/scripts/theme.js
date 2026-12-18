@@ -39,13 +39,11 @@ function clearBodyBackground() {
   tellReadabilityPhoto(null);
 }
 
-// Sets the glass of the bar, menus and dialogs. The page has one tone: readability.js measures it (the
-// bar and the shortcut tiles together) and sets it, so once it has one, that one stays until it measures
-// the new photo. Before that, `glass` is the stored value for the photo; without it the glass follows
-// the brightness.
+// Sets the one page tone: the bar, the shortcut tiles, search, menus and dialogs (readability.js gives
+// the tiles and the bar their alpha for it). `glass` is the photo's tone (getThemeTone); without it the
+// glass follows the brightness.
 function applyThemeGlass(brightness, glass) {
-  var tone = typeof readabilityTone === "function" ? readabilityTone() : null;
-  document.body.dataset.glass = tone || ((glass === "light" || glass === "dark") ? glass : glassFromBrightness(brightness));
+  document.body.dataset.glass = (glass === "light" || glass === "dark") ? glass : glassFromBrightness(brightness);
   if (typeof readabilityGlassChanged === "function") readabilityGlassChanged();
 }
 
@@ -82,6 +80,10 @@ async function showThemePhoto(dataUrl, token) {
 
 async function applyCachedTheme(entry, token) {
   applyThemeGlass(entry.brightness, getThemeTone(entry));
+  // Saved before the photo tone existed: work it out once (it is saved, and every page then agrees).
+  ensureThemeTone(entry).then(function (changed) {
+    if (changed && token === themeApplyToken) applyThemeGlass(entry.brightness, getThemeTone(entry));
+  });
   await showThemePhoto(entry.dataUrl, token);
 }
 

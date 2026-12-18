@@ -46,11 +46,7 @@ var THEME_BOOT_STEPS = [[2560, 0.82], [2560, 0.7], [1920, 0.7], [1600, 0.6], [12
 var themeBootWriteToken = 0;
 // The last measured text and tile tones, { url, tones }, so a boot entry written later carries them.
 var themeBootTones = null;
-// The page tone the new tab measured per photo (light or dark), shared with the side panel through
-// localStorage (same origin, so the panel hears changes as a "storage" event). Small: one word per url.
-var THEME_TONES_KEY = "themePageTones";
-var THEME_TONES_MAX = 40;
-var themeToneEstimates = {};               // url -> estimated tone for old cache entries, this page only
+var themeToneEstimates = {};               // url -> photo tone for cache entries saved without one, this page only
 var cachedTheme = null;
 var cachedThemePreviews = {};
 var pendingThemePreviewRequests = {};
@@ -88,7 +84,8 @@ function sanitizeThemeCacheEntry(entry) {
     next.dataUrl = "";
   }
   if (next.glass !== "light" && next.glass !== "dark") delete next.glass;
-  if (next.tone !== "light" && next.tone !== "dark") delete next.tone;
+  // A tone from an older rule is dropped, so every page works it out again the same way.
+  if ((next.tone !== "light" && next.tone !== "dark") || next.toneV !== PHOTO_TONE_VERSION) { delete next.tone; delete next.toneV; }
   return next;
 }
 
@@ -207,62 +204,34 @@ function getThemeGlass(entry) {
   return "dark";
 }
 
-// ----- The one page tone (new tab bar, shortcut tiles, menus, dialogs and the side panel) -----
+// ----- The one page tone (new tab bar, shortcut tiles, search, menus, dialogs and the side panel) -----
+// It comes from the photo alone (photoPageTone), worked out once from the saved photo bytes, so the new
+// tab, its first paint and the side panel always agree. Icons never change it.
 
-function readMeasuredPageTones() {
-  try {
-    var map = JSON.parse(localStorage.getItem(THEME_TONES_KEY) || "null");
-    return map && typeof map === "object" && !Array.isArray(map) ? map : {};
-  } catch (e) {
-    return {};
-  }
-}
-
-// The tone the new tab measured for the photo at url, or "".
-function getMeasuredPageTone(url) {
-  if (!url) return "";
-  var t = readMeasuredPageTones()[url];
-  return t === "light" || t === "dark" ? t : "";
-}
-
-// Keeps the measured tone for url (the newest last, at most THEME_TONES_MAX). Quiet on any failure.
-function rememberMeasuredPageTone(url, tone) {
-  if (!url || (tone !== "light" && tone !== "dark")) return false;
-  var map = readMeasuredPageTones();
-  if (map[url] === tone) return true;
-  delete map[url];
-  map[url] = tone;
-  var keys = Object.keys(map);
-  for (var i = 0; i < keys.length - THEME_TONES_MAX; i++) delete map[keys[i]];
-  try {
-    localStorage.setItem(THEME_TONES_KEY, JSON.stringify(map));
-    return true;
-  } catch (e) {
-    return false;
-  }
-}
-
-// The page tone for a themeCache entry: what the new tab measured, else the estimate from the photo
-// (saved with the entry, or worked out on this page by ensureThemeTone), else the old top-band glass.
-// No entry (no photo): dark, like the new tab.
+// The page tone for a themeCache entry: the tone saved with it, else the one this page worked out from
+// the same photo (ensureThemeTone), else the old top-band glass for the moment that takes. No photo: dark.
 function getThemeTone(entry) {
   if (!entry) return "dark";
-  var measured = getMeasuredPageTone(entry.url);
-  if (measured) return measured;
-  if (entry.tone === "light" || entry.tone === "dark") return entry.tone;
+  if ((entry.tone === "light" || entry.tone === "dark") && entry.toneV === PHOTO_TONE_VERSION) return entry.tone;
   if (entry.url && themeToneEstimates[entry.url]) return themeToneEstimates[entry.url];
   return getThemeGlass(entry);
 }
 
-// For an entry saved before the estimate existed: works it out from the photo (in memory only, so
-// themeCache listeners are not woken). Resolves to true when getThemeTone(entry) may have changed.
+// For an entry saved without the current tone: works it out from its photo and saves it with the entry
+// (once), so every page reads the same value from then on. Resolves to true when getThemeTone(entry)
+// may have changed.
 async function ensureThemeTone(entry) {
-  if (!entry || !entry.url || !entry.dataUrl || getMeasuredPageTone(entry.url) ||
-      entry.tone === "light" || entry.tone === "dark" || themeToneEstimates[entry.url]) return false;
+  if (!entry || !entry.url || !entry.dataUrl) return false;
+  if ((entry.tone === "light" || entry.tone === "dark") && entry.toneV === PHOTO_TONE_VERSION) return false;
+  if (themeToneEstimates[entry.url]) return false;
   try {
     var result = analyzeImage(await loadImageFromUrl(entry.dataUrl));
     if (result.tone !== "light" && result.tone !== "dark") return false;
     themeToneEstimates[entry.url] = result.tone;
+    if (cachedTheme && cachedTheme.url === entry.url && cachedTheme.dataUrl === entry.dataUrl && cachedTheme.tone !== result.tone) {
+      cachedTheme = Object.assign({}, cachedTheme, { tone: result.tone, toneV: PHOTO_TONE_VERSION });
+      await setThemeStorageValue({ [THEME_CACHE_KEY]: cachedTheme });
+    }
     return true;
   } catch (e) {
     return false;
@@ -287,24 +256,34 @@ function pickGlass(canvas, brightness) {
   return glassFromBrightness(brightness);
 }
 
-// The page tone a photo gets before the new tab has measured it with its real layout and icons:
-// pickPageTone on the analysis canvas (the photo stretched to w x h), with the bar over the top 8% and
-// the shortcut row over 62% to 74% of the height, 20% to 80% of the width, in 8 tiles. No icons, so it
-// comes down to the tile and bar rules and the row's photo luminance. data is RGBA bytes.
-function estimatePageTone(data, w, h) {
-  function px(x, y) { var i = (y * w + x) * 4; return [data[i], data[i + 1], data[i + 2]]; }
-  var bar = [], band = [], under = [];
-  var barRows = Math.max(1, Math.round(h * 0.08));
-  for (var y = 0; y < barRows; y++) for (var x = 0; x < w; x++) bar.push(px(x, y));
-  var y0 = Math.floor(h * 0.62), y1 = Math.max(y0 + 1, Math.ceil(h * 0.74));
-  var x0 = Math.floor(w * 0.2), x1 = Math.max(x0 + 8, Math.ceil(w * 0.8));
-  for (var t = 0; t < 8; t++) {
-    var cx0 = x0 + Math.floor((x1 - x0) * t / 8), cx1 = x0 + Math.floor((x1 - x0) * (t + 1) / 8), tile = [];
-    for (var ty = y0; ty < y1 && ty < h; ty++) for (var tx = cx0; tx < cx1 && tx < w; tx++) { tile.push(px(tx, ty)); band.push(px(tx, ty)); }
-    if (tile.length) under.push(meanRgb(tile));
+// The page tone from the photo alone. data: RGBA bytes of the photo drawn (stretched) on the w x h
+// analysis canvas, which is itself a blur. The glass sits over two fixed bands of the photo: the top bar
+// over the top 10%, the shortcut row over 55% to 80% of the height and 15% to 85% of the width. Their mean
+// WCAG luminance, weighted toward the row (PHOTO_TONE_ROW_WEIGHT), decides: light glass from
+// PHOTO_TONE_LIGHT_FROM up. Within PHOTO_TONE_DEAD of that line, the glass that stands out more from
+// the photo wins (its colour at its lowest alpha against the photo, by contrast ratio).
+// Returns { tone, lum, barLum, rowLum, dead }.
+function photoPageTone(data, w, h) {
+  function lumAt(x, y) { var i = (y * w + x) * 4; return rgbLuminance([data[i], data[i + 1], data[i + 2]]); }
+  function rgbAt(x, y) { var i = (y * w + x) * 4; return [data[i], data[i + 1], data[i + 2]]; }
+  var barSum = 0, barN = 0, rowSum = 0, rowN = 0, mix = [];
+  var barRows = Math.max(1, Math.round(h * PHOTO_TONE_BAR_BAND));
+  for (var y = 0; y < barRows; y++) for (var x = 0; x < w; x++) { barSum += lumAt(x, y); barN++; mix.push(rgbAt(x, y)); }
+  var y0 = Math.floor(h * PHOTO_TONE_ROW_BAND[0]), y1 = Math.max(y0 + 1, Math.ceil(h * PHOTO_TONE_ROW_BAND[1]));
+  var x0 = Math.floor(w * PHOTO_TONE_ROW_SIDE), x1 = Math.max(x0 + 1, Math.ceil(w * (1 - PHOTO_TONE_ROW_SIDE)));
+  var rowPx = [];
+  for (var ry = y0; ry < y1 && ry < h; ry++) for (var rx = x0; rx < x1 && rx < w; rx++) { rowSum += lumAt(rx, ry); rowN++; rowPx.push(rgbAt(rx, ry)); }
+  var barLum = barN ? barSum / barN : 0, rowLum = rowN ? rowSum / rowN : 0;
+  var lum = barLum * (1 - PHOTO_TONE_ROW_WEIGHT) + rowLum * PHOTO_TONE_ROW_WEIGHT;
+  var tone = lum >= PHOTO_TONE_LIGHT_FROM ? "light" : "dark";
+  var dead = Math.abs(lum - PHOTO_TONE_LIGHT_FROM) < PHOTO_TONE_DEAD;
+  if (dead) {
+    var under = meanRgb(rowPx.length ? rowPx : mix);
+    var ul = rgbLuminance(under);
+    var standOut = function (t) { return luminanceContrast(rgbLuminance(tileGlassColor(under, t, TILE_GLASS[t].amin)), ul); };
+    tone = standOut("light") > standOut("dark") ? "light" : "dark";
   }
-  var rowLum = band.length ? lowPercentile(band.map(rgbLuminance), 0.5) : 0;
-  return pickPageTone({ under: under, rowLum: rowLum, barPixels: bar, tileIcons: [], barIcons: [] }).tone;
+  return { tone: tone, lum: lum, barLum: barLum, rowLum: rowLum, dead: dead };
 }
 
 // Measures a photo on a small canvas (64 x 40). Returns the whole-photo
@@ -324,7 +303,7 @@ function analyzeImage(img) {
   var brightness = total / (data.length / 4);
 
   var tone = "";
-  try { tone = estimatePageTone(data, canvas.width, canvas.height); } catch (e) {}
+  try { tone = photoPageTone(data, canvas.width, canvas.height).tone; } catch (e) {}
   return { brightness: brightness, glass: pickGlass(canvas, brightness), tone: tone, canvas: canvas };
 }
 
@@ -338,7 +317,8 @@ async function downloadAndCache(url) {
     var img = await loadImageFromUrl(objectUrl);
     var result = analyzeImage(img);
     var dataUrl = await blobToDataUrl(blob);
-    cachedTheme = sanitizeThemeCacheEntry({ url: url, dataUrl: dataUrl, brightness: result.brightness, glass: result.glass, tone: result.tone });
+    cachedTheme = sanitizeThemeCacheEntry({ url: url, dataUrl: dataUrl, brightness: result.brightness, glass: result.glass,
+      tone: result.tone, toneV: PHOTO_TONE_VERSION });
     cachedThemePreviews[url] = dataUrl;
     // Two writes: if the preview map ever outgrows the storage quota, the photo
     // itself must still be saved so it shows offline.
@@ -361,7 +341,7 @@ async function resolveThemeImage(url) {
       dataUrl: cachedTheme.dataUrl,
       brightness: cachedTheme.brightness,
       glass: getThemeGlass(cachedTheme),
-      tone: cachedTheme.tone
+      tone: getThemeTone(cachedTheme)
     };
   }
   return downloadAndCache(url);
@@ -430,6 +410,8 @@ async function writeThemeBootCache(url) {
   var token = ++themeBootWriteToken;
   try {
     if (!url || !cachedTheme || cachedTheme.url !== url || !cachedTheme.dataUrl) return false;
+    await ensureThemeTone(cachedTheme);
+    if (token !== themeBootWriteToken || !cachedTheme || cachedTheme.url !== url) return false;
     var glass = getThemeTone(cachedTheme);
     var existing = readThemeBootEntry();
     if (existing && existing.url === url && existing.dataUrl) {
@@ -527,7 +509,17 @@ var TILE_ALPHA_MAX = 0.90;
 var TILE_SPREAD_MAX = 1.25;                // brightest tile against darkest tile in the row
 var TILE_DARK_MAX_LUM = 0.06;              // a dark tile must be clearly dark
 var TILE_LIGHT_MIN_LUM = 0.65;             // a light tile must be clearly light
-var TILE_ROW_LIGHT_LUM = 0.19;             // on a tie: light glass when the photo behind the row is this bright
+
+// The page tone from the photo (photoPageTone). PHOTO_TONE_VERSION changes whenever the rule does, so
+// tones saved by an older rule are worked out again.
+var PHOTO_TONE_VERSION = 2;
+var PHOTO_TONE_BAR_BAND = 0.10;            // the top bar sits over the top 10% of the photo
+var PHOTO_TONE_ROW_BAND = [0.55, 0.80];    // the shortcut row, as a share of the photo's height
+var PHOTO_TONE_ROW_SIDE = 0.15;            // and 15% to 85% of its width
+var PHOTO_TONE_ROW_WEIGHT = 0.75;          // the row counts three times as much as the bar band
+var PHOTO_TONE_LIGHT_FROM = 0.15;          // weighted mean luminance from which the glass is light; on the
+                                           // 20 built-in photos the night and black ones stay under it
+var PHOTO_TONE_DEAD = 0.015;               // within this of the line, the glass that stands out more wins
 
 // The bar glass (tokens.css, --g-filter and --g-tint): the photo under the bar brightened or darkened,
 // then the tint at alpha a. ink2 is the bar's weaker ink (--t2), so when it reads, all of the bar does.
@@ -735,54 +727,25 @@ function barCandidate(barPixels, tone) {
     contrast: r.contrast, lum: r.lum, valid: r.ok };
 }
 
-// Sorts candidates: valid first, then the fewest plates, then the fewest rings, then the tone that
-// matches the photo behind the row (light from a median luminance of .19).
-function bestTone(cands, rowPhotoLum) {
-  var tones = ["dark", "light"].filter(function (t) { return cands[t].valid; });
-  if (!tones.length) tones = ["dark", "light"];
-  var natural = rowPhotoLum >= TILE_ROW_LIGHT_LUM ? "light" : "dark";
-  tones.sort(function (x, y) {
-    return cands[x].plates - cands[y].plates || cands[x].rings - cands[y].rings ||
-      (x === natural ? -1 : y === natural ? 1 : 0);
-  });
-  return tones[0];
-}
-
-// Layer one for the shortcut row on its own (the row's half of pickPageTone).
-// underColors: the blurred photo colour under every tile. rowPhotoLum: median luminance of the photo
-// behind the row. iconAnalyses: analyzeFaviconPixels results of the icons in the row.
-function pickPrimaryTile(underColors, rowPhotoLum, iconAnalyses) {
-  var cands = { dark: tileCandidate(underColors, "dark", iconAnalyses), light: tileCandidate(underColors, "light", iconAnalyses) };
-  return cands[bestTone(cands, rowPhotoLum)];
-}
-
-// One tone for the whole page: the top bar glass and the shortcut tile glass are both light or both dark.
-// p: { under, rowLum, tileIcons (the row), barPixels (the photo under the bar, blurred), barIcons (the
-// bar chips), tone (optional: force this tone, for the navy page) }.
-// Each tone is tried on both surfaces, each against its own backdrop: the tiles over the row, the bar
-// glass over the top band. It is valid when both meet their rules (an even, clearly dark or light row;
-// bar ink at 4.5:1). Plates and rings are counted over the row icons and the bar chip icons together.
-// Then the same order as the row: valid, fewest plates, fewest rings, the row's photo luminance.
+// Layer one for a given tone (the tone itself comes from the photo, photoPageTone): the tile glass over
+// the row and the bar glass over the top band, each at the lowest alpha that keeps it clearly light or
+// dark and even. Icons do not change the tone; plates and rings are only counted for the record.
+// p: { tone, under, tileIcons, barPixels, barIcons }. No tone given: dark.
 // Returns { tone, tile (a tileCandidate), bar (a barCandidate), plates, rings, valid }.
 function pickPageTone(p) {
   p = p || {};
-  var cands = {};
-  ["dark", "light"].forEach(function (tone) {
-    var tile = tileCandidate(p.under, tone, p.tileIcons);
-    var bar = barCandidate(p.barPixels, tone);
-    var barLayers = countIconLayers(p.barIcons, [bar.col]);
-    cands[tone] = { tone: tone, tile: tile, bar: bar,
-      plates: tile.plates + barLayers.plates, rings: tile.rings + barLayers.rings,
-      valid: tile.valid && bar.valid };
-  });
-  var tone = p.tone === "dark" || p.tone === "light" ? p.tone : bestTone(cands, p.rowLum || 0);
-  return cands[tone];
+  var tone = p.tone === "light" ? "light" : "dark";
+  var tile = tileCandidate(p.under, tone, p.tileIcons);
+  var bar = barCandidate(p.barPixels, tone);
+  var barLayers = countIconLayers(p.barIcons, [bar.col]);
+  return { tone: tone, tile: tile, bar: bar, plates: tile.plates + barLayers.plates, rings: tile.rings + barLayers.rings,
+    valid: tile.valid && bar.valid };
 }
 
 // ----- Measured tones in the first-paint cache -----
 // { clock, search, grid: "light" | "dark", clockVeil, gridVeil: 0 to .55, tile: "light" | "dark", tileA: .5 to .9,
 //   barA: .58 to .9 (only when the bar glass had to be stronger than its token) }.
-// tile is the one tone of the page: the bar glass (body data-glass) and the tiles both follow it.
+// tile is the one tone of the page (from the photo): the bar glass (body data-glass) and the tiles follow it.
 // theme-boot.js checks the same shape before it uses them.
 function sanitizeReadableTones(t) {
   if (!t || typeof t !== "object") return null;
@@ -804,7 +767,6 @@ function rememberThemeTones(url, tones) {
   var clean = sanitizeReadableTones(tones);
   if (!url || !clean) return false;
   themeBootTones = { url: url, tones: clean };
-  if (clean.tile) rememberMeasuredPageTone(url, clean.tile);
   var existing = readThemeBootEntry();
   if (!existing || existing.url !== url) return false;
   if (JSON.stringify(existing.tones || null) === JSON.stringify(clean)) return true;
