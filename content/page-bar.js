@@ -8,7 +8,8 @@
  * can define a custom element name first and read its shadow root through attachInternals()). It is docked:
  * while it shows, the page is pushed down by the bar's height (a top margin on <html>, and the fixed or sticky
  * elements pinned to the top moved down), so it never covers a site's own menu. See "The page moves down while
- * the bar shows" below. It never reads chrome.storage and never sees a bookmark url or
+ * the bar shows" below. On a site set to float, and on a page where the push clearly fails (see "How the push went"), the
+ * bar floats over the page instead and nothing of the page is touched. It never reads chrome.storage and never sees a bookmark url or
  * host: the service worker sends ids, names and icons, and opens a bookmark from its id.
  * The Google accounts popup is the one place account names and emails arrive (only when it opens, never
  * in Incognito). They are drawn as generated content like bookmark names, and a service is opened by
@@ -92,6 +93,7 @@
   var FIT_MAX = 60;           // at most this many elements get a shorter height
   var FIT_LOOK = 4000;        // at most this many elements are looked at, however wide the page
   var FIT_CHAIN = 400;        // the walk keeps at most this many elements (the chain the fit measures again and again)
+  var VERDICT_MS = 1600;      // the push is judged this long after it was made, and again this long after if it looked bad
   var HEADER_BAND = 64;       // a fixed element this far under the bar (a menu under a header that moved with the page) moves too
   var SCAN_SKIP = { SCRIPT: 1, STYLE: 1, LINK: 1, META: 1, NOSCRIPT: 1, TEMPLATE: 1, SVG: 1, IFRAME: 1, CANVAS: 1, IMG: 1, VIDEO: 1 };
   // Events that carry what is typed (InputEvent.data, the clipboard, a drag's text). A page's capture listeners
@@ -113,6 +115,8 @@
   var mode = "always";
   var siteName = "";
   var siteHidden = false;
+  var siteMode = "auto";      // "float" (the bar floats over this site), "push" (docked, kept) or "auto" (docked, floats by itself when the push fails)
+  var autoFloat = false;      // the push clearly failed on this page: it floats for the rest of the page's life. Not saved.
   var zoom = 1;
   var ez = 1;                 // 1 / page zoom: the bar's own zoom, so it keeps its size
   var model = null;
@@ -140,10 +144,13 @@
   // while anything of ours is on the page (also while it moves back). items: the elements moved, with what to put back.
   // cand: elements the class and style watch found pinned (merged into pinned at every look). skip: element -> { pos, hard, until },
   // the ones the page moves itself or fights us over. fitChain: the elements the fit looks at, kept until the page changes shape.
+  // float: the bar floats over the page and nothing of the page is touched (the bar's own host watch is the only thing that runs).
+  // enterAt, strikes, unmovable, verdictTimer: the look at how the push went (dockVerdict).
   var dock = {
     on: false, root: null, base: 0, push: 0, sp: "", mtSet: "", items: [], byEl: new Map(), pinned: [], cand: new Set(), scanTimer: 0, trailTimer: 0, transTimer: 0,
     anchorTimer: 0, anchorOn: false, settleAt: 0, lastScan: 0, lastRun: 0, fitAt: 0, fitFails: 0, fitChain: null, fitSet: null, rootFit: [],
-    skip: new Map(), rootFight: {}, rootBackoff: 0
+    skip: new Map(), rootFight: {}, rootBackoff: 0,
+    float: false, enterAt: 0, strikes: 0, unmovable: 0, verdictTimer: 0
   };
   var dockObs = null;         // sees a page write the style of a moved element (or of <html>) and puts ours back on top
   var attrObs = null;         // sees class and style change on any element of <body>: one that became fixed or sticky is moved too
@@ -672,6 +679,8 @@
       // Nothing is stored about a site visited in Incognito, so there is no "Hide on" there.
       var incognito = isIncognito();
       if (siteName && !incognito) items.push({ label: "Hide on " + siteName, onSelect: hideSite });
+      var placing = siteModeItems(incognito);
+      for (var pi = 0; pi < placing.length; pi++) items.push(placing[pi]);
       items.push({ label: "Turn off on all sites", onSelect: turnOff });
       menus.openOptions(optsBtn, items, byKeyboard);
     };
@@ -1412,6 +1421,7 @@
     }
     var adds = [];
     var drops = [];
+    var unmovable = 0;
     for (i = 0; i < list.length; i++) {
       var held = list[i].item;
       if (held) {
@@ -1425,6 +1435,8 @@
       } else if (list[i].pick) {
         var want = dockDescribe(list[i], push);
         if (want) { want.top0 = list[i].top; want.h0 = list[i].h; adds.push({ entry: list[i].entry, want: want }); }
+        // Under the bar and there is no way to move it.
+        else if (list[i].entry.kind !== "abs") unmovable++;
       }
     }
     adds = dockNested(adds);
@@ -1436,7 +1448,7 @@
         if (it.kind !== "fit" && it.el !== adds[i].entry.el && adds[i].entry.el.contains(it.el) && drops.indexOf(it) === -1) drops.push(it);
       }
     }
-    return { adds: adds, drops: drops };
+    return { adds: adds, drops: drops, unmovable: unmovable };
   }
 
   // The element is on the skip list (the page moved it, or it fought us): true while it stays there. A soft entry ends when the
@@ -1645,7 +1657,7 @@
     var oaBad = dock.anchorOn && (rs.getPropertyValue("overflow-anchor") !== "none" || rs.getPropertyPriority("overflow-anchor") !== "important");
     if (!mtBad && !spBad && !oaBad) return;
     // The page keeps writing them back: leave <html> to it for a second.
-    if (fightOver(dock.rootFight)) { dock.rootBackoff = now + 1000; scheduleDockRefresh(1000); return; }
+    if (fightOver(dock.rootFight)) { dock.rootBackoff = now + 1000; scheduleDockRefresh(1000); autoFloatNow(); return; }
     selfMark(document.documentElement);
     if (mtBad) {
       dock.root[R_MT] = ["margin-top", mt, rs.getPropertyPriority("margin-top")];
@@ -1719,6 +1731,8 @@
     // the page, with its value, instead of an endless fight.
     if (fightOver(item.fight)) {
       dock.skip.set(el, { pos: dockPosition(el), hard: true, until: performance.now() + FIGHT_SKIP_MS });
+      // A header that was under the bar is given back to the page: it is under the bar now, so the bar floats instead.
+      if (item.top0 !== null && item.top0 >= -1 && item.top0 < dockStrip() - 1) autoFloatNow();
       dockRemove(item);
       return;
     }
@@ -1836,7 +1850,10 @@
     void root.offsetHeight;
     var found = findPinned(false);
     dock.pinned = found;
-    var adds = dockPlan(found, strip, push).adds;
+    var planned = dockPlan(found, strip, push);
+    var adds = planned.adds;
+    dock.unmovable = planned.unmovable;
+    dock.strikes = 0;
     // The bar's colours follow what ends up under it, which is the page without its pinned headers.
     var trial = [];
     for (var m = 0; m < adds.length; m++) {
@@ -1895,8 +1912,10 @@
     watchHost();
     dock.lastScan = performance.now();
     dock.settleAt = dock.lastScan + (animate ? DOCK_MS + 40 : 0);
+    dock.enterAt = dock.lastScan;
     // Once it has settled, look again: a page may react to the push (a header that appears or is moved by the page itself).
     scheduleDockRefresh(animate ? DOCK_MS + 120 : SCAN_TICK_MS);
+    dockVerdictLater();
   }
 
   // Puts every inline value back as the page had it.
@@ -1905,6 +1924,7 @@
     if (dock.trailTimer) { clearTimeout(dock.trailTimer); dock.trailTimer = 0; }
     if (dock.transTimer) { clearTimeout(dock.transTimer); dock.transTimer = 0; }
     if (dock.anchorTimer) { clearTimeout(dock.anchorTimer); dock.anchorTimer = 0; }
+    if (dock.verdictTimer) { clearTimeout(dock.verdictTimer); dock.verdictTimer = 0; }
     if (attrTimer) { clearTimeout(attrTimer); attrTimer = 0; }
     attrPending.clear();
     var root = document.documentElement;
@@ -1927,7 +1947,11 @@
     dock.anchorOn = false;
     dock.fitChain = null;
     dock.fitSet = null;
+    dock.strikes = 0;
+    dock.unmovable = 0;
     dock.on = false;
+    dock.float = false;
+    if (wrap) wrap.removeAttribute("data-float");
   }
 
   // Milliseconds since the load event of the page, or -1 when it has not happened yet.
@@ -2107,7 +2131,9 @@
     var plan = dockPlan(dock.pinned, strip, dock.push);
     for (i = 0; i < plan.drops.length; i++) dockRemove(plan.drops[i]);
     for (i = 0; i < plan.adds.length; i++) dockAdd(plan.adds[i].entry, plan.adds[i].want, false);
+    dock.unmovable = plan.unmovable;
     dockRefit();
+    if (full) dockVerdict();
   }
 
   // An app that draws itself after the push (most do) is as high as the window and now scrolls by the push: its elements
@@ -2115,7 +2141,11 @@
   // changes shape (a resize, a new page, new elements) gets three more.
   function dockRefit() {
     var root = document.documentElement;
-    if (dock.fitFails >= 3) return;
+    if (dock.fitFails >= 3) {
+      // The tries are used up and the page still scrolls only by the push (the page has loaded, so it is not one that is still growing).
+      if (document.readyState === "complete" && scrollsOnlyByPush(root, dock.push)) autoFloatNow();
+      return;
+    }
     var left = dock.fitAt ? dock.fitAt + 1000 - performance.now() : 0;
     if (left > 0) {
       // Too soon: it is tried again when the second is over, if the page still scrolls by the push.
@@ -2124,7 +2154,13 @@
     }
     if (!scrollsOnlyByPush(root, dock.push)) return;
     var fits = dockFitTrial(dock.push, dock.items.map(function (x) { return x.el; }));
-    if (!fits.length) { dock.fitFails++; dock.fitAt = performance.now(); return; }
+    if (!fits.length) {
+      dock.fitFails++;
+      dock.fitAt = performance.now();
+      // The next try is a second from now, whatever the page does meanwhile; after the last one a look decides (above).
+      scheduleDockRefresh(dock.fitFails >= 3 ? SCAN_TICK_MS * 3 : 1020);
+      return;
+    }
     dockApplyFits(fits, false);
   }
 
@@ -2139,6 +2175,126 @@
       dock.lastScan = 0;
       scheduleDockRefresh(0);
     }, SCROLL_TRAIL_MS);
+  }
+
+  // ===== How the push went =====
+  // A look at the pushed page, VERDICT_MS after the push and again VERDICT_MS later when the first one looked bad. When both
+  // looks find the page failing, the bar floats on this page for the rest of its life (autoFloatNow). Failing means: something
+  // that was under the bar is still under it (a fixed or sticky element we moved that sits there anyway, or one we have no way
+  // to move), after the page has loaded. The other two ways a push fails are decided where they are seen: the fit that has used
+  // up its tries on a page that scrolls only by the push (dockRefit), and a header or <html> that the page takes back again and
+  // again (dockGuardItem, dockGuardRoot). Only a full look counts (dockRefresh).
+  function dockVerdict() {
+    if (!dock.on || dead || siteMode !== "auto" || autoFloat || !document.body) return;
+    if (performance.now() - dock.enterAt < VERDICT_MS - 50 || document.readyState !== "complete") return;
+    var strip = dockStrip();
+    var bad = dock.unmovable;
+    for (var i = 0; i < dock.items.length && !bad; i++) {
+      var it = dock.items[i];
+      if ((it.kind !== "fixed" && it.kind !== "sticky") || !it.el.isConnected || it.top0 === null || it.top0 < -1) continue;
+      try {
+        var cs = getComputedStyle(it.el);
+        if (cs.visibility === "hidden" || cs.display === "none") continue;
+        var r = it.el.getBoundingClientRect();
+        if (r.width < 1 || r.height < 1 || r.right <= 0 || r.left >= viewportWidth()) continue;
+        if (r.top < strip - 3 && r.bottom > 3 && !modalOrHidden(it.el)) bad++;
+      } catch (e) {}
+    }
+    if (!bad) { dock.strikes = 0; return; }
+    dock.strikes++;
+    if (dock.strikes >= 2) autoFloatNow();
+    else dockVerdictLater();
+  }
+
+  // One full look at the page, VERDICT_MS from now.
+  function dockVerdictLater() {
+    if (dock.verdictTimer) clearTimeout(dock.verdictTimer);
+    dock.verdictTimer = setTimeout(function () {
+      dock.verdictTimer = 0;
+      if (!dock.on || dead) return;
+      dock.lastScan = 0;
+      scheduleDockRefresh(0);
+    }, VERDICT_MS);
+  }
+
+  // The push does not fit this page: the bar floats on it until the page is left or reloaded. Nothing is saved. A site that
+  // is set to "push" (kept) or "float" is never decided here.
+  function autoFloatNow() {
+    if (dead || autoFloat || siteMode !== "auto") return;
+    autoFloat = true;
+    // Not from inside an observer or a timer of the dock: that one is still working on the page.
+    setTimeout(function () { if (!dead) syncPlacement(); }, 0);
+  }
+
+  // ===== Where the bar sits: pushed or floating =====
+  function floating() {
+    return siteMode === "float" || (siteMode === "auto" && autoFloat);
+  }
+
+  // Floating: the bar is over the page and nothing of the page is touched (no margin, no moved elements, no clamps, no scroll
+  // padding). Only the watch that puts the bar back when a page takes it out of <html> runs, like when docked.
+  function floatEnter() {
+    if (dock.float || dock.on || !host || printing) return;
+    dock.float = true;
+    if (wrap) wrap.setAttribute("data-float", "");
+    pickTheme();
+    watchHost();
+  }
+
+  // The page is pushed (animate: it moves down smoothly) or the bar floats, whichever is chosen for this page.
+  function placeBar(animate) {
+    if (floating()) floatEnter();
+    else dockEnter(animate);
+  }
+
+  // The choice changed (the menu, another tab, a page that did not fit): the bar that is up is placed the new way, at once.
+  // Undocking puts every inline value back as the page had it. Docking again is not animated.
+  function syncPlacement() {
+    if (dead || !visible || printing || !host) return;
+    if (floating()) {
+      if (dock.float) return;
+      dockFinish();
+      floatEnter();
+    } else {
+      if (dock.on) return;
+      dockFinish();
+      dockEnter(false);
+    }
+  }
+
+  // The options of the "..." menu about this site: float or push, and the note when the page floats by itself.
+  function siteModeItems(incognito) {
+    var out = [];
+    var offer = !!siteName && !incognito;
+    var byItself = siteMode === "auto" && autoFloat;
+    if (byItself) {
+      out.push({ note: "Floating here: this page doesn't fit when pushed down" });
+      if (offer) {
+        out.push({ label: "Float on this site", active: true, onSelect: function () { setSiteMode("float"); } });
+        out.push({ label: "Push page down on this site", onSelect: function () { setSiteMode("push"); } });
+      }
+    } else if (offer) {
+      if (floating()) out.push({ label: "Push page down on this site", onSelect: function () { setSiteMode("push"); } });
+      else out.push({ label: "Float on this site", onSelect: function () { setSiteMode("float"); } });
+    }
+    return out;
+  }
+
+  function setSiteMode(want) {
+    send({ type: PAGE_BAR_SET_SITE_MODE, mode: want }).then(function (res) {
+      if (dead) return;
+      if (res && res.ok === true && res.siteMode === want) {
+        siteMode = want;
+        // "push" is a choice to dock: what the page decided for itself is dropped.
+        if (want === "push") autoFloat = false;
+        syncPlacement();
+        showToast(want === "float" ? "The bar floats on " + siteName + "." : "The page is pushed down on " + siteName + ".");
+      } else if (res && res.reason === "incognito") {
+        showToast("Not saved in Incognito windows.");
+      } else {
+        showToast("Could not change this. Try again.");
+      }
+    });
   }
 
   // ===== Showing and hiding =====
@@ -2175,7 +2331,7 @@
     } else {
       wrap.removeAttribute("data-anim");
     }
-    dockEnter(animate);
+    placeBar(animate);
     wrap.setAttribute("data-open", "");
     if (!visible && !focus) shownAt = performance.now();
     visible = true;
@@ -2833,6 +2989,9 @@
     mode = res && PAGE_BAR_MODES.indexOf(res.mode) !== -1 ? res.mode : "always";
     siteName = typeof res.site === "string" ? res.site.slice(0, 253) : "";
     siteHidden = res.siteHidden === true;
+    siteMode = res.siteMode === "float" || res.siteMode === "push" ? res.siteMode : "auto";
+    // A saved "push" keeps the page docked: what the page decided for itself before does not hold.
+    if (siteMode !== "auto") autoFloat = false;
     var z = Number(res.zoom);
     zoom = isFinite(z) && z >= 0.25 && z <= 5 ? z : 1;
     ez = 1 / zoom;
@@ -2868,8 +3027,13 @@
     if (visible) refreshPage();
     else markPageUnknown();
     if (visible) {
-      if (!canShow()) hide(false);
-      else if (changed) ensureBuilt();
+      if (!canShow()) {
+        hide(false);
+      } else {
+        if (changed) ensureBuilt();
+        // Float or push may have been chosen somewhere else (another tab of this site): the bar sits the new way at once.
+        syncPlacement();
+      }
       redockNow();
       return;
     }
@@ -2979,9 +3143,9 @@
   function redockNow() {
     if (!pendingRedock) return;
     pendingRedock = false;
-    if (dead || !armed || !visible || dock.on || printing) return;
+    if (dead || !armed || !visible || dock.on || dock.float || printing) return;
     if (!canShow()) { hide(false); return; }
-    if (ensureBuilt()) dockEnter(false);
+    if (ensureBuilt()) placeBar(false);
   }
 
   // The page goes into the back/forward cache: it keeps none of our styles. A page that is just left is not touched.
@@ -3003,7 +3167,7 @@
     // The model may have arrived during the print (show() refuses then), or what is allowed may have changed: all of it again.
     if (visible) {
       if (!canShow()) hide(false);
-      else if (ensureBuilt()) dockEnter(false);
+      else if (ensureBuilt()) placeBar(false);
     } else {
       syncVisibility();
     }

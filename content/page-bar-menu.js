@@ -84,7 +84,8 @@ function pbCreateMenus(ctx) {
     return true;
   }
 
-  // items: [{ label, onSelect }]. Used by the "..." button.
+  // items: [{ label, onSelect, active? }] and [{ note }]. Used by the "..." button. An active item shows a check mark.
+  // A note is a line of plain text between the items (no button, so the keyboard skips it).
   function openOptions(trigger, items, byKeyboard) {
     close(false, "replace");
     var menu = {
@@ -348,6 +349,7 @@ function pbCreateMenus(ctx) {
   }
 
   function buildOptionItem(option) {
+    if (typeof option.note === "string") return pbEl("p", "pb-menu-note", option.note);
     var item = pbEl("button", "pb-mi");
     item.type = "button";
     item.tabIndex = -1;
@@ -355,6 +357,10 @@ function pbCreateMenus(ctx) {
     var label = pbEl("span", "pb-mlabel", option.label);
     label.dir = "auto";
     item.appendChild(label);
+    if (option.active) {
+      item.setAttribute("aria-current", "true");
+      item.appendChild(pbIcon("check", 16, "pb-mchev"));
+    }
     item.addEventListener("mousedown", pbPreventDown);
     item.addEventListener("click", function (e) {
       if (!e.isTrusted || !ctx.guard()) return;

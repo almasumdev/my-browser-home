@@ -7,7 +7,8 @@
  * The active tab comes only from chrome.tabs.query, never from storage or a message. A click opens a bookmark in
  * the active tab through the service worker (openSavedItemInTab), Ctrl, Cmd or middle click in a new tab.
  * The tab refreshes on storage changes, on tab changes and when it becomes the shown tab.
- * The last card, "Bar on web pages", edits the page bar settings (content/page-bar-core.js, loaded before this file).
+ * The last card, "Bar on web pages", edits the page bar settings (content/page-bar-core.js, loaded before this file):
+ * On or Off, the sites the bar is hidden on, and the sites where it floats over the page instead of pushing it down.
  * panel.js loads after this file and fires 'paneltabchange'.
  */
 
@@ -42,7 +43,7 @@ var panelBm = {
 };
 
 var PANEL_PB_HINTS = {
-  always: "Your bookmarks show at the top of every page. The page moves down to make room. Press Alt+Shift+M to move focus to the bar.",
+  always: "Your bookmarks show at the top of every page. The page moves down to make room, and the bar floats over a site where that does not fit. Press Alt+Shift+M to move focus to the bar.",
   off: "The bar is off on all sites."
 };
 var PANEL_PB_LABELS = { always: "On", off: "Off" };
@@ -512,19 +513,30 @@ function panelBmBuildPageBar() {
   card.appendChild(group);
   card.appendChild(hint);
 
+  // Two lists with the same look: the sites the bar is hidden on, and the sites where it floats over the page.
+  var hiddenBox = panelBmPbSiteBox("Hidden on these sites", "pbm-pb-sites-label");
+  var floatBox = panelBmPbSiteBox("Floating on these sites", "pbm-pb-float-label");
+  card.appendChild(hiddenBox.sites);
+  card.appendChild(floatBox.sites);
+
+  panelBm.pb = {
+    card: card, radios: radios, hint: hint, hiddenBox: hiddenBox, floatBox: floatBox,
+    settings: pbSanitizeSettings(null)
+  };
+  panelBmPbLoad();
+  return card;
+}
+
+function panelBmPbSiteBox(labelText, labelId) {
   var sites = gEl("div", "pbm-pb-sites");
-  var label = gEl("p", "g-section-label pbm-pb-label", "Hidden on these sites");
-  label.id = "pbm-pb-sites-label";
+  var label = gEl("p", "g-section-label pbm-pb-label", labelText);
+  label.id = labelId;
   var list = gEl("ul", "pbm-pb-list");
   list.setAttribute("aria-labelledby", label.id);
   sites.appendChild(label);
   sites.appendChild(list);
   sites.hidden = true;
-  card.appendChild(sites);
-
-  panelBm.pb = { card: card, radios: radios, hint: hint, sites: sites, list: list, settings: pbSanitizeSettings(null) };
-  panelBmPbLoad();
-  return card;
+  return { sites: sites, list: list, key: null };
 }
 
 function panelBmPbRead() {
@@ -579,7 +591,7 @@ function panelBmPbUpdate(change) {
 
 function panelBmPbChoose(mode) {
   if (PAGE_BAR_MODES.indexOf(mode) === -1) return;
-  if (panelBm.pb) panelBmPbRender({ mode: mode, hiddenSites: panelBm.pb.settings.hiddenSites });
+  if (panelBm.pb) panelBmPbRender({ mode: mode, hiddenSites: panelBm.pb.settings.hiddenSites, floatSites: panelBm.pb.settings.floatSites, pushSites: panelBm.pb.settings.pushSites });
   panelBmPbUpdate(function (s) { s.mode = mode; });
 }
 
@@ -588,6 +600,43 @@ function panelBmPbShow(site) {
   panelBmPbUpdate(function (s) {
     s.hiddenSites = s.hiddenSites.filter(function (h) { return h !== wanted; });
   });
+}
+
+// A host stops floating: the bar goes back to the page being pushed down (and floating by itself only when it does not fit).
+function panelBmPbUnfloat(site) {
+  var wanted = pbNormalizeSite(site);
+  panelBmPbUpdate(function (s) {
+    s.floatSites = s.floatSites.filter(function (h) { return h !== wanted; });
+  });
+}
+
+// Draws one list of hosts, each with a quiet button. The focus stays on the list when a row goes (the same row, or the one before).
+function panelBmPbFill(box, sites, buttonLabel, ariaPrefix, onClick, fallbackFocus) {
+  var key = sites.join("\n");
+  if (box.key === key) return;
+  box.key = key;
+  var hadFocus = box.list.contains(document.activeElement);
+  var focusedAt = hadFocus ? Array.prototype.indexOf.call(box.list.children, document.activeElement.closest("li")) : -1;
+
+  box.list.replaceChildren();
+  sites.forEach(function (site) {
+    var row = gEl("li", "pbm-pb-site");
+    var host = gEl("span", "pbm-pb-host", site);
+    host.title = site;
+    row.appendChild(host);
+    var btn = gButton({ kind: "quiet", label: buttonLabel, small: true, ariaLabel: ariaPrefix + site });
+    btn.classList.add("pbm-pb-show");
+    btn.addEventListener("click", function () { onClick(site); });
+    row.appendChild(btn);
+    box.list.appendChild(row);
+  });
+  box.sites.hidden = sites.length === 0;
+
+  if (hadFocus) {
+    var rows = box.list.children;
+    var target = rows.length ? rows[Math.min(Math.max(focusedAt, 0), rows.length - 1)].querySelector("button") : fallbackFocus;
+    if (target) target.focus();
+  }
 }
 
 function panelBmPbRender(settings) {
@@ -603,31 +652,9 @@ function panelBmPbRender(settings) {
   });
   pb.hint.textContent = PANEL_PB_HINTS[settings.mode];
 
-  var key = settings.hiddenSites.join("\n");
-  if (pb.sitesKey === key) return;
-  pb.sitesKey = key;
-  var hadFocus = pb.list.contains(document.activeElement);
-  var focusedAt = hadFocus ? Array.prototype.indexOf.call(pb.list.children, document.activeElement.closest("li")) : -1;
-
-  pb.list.replaceChildren();
-  settings.hiddenSites.forEach(function (site) {
-    var row = gEl("li", "pbm-pb-site");
-    var host = gEl("span", "pbm-pb-host", site);
-    host.title = site;
-    row.appendChild(host);
-    var show = gButton({ kind: "quiet", label: "Show", small: true, ariaLabel: "Show the bar on " + site });
-    show.classList.add("pbm-pb-show");
-    show.addEventListener("click", function () { panelBmPbShow(site); });
-    row.appendChild(show);
-    pb.list.appendChild(row);
-  });
-  pb.sites.hidden = settings.hiddenSites.length === 0;
-
-  if (hadFocus) {
-    var rows = pb.list.children;
-    var target = rows.length ? rows[Math.min(Math.max(focusedAt, 0), rows.length - 1)].querySelector("button") : pb.radios[PAGE_BAR_MODES.indexOf(settings.mode)];
-    if (target) target.focus();
-  }
+  var fallback = pb.radios[PAGE_BAR_MODES.indexOf(settings.mode)];
+  panelBmPbFill(pb.hiddenBox, settings.hiddenSites, "Show", "Show the bar on ", panelBmPbShow, fallback);
+  panelBmPbFill(pb.floatBox, settings.floatSites, "Remove", "Stop floating the bar on ", panelBmPbUnfloat, fallback);
 }
 
 chrome.storage.onChanged.addListener(function (changes, areaName) {

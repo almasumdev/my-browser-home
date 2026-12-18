@@ -129,6 +129,30 @@ assert('the site is matched without www. and case', context.pbIsSiteHidden(s, 'W
 assert('another site is not hidden', context.pbIsSiteHidden(s, 'gist.github.com') === false);
 assert('an empty site or empty settings is never hidden', context.pbIsSiteHidden(s, '') === false && context.pbIsSiteHidden(null, 'github.com') === false && context.pbIsSiteHidden({}, 'github.com') === false);
 
+// Float and push sites
+s = context.pbSanitizeSettings({ mode: 'always', hiddenSites: ['a.org'] });
+assert('settings from an older version have no float or push sites', same(s.floatSites, []) && same(s.pushSites, []));
+assert('no settings give empty float and push sites', same(context.pbSanitizeSettings(undefined), { mode: 'always', hiddenSites: [], floatSites: [], pushSites: [] }));
+s = context.pbSanitizeSettings({ floatSites: ['  WWW.Docs.Example.COM ', 'docs.example.com', 'b.org', '', '   ', 7, null, 'www.', { x: 1 }], pushSites: ['c.org', 'C.org'] });
+assert('float sites are trimmed, lower case, without www. and without duplicates', same(s.floatSites, ['docs.example.com', 'b.org']));
+assert('push sites are cleaned the same way', same(s.pushSites, ['c.org']));
+assert('floatSites that is not a list is ignored', context.pbSanitizeSettings({ floatSites: 'a.com', pushSites: { a: 1 } }).floatSites.length === 0 && context.pbSanitizeSettings({ pushSites: 5 }).pushSites.length === 0);
+s = context.pbSanitizeSettings({ floatSites: ['a'.repeat(253), 'b'.repeat(254)], pushSites: ['c'.repeat(254)] });
+assert('a float site over 253 characters is dropped', s.floatSites.length === 1 && s.floatSites[0].length === 253 && s.pushSites.length === 0);
+s = context.pbSanitizeSettings({ floatSites: sites, pushSites: sites });
+assert('at most 500 float sites', s.floatSites.length === 500 && s.floatSites[499] === 'site499.example');
+assert('a host is never in both lists (float wins)', s.pushSites.length === 100 && s.pushSites[0] === 'site500.example' && s.pushSites.every(h => s.floatSites.indexOf(h) === -1));
+s = context.pbSanitizeSettings({ floatSites: ['a.org', 'b.org'], pushSites: ['b.org', 'c.org'] });
+assert('a host in both lists stays in floatSites only', same(s.floatSites, ['a.org', 'b.org']) && same(s.pushSites, ['c.org']));
+assert('a clean result with float and push sites stays the same when sanitized again', same(context.pbSanitizeSettings(s), s));
+s = context.pbSanitizeSettings({ hiddenSites: ['h.org'], floatSites: ['f.org'], pushSites: ['p.org'] });
+assert('the hide list is not touched by the float and push lists', same(s.hiddenSites, ['h.org']));
+assert('a float site gives float', context.pbSiteMode(s, 'f.org') === 'float' && context.pbSiteMode(s, 'WWW.F.org') === 'float');
+assert('a push site gives push', context.pbSiteMode(s, 'p.org') === 'push');
+assert('any other site gives auto', context.pbSiteMode(s, 'other.org') === 'auto' && context.pbSiteMode(s, 'sub.f.org') === 'auto');
+assert('an empty site or empty settings gives auto', context.pbSiteMode(s, '') === 'auto' && context.pbSiteMode(null, 'f.org') === 'auto' && context.pbSiteMode({}, 'f.org') === 'auto');
+assert('the site mode message is a request type', context.isPageBarMessageType('PAGE_BAR_SET_SITE_MODE') && same(context.PAGE_BAR_SITE_MODES, ['float', 'push']));
+
 // Clicks
 function disp(button, ctrl, meta, shift) { return context.pbDisposition({ button, ctrlKey: ctrl, metaKey: meta, shiftKey: shift }); }
 assert('a plain click opens in the current tab', disp(0, false, false, false) === 'current');

@@ -46,6 +46,7 @@ var PAGE_BAR_CSS = `
   --pb-q-bd: rgba(255, 255, 255, .16);
   --pb-bar-shadow: 0 1px 2px rgba(0,0,0,.2), 0 8px 18px -10px rgba(0,0,0,.4);
   --pb-bar-edge: rgba(255, 255, 255, .14);
+  --pb-float-shadow: 0 2px 4px rgba(0,0,0,.22), 0 12px 26px -6px rgba(0,0,0,.5);
   --pb-p-bg: #ffffff; --pb-p-fg: #0e1420; --pb-p-hover: #e6ecf4;
   --pb-field: rgba(0, 0, 0, .22);
   --pb-field-bd: rgba(255, 255, 255, .34);
@@ -86,6 +87,7 @@ var PAGE_BAR_CSS = `
   --pb-q-bd: rgba(15, 23, 42, .12);
   --pb-bar-shadow: 0 1px 2px rgba(15,23,42,.08), 0 8px 18px -10px rgba(15,23,42,.24);
   --pb-bar-edge: rgba(15, 23, 42, .12);
+  --pb-float-shadow: 0 2px 4px rgba(15,23,42,.12), 0 12px 26px -6px rgba(15,23,42,.34);
   --pb-p-bg: #0e1420; --pb-p-fg: #ffffff; --pb-p-hover: #283347;
   --pb-field: rgba(255, 255, 255, .62);
   --pb-field-bd: rgba(15, 23, 42, .18);
@@ -123,6 +125,8 @@ var PAGE_BAR_CSS = `
   transform: translateY(-100%); opacity: 0; visibility: hidden;
 }
 .pb-wrap[data-open] .pb-bar { transform: none; opacity: 1; visibility: visible; }
+/* Floating on a site: the page is not pushed, so the bar sits over it and a deeper shadow under it shows that. */
+.pb-wrap[data-float] .pb-bar { box-shadow: var(--pb-float-shadow); }
 .pb-wrap[data-anim] .pb-bar {
   transition: transform .18s ease-out, opacity .18s ease-out, visibility 0s linear .18s;
 }
@@ -250,6 +254,7 @@ var PAGE_BAR_CSS = `
 .pb-mfold { color: var(--pb-fold); }
 .pb-mlabel { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pb-mchev { flex: none; margin-left: auto; color: var(--pb-t2); }
+.pb-menu-note { margin: 0; padding: 4px 10px 8px; font: 400 12.5px/17px var(--pb-font); color: var(--pb-t2); }
 .pb-menu-empty { margin: 0; padding: 20px 12px 24px; text-align: center; font: 400 14px/20px var(--pb-font); color: var(--pb-t2); }
 
 /* ===== Google accounts popup (mirrors .acv-* in tab/styles/mail.css) ===== */
