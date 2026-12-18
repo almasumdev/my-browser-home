@@ -8,7 +8,7 @@
  * the active tab through the service worker (openSavedItemInTab), Ctrl, Cmd or middle click in a new tab.
  * The tab refreshes on storage changes, on tab changes and when it becomes the shown tab.
  * The last card, "Bar on web pages", edits the page bar settings (content/page-bar-core.js, loaded before this file):
- * On or Off, the sites the bar is hidden on, and the sites where it floats over the page instead of pushing it down.
+ * On or Off, and the sites the bar is hidden on.
  * panel.js loads after this file and fires 'paneltabchange'.
  */
 
@@ -43,7 +43,7 @@ var panelBm = {
 };
 
 var PANEL_PB_HINTS = {
-  always: "Your bookmarks show at the top of every page. The page moves down to make room, and the bar floats over a site where that does not fit. Press Alt+Shift+M to move focus to the bar.",
+  always: "Move the pointer to the top right corner of a page and click the bookmark icon. Press Alt+Shift+M to open it.",
   off: "The bar is off on all sites."
 };
 var PANEL_PB_LABELS = { always: "On", off: "Off" };
@@ -524,15 +524,12 @@ function panelBmBuildPageBar() {
   card.appendChild(group);
   card.appendChild(more);
 
-  // Two lists with the same look: the sites the bar is hidden on, and the sites where it floats over the page.
   var hiddenBox = panelBmPbSiteBox("Hidden on these sites", "pbm-pb-sites-label");
-  var floatBox = panelBmPbSiteBox("Floating on these sites", "pbm-pb-float-label");
   card.appendChild(hiddenBox.sites);
-  card.appendChild(floatBox.sites);
 
   panelBm.pb = {
     card: card, seg: seg, hint: hint, more: more, infoBtn: infoBtn, moreTimer: null,
-    hiddenBox: hiddenBox, floatBox: floatBox,
+    hiddenBox: hiddenBox,
     settings: pbSanitizeSettings(null)
   };
   panelBmPbLoad();
@@ -637,7 +634,7 @@ function panelBmPbUpdate(change) {
 
 function panelBmPbChoose(mode) {
   if (PAGE_BAR_MODES.indexOf(mode) === -1) return;
-  if (panelBm.pb) panelBmPbRender({ mode: mode, hiddenSites: panelBm.pb.settings.hiddenSites, floatSites: panelBm.pb.settings.floatSites, pushSites: panelBm.pb.settings.pushSites });
+  if (panelBm.pb) panelBmPbRender({ mode: mode, hiddenSites: panelBm.pb.settings.hiddenSites });
   panelBmPbUpdate(function (s) { s.mode = mode; });
 }
 
@@ -648,15 +645,7 @@ function panelBmPbShow(site) {
   });
 }
 
-// A host stops floating: the bar goes back to the page being pushed down (and floating by itself only when it does not fit).
-function panelBmPbUnfloat(site) {
-  var wanted = pbNormalizeSite(site);
-  panelBmPbUpdate(function (s) {
-    s.floatSites = s.floatSites.filter(function (h) { return h !== wanted; });
-  });
-}
-
-// Draws one list of hosts, each with a quiet button. The focus stays on the list when a row goes (the same row, or the one before).
+// Draws the list of hosts, each with a quiet button. The focus stays on the list when a row goes (the same row, or the one before).
 function panelBmPbFill(box, sites, buttonLabel, ariaPrefix, onClick, fallbackFocus) {
   var key = sites.join("\n");
   if (box.key === key) return;
@@ -696,7 +685,6 @@ function panelBmPbRender(settings) {
 
   var fallback = pb.seg.buttons[PAGE_BAR_MODES.indexOf(settings.mode)];
   panelBmPbFill(pb.hiddenBox, settings.hiddenSites, "Show", "Show the bar on ", panelBmPbShow, fallback);
-  panelBmPbFill(pb.floatBox, settings.floatSites, "Remove", "Stop floating the bar on ", panelBmPbUnfloat, fallback);
 }
 
 chrome.storage.onChanged.addListener(function (changes, areaName) {

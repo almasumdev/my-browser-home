@@ -35,9 +35,9 @@ WHAT YOU GET
 
 BOOKMARKS ON ANY PAGE (OPTIONAL)
 
-Your bookmarks bar shows at the top of web pages. Click a bookmark to open it. Press Alt+Shift+M to move focus to the bar. You can hide it on one site or turn it off for all sites.
+Move the pointer to the top right corner of a web page and a small bookmark icon slides in. Click it and your bookmarks bar opens over the top of the page. Click a bookmark to open it. Press Esc or click outside the bar to close it. You can also press Alt+Shift+M to open and close the bar from the keyboard. You can hide it on one site or turn it off for all sites.
 The bar only shows the bookmarks you saved. It does not read or send the content of the page you are on.
-You are in control. Hide it on a single site, set it to always show, or turn it off on all sites. It never moves the page down.
+You are in control. Hide it on a single site, or turn it off on all sites. The bar floats over the page and never moves or changes the page. The corner icon only appears when you rest the pointer in the corner, and the page under it stays clickable.
 
 SYNC (OPTIONAL)
 
@@ -89,20 +89,20 @@ Provides the extension's side panel (Bookmarks, Backgrounds, Accounts). The tool
 
 **Host permission: <all_urls>**
 This is used for four things.
-1. The optional bookmarks bar on web pages is a content script that runs on http and https pages. It needs access to those pages to draw the bar. It does not read, collect or send page content. The bar can be turned off or hidden per site.
+1. The optional bookmarks bar on web pages is a content script that runs on http and https pages. It needs access to those pages to draw the corner icon and the bar. It does not read, collect or send page content. It does not change the page. The bar can be turned off or hidden per site.
 2. The side panel "save this page" feature reads the title and address of the active tab, only to show and save the page when the user chooses to.
 3. When Chrome has no icon for a site, the extension fetches that site's home page and icon, without cookies, to show its icon. This can be any site the user has a shortcut or bookmark for.
 4. The extension fetches background photos (images.unsplash.com), reads Google's account chooser page (accounts.google.com) to list the user's signed-in accounts, and talks to Google and Firebase sign-in and sync services.
 No other use. No page content is read or collected.
 
 **Content script on http and https pages**
-Draws the optional bookmarks bar at the top of web pages. It runs only in the top frame, skips the Chrome Web Store, and the user can turn it off. It never gets a bookmark address. It gets names and icons, and the background script opens a bookmark from its id.
+Draws the optional bookmarks bar over the top of web pages, opened from a small icon in the top right corner. It runs only in the top frame, skips the Chrome Web Store, and the user can turn it off. It never gets a bookmark address. It gets names and icons, and the background script opens a bookmark from its id. It watches the pointer position near the top right corner of the page, on the device only, to decide when to show the icon. That position is never stored or sent.
 
 **chrome_url_overrides: newtab**
 Replaces the new tab page with the start page. This is the core feature.
 
 **Commands (not a permission, listed for completeness)**
-Alt+B (Mac: Control+Shift+B) opens the side panel. Alt+Shift+M shows or hides the bookmarks bar on a web page. Both can be changed at chrome://extensions/shortcuts.
+Alt+B (Mac: Control+Shift+B) opens the side panel. Alt+Shift+M opens or closes the bookmarks bar on a web page. Both can be changed at chrome://extensions/shortcuts.
 
 **Not requested:** tabs, activeTab, scripting, cookies, history, bookmarks (Chrome's own bookmarks), webRequest, downloads. CHECK: panel/panel-bookmarks.js reads the active tab's URL and title through chrome.tabs.query, which works because of <all_urls>. If you ever replace <all_urls> with narrower access, this needs the "tabs" permission or activeTab.
 
@@ -132,7 +132,7 @@ The form asks what the extension collects or handles. Recommended answers:
 | Personal communications | No | |
 | Location | No | |
 | Web history | Yes (CHECK) | The addresses and titles of the user's shortcuts and bookmarks sync to Firestore. The side panel reads the active tab's address and title to offer "save this page". These are saved links and a page the user chooses to save, not a record of browsing. Ticking it is the cautious answer. Leaving it unticked is defensible. Pick one and match the privacy policy. |
-| User activity | No (CHECK) | The page bar does not record or send clicks, keystrokes, pointer movement or scrolling. |
+| User activity | No (CHECK) | The bar watches the pointer position near the top right corner of a page on the device only, to show its corner icon. The position is never stored or sent, and the bar does not record or send clicks, keystrokes or scrolling. Data that stays on the device is not collected. If you prefer to be cautious, tick it and say so in the policy. |
 | Website content | No | The content script never reads page text, images or links. |
 
 Certifications (all three can be ticked, all are true):
@@ -152,7 +152,7 @@ Use real-looking sample data. No personal accounts or email addresses visible. U
 2. Bookmarks popup open from the bar, showing folders and a folder menu. Caption: "Your bookmarks in folders, one click away."
 3. Side panel open beside a news site, on the Bookmarks tab, "This page" card with the Save button and the search field. Caption: "Save the page you are on and search everything you saved."
 4. Backgrounds tab in the side panel, four groups of photos, with the new tab behind in dark glass. Caption: "20 photos, with light or dark glass to match."
-5. A web page with the bookmarks bar at the top, plus the "..." menu showing "Hide on this site" and "Turn off on all sites". Caption: "Your bookmarks at the top of any page. Hide or turn off anytime."
+5. A web page with the bookmarks bar open over the top, plus the "..." menu showing "Hide on this site" and "Turn off on all sites". Optionally a second frame with the small bookmark icon in the top right corner. Caption: "Your bookmarks one click away on any page. Hide or turn off anytime."
 
 Optional 6th if allowed (store accepts up to 5; keep this as a swap): Accounts tab with a sample account and the Gmail, Drive, Meet, Docs, Sheets tiles (use a demo account name and email such as "Alex Sample, alex@example.com").
 

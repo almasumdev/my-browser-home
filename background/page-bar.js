@@ -32,8 +32,6 @@ var PAGE_BAR_OPEN_WINDOW_MS = 10000;    // ... in this time
 var PAGE_BAR_OPEN_LOG_MAX_TABS = 200;
 var PAGE_BAR_WRITE_LIMIT = 20;          // saves, edits and removes one tab may ask for ...
 var PAGE_BAR_WRITE_WINDOW_MS = 60000;   // ... in this time
-var PAGE_BAR_SITE_MODE_LIMIT = 10;      // float or push choices one tab may ask for ...
-var PAGE_BAR_SITE_MODE_WINDOW_MS = 60000;   // ... in this time
 var PAGE_BAR_MAX_GRANTS = 20;           // bookmark ids one tab may edit without a matching address
 var PAGE_BAR_MAX_GRANT_TABS = 200;
 var PAGE_BAR_MAX_ACCOUNTS = 20;
@@ -510,7 +508,6 @@ function pageBarOnStorageChanged(changes, area) {
 // PAGE_BAR_OPEN_LIMIT opens in PAGE_BAR_OPEN_WINDOW_MS. count is how many tabs this request opens.
 var pageBarOpenLog = new Map();
 var pageBarWriteLog = new Map();
-var pageBarSiteModeLog = new Map();
 
 // logMap holds tab id -> times of the requests still inside the window. Records count requests for the
 // tab and returns true, or returns false and records nothing when that is over limit in ms.
@@ -531,10 +528,6 @@ function pageBarAllowOpen(tabId, count) {
 
 function pageBarAllowWrite(tabId) {
     return pageBarAllow(pageBarWriteLog, tabId, 1, PAGE_BAR_WRITE_LIMIT, PAGE_BAR_WRITE_WINDOW_MS);
-}
-
-function pageBarAllowSiteMode(tabId) {
-    return pageBarAllow(pageBarSiteModeLog, tabId, 1, PAGE_BAR_SITE_MODE_LIMIT, PAGE_BAR_SITE_MODE_WINDOW_MS);
 }
 
 function pageBarOpenTab(sender, url, where, index, done) {
@@ -820,38 +813,6 @@ function handlePageBarMessage(request, sender, sendResponse) {
         return true;
     }
 
-    // Float or push on this site. Stored like the hide list: the host is the sender's, never the request's, nothing is stored for
-    // Incognito, and one tab may ask only so often. A host is in one of floatSites and pushSites at a time.
-    if (type === PAGE_BAR_SET_SITE_MODE) {
-        if (sender.tab.incognito) {
-            reply({ ok: false, reason: "incognito" });
-            return true;
-        }
-        var wantMode = request.mode;
-        var modeSite = pbNormalizeSite(getFullDomain(sender.url));
-        if (PAGE_BAR_SITE_MODES.indexOf(wantMode) === -1 || !modeSite) {
-            refuse();
-            return true;
-        }
-        gated(function () {
-            if (!pageBarAllowSiteMode(sender.tab.id)) {
-                reply({ ok: false, reason: "limit" });
-                return;
-            }
-            return pageBarUpdateSettings(function (settings) {
-                settings.floatSites = settings.floatSites.filter(function (h) { return h !== modeSite; });
-                settings.pushSites = settings.pushSites.filter(function (h) { return h !== modeSite; });
-                (wantMode === "float" ? settings.floatSites : settings.pushSites).push(modeSite);
-                // A full list refuses one more and nothing is written.
-                if (pbSiteMode(pbSanitizeSettings(settings), modeSite) !== wantMode) return false;
-            }).then(function (settings) {
-                if (settings) reply({ ok: true, site: modeSite, siteMode: wantMode });
-                else fail();
-            });
-        });
-        return true;
-    }
-
     if (type === PAGE_BAR_TURN_OFF) {
         pageBarUpdateSettings(function (settings) {
             settings.mode = "off";
@@ -868,7 +829,6 @@ function handlePageBarMessage(request, sender, sendResponse) {
                     mode: state.settings.mode,
                     site: getFullDomain(sender.url),
                     siteHidden: pbIsSiteHidden(state.settings, getFullDomain(sender.url)),
-                    siteMode: pbSiteMode(state.settings, getFullDomain(sender.url)),
                     zoom: zoom
                 };
                 // lite: the page only wants the mode, the site state and the zoom. The model comes with

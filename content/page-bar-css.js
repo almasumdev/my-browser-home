@@ -114,25 +114,36 @@ var PAGE_BAR_CSS = `
 .pb-wrap [tabindex="-1"]:focus:not(:focus-visible) { outline: none; }
 
 /* ===== Bar ===== */
-/* Flush with the top, left and right edges like the new tab bar: a bottom hairline and a soft shadow below.
-   The bar shows with no transition (it is simply there while the page loads). Only a bar that is turned on in an open page
-   gets data-anim and slides in, while the page moves down in the same .18s ease-out (DOCK_MS in page-bar.js): keep them equal. */
+/* The bar floats over the page (an overlay in the top layer): flush with the top, left and right edges like the new tab bar,
+   with a soft shadow. It is closed until the script opens it: page-bar.js runs the grow and shrink with the Web Animations API,
+   from the corner icon (transform origin at the top right), and sets data-open on .pb-wrap for the open state. Its boxes are
+   not scaled while it is open, so the chips are measured true. */
 .pb-bar {
   position: fixed; top: 0; left: 0; right: 0; z-index: 1;
   display: flex; align-items: center; gap: 2px; height: 48px; padding: 0 6px; border-radius: 0;
-  border-width: 0 0 1px; border-color: var(--pb-bar-edge); box-shadow: var(--pb-bar-shadow);
-  pointer-events: auto;
-  transform: translateY(-100%); opacity: 0; visibility: hidden;
+  border-width: 0 0 1px; border-color: var(--pb-bar-edge); box-shadow: var(--pb-float-shadow);
+  transform-origin: 100% 0;
+  pointer-events: none; opacity: 0; visibility: hidden;
 }
-.pb-wrap[data-open] .pb-bar { transform: none; opacity: 1; visibility: visible; }
-/* Floating on a site: the page is not pushed, so the bar sits over it and a deeper shadow under it shows that. */
-.pb-wrap[data-float] .pb-bar { box-shadow: var(--pb-float-shadow); }
-.pb-wrap[data-anim] .pb-bar {
-  transition: transform .18s ease-out, opacity .18s ease-out, visibility 0s linear .18s;
+.pb-wrap[data-open] .pb-bar { pointer-events: auto; opacity: 1; visibility: visible; }
+
+/* ===== Corner icon =====
+   A small glass tab on the right edge, about 28 by 36. It is the only thing that takes the pointer while the bar is closed:
+   it has pointer events only while it shows. It slides in from the edge and fades. */
+.pb-trig {
+  position: fixed; top: 8px; right: 0; z-index: 1;
+  display: flex; align-items: center; justify-content: center; width: 28px; height: 36px; margin: 0; padding: 0;
+  border-width: 1px 0 1px 1px; border-radius: 12px 0 0 12px; box-shadow: var(--pb-hi), var(--pb-bar-shadow);
+  cursor: pointer; pointer-events: none; opacity: 0; visibility: hidden; transform: translateX(100%);
+  transition: transform .16s var(--pb-ease), opacity .16s ease-out, visibility 0s linear .16s, box-shadow .12s;
 }
-.pb-wrap[data-anim][data-open] .pb-bar {
-  transition: transform .18s ease-out, opacity .18s ease-out, visibility 0s;
+.pb-wrap[data-icon] .pb-trig {
+  pointer-events: auto; opacity: 1; visibility: visible; transform: none;
+  transition: transform .16s var(--pb-ease), opacity .16s ease-out, visibility 0s, box-shadow .12s;
 }
+.pb-wrap[data-icon] .pb-trig:hover { box-shadow: var(--pb-hi), inset 0 0 0 999px var(--pb-hover), var(--pb-bar-shadow); }
+.pb-wrap[data-icon] .pb-trig:active { box-shadow: var(--pb-hi), inset 0 0 0 999px var(--pb-press), var(--pb-bar-shadow); }
+.pb-trig svg { pointer-events: none; }
 
 .pb-items {
   display: flex; align-items: center; gap: 2px; flex: 1 1 0; min-width: 0; height: 100%;
@@ -368,7 +379,8 @@ var PAGE_BAR_CSS = `
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .pb-wrap[data-anim] .pb-bar, .pb-wrap[data-anim][data-open] .pb-bar { transition: none; }
+  .pb-trig, .pb-wrap[data-icon] .pb-trig { transform: none; transition: opacity .12s linear, visibility 0s linear .12s; }
+  .pb-wrap[data-icon] .pb-trig { transition: opacity .12s linear, visibility 0s; }
   .pb-menu, .pb-toast, .pb-fav.pb-in, .pb-mfav.pb-in { animation: none; }
   .pb-fav.pb-loading, .pb-mfav.pb-loading { animation: none; background: var(--pb-skel-hi); }
   .pb-skel { animation: none; background: var(--pb-skel-hi); }

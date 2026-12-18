@@ -10,7 +10,6 @@ var PAGE_BAR_OPEN = "PAGE_BAR_OPEN";
 var PAGE_BAR_OPEN_FOLDER = "PAGE_BAR_OPEN_FOLDER";
 var PAGE_BAR_OPEN_PANEL = "PAGE_BAR_OPEN_PANEL";
 var PAGE_BAR_HIDE_SITE = "PAGE_BAR_HIDE_SITE";
-var PAGE_BAR_SET_SITE_MODE = "PAGE_BAR_SET_SITE_MODE";
 var PAGE_BAR_TURN_OFF = "PAGE_BAR_TURN_OFF";
 var PAGE_BAR_GET_PAGE = "PAGE_BAR_GET_PAGE";
 var PAGE_BAR_SAVE_PAGE = "PAGE_BAR_SAVE_PAGE";
@@ -27,7 +26,7 @@ var PAGE_BAR_PAGE_CHANGED = "PAGE_BAR_PAGE_CHANGED";
 // Messages a content script may send. The service worker routes these to its page bar handler.
 var PAGE_BAR_REQUEST_TYPES = [
   PAGE_BAR_GET_MODEL, PAGE_BAR_GET_ICONS, PAGE_BAR_OPEN, PAGE_BAR_OPEN_FOLDER,
-  PAGE_BAR_OPEN_PANEL, PAGE_BAR_HIDE_SITE, PAGE_BAR_SET_SITE_MODE, PAGE_BAR_TURN_OFF,
+  PAGE_BAR_OPEN_PANEL, PAGE_BAR_HIDE_SITE, PAGE_BAR_TURN_OFF,
   PAGE_BAR_GET_PAGE, PAGE_BAR_SAVE_PAGE, PAGE_BAR_UPDATE_SAVED, PAGE_BAR_REMOVE_SAVED,
   PAGE_BAR_GET_ACCOUNTS, PAGE_BAR_OPEN_ACCOUNT
 ];
@@ -46,15 +45,11 @@ function isPageBarMessageType(type) {
 // ===== Settings =====
 // Stored per device in chrome.storage.local (not synced).
 var PAGE_BAR_SETTINGS_KEY = "pageBarSettingsV1";
-// "always": the bar shows at the top of every page. "off": it is off on all sites. Older versions also had
+// "always": the bar is on (a corner icon opens it on every page). "off": it is off on all sites. Older versions also had
 // "auto" (shown when the pointer reached the top edge): it is read as "always".
 var PAGE_BAR_MODES = ["always", "off"];
-var PAGE_BAR_MAX_HIDDEN_SITES = 500;     // the same limit holds for floatSites and pushSites
+var PAGE_BAR_MAX_HIDDEN_SITES = 500;
 var PAGE_BAR_MAX_SITE_LENGTH = 253;
-// How the bar sits on a site. "push" (docked): the page is pushed down by the bar. "float": the bar floats over the page and
-// nothing moves. "auto": pushed, and the bar floats for the rest of a page's life when the push clearly does not fit it.
-// PAGE_BAR_SET_SITE_MODE asks for "float" or "push". "push" is a saved choice to keep docking, so the page never floats by itself.
-var PAGE_BAR_SITE_MODES = ["float", "push"];
 
 // A host the way getFullDomain writes it: trimmed, lower case, no leading "www.". "" when unusable.
 function pbNormalizeSite(site) {
@@ -62,35 +57,30 @@ function pbNormalizeSite(site) {
   return site.trim().toLowerCase().replace(/^www\./, "");
 }
 
-// A list of hosts, cleaned: normalised, no duplicates, none too long, at most PAGE_BAR_MAX_HIDDEN_SITES. skip: hosts to leave out.
-function pbCleanSiteList(list, skip) {
+// A list of hosts, cleaned: normalised, no duplicates, none too long, at most PAGE_BAR_MAX_HIDDEN_SITES.
+function pbCleanSiteList(list) {
   var out = [];
   if (!Array.isArray(list)) return out;
   var seen = {};
   for (var i = 0; i < list.length && out.length < PAGE_BAR_MAX_HIDDEN_SITES; i++) {
     var site = pbNormalizeSite(list[i]);
     if (!site || site.length > PAGE_BAR_MAX_SITE_LENGTH || Object.prototype.hasOwnProperty.call(seen, site)) continue;
-    if (skip && skip.indexOf(site) !== -1) continue;
     seen[site] = true;
     out.push(site);
   }
   return out;
 }
 
-// Always returns a clean { mode, hiddenSites, floatSites, pushSites }, whatever v is. A host is never in both floatSites and
-// pushSites (float wins). Settings stored by an older version have neither list: both come out empty.
+// Always returns a clean { mode, hiddenSites }, whatever v is. Settings stored by an older version may carry floatSites and
+// pushSites (the removed docked mode): they are read and dropped, and the next write leaves them out.
 function pbSanitizeSettings(v) {
   var mode = "always";
   var hiddenSites = [];
-  var floatSites = [];
-  var pushSites = [];
   if (v && typeof v === "object") {
     if (PAGE_BAR_MODES.indexOf(v.mode) !== -1) mode = v.mode;
     hiddenSites = pbCleanSiteList(v.hiddenSites);
-    floatSites = pbCleanSiteList(v.floatSites);
-    pushSites = pbCleanSiteList(v.pushSites, floatSites);
   }
-  return { mode: mode, hiddenSites: hiddenSites, floatSites: floatSites, pushSites: pushSites };
+  return { mode: mode, hiddenSites: hiddenSites };
 }
 
 // site is a host as getFullDomain returns it.
@@ -98,15 +88,6 @@ function pbIsSiteHidden(settings, site) {
   var wanted = pbNormalizeSite(site);
   if (!wanted || !settings || !Array.isArray(settings.hiddenSites)) return false;
   return settings.hiddenSites.indexOf(wanted) !== -1;
-}
-
-// "float", "push" or "auto" (the default) for a host.
-function pbSiteMode(settings, site) {
-  var wanted = pbNormalizeSite(site);
-  if (!wanted || !settings) return "auto";
-  if (Array.isArray(settings.floatSites) && settings.floatSites.indexOf(wanted) !== -1) return "float";
-  if (Array.isArray(settings.pushSites) && settings.pushSites.indexOf(wanted) !== -1) return "push";
-  return "auto";
 }
 
 // ===== Clicks =====
@@ -154,8 +135,8 @@ function pbIsLight(c) {
 
 // ===== Whether the bar may show =====
 // Only html pages that are big enough and not in fullscreen. A modal dialog does not hide it: the dialog's own
-// layer sits above the bar, and hiding the bar for it would move the page down and up again. The size is only asked
-// for before the bar shows (shown: false): a bar that is up stays when the window gets smaller (DevTools, a resize).
+// layer sits above the bar. The size is only asked for before the bar shows (shown: false): a bar that is up stays when
+// the window gets smaller (DevTools, a resize).
 function pbShouldShow(s) {
   if (!s) return false;
   if (s.mode !== "always") return false;

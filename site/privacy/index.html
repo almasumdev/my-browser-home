@@ -38,7 +38,7 @@
 <li>Your shortcut tiles and bookmarks: names, web addresses, folders and order.</li>
 <li>Your chosen background photo, small previews of the photo choices, and a copy used to paint the page quickly.</li>
 <li>Site icons: small copies of icons so the page loads fast.</li>
-<li>Your settings, including the bookmarks bar on web pages (on, always, or off) and the list of sites where you hid the bar.</li>
+<li>Your settings, including the bookmarks bar on web pages (on or off) and the list of sites where you hid the bar.</li>
 <li>The Google accounts list (name, email address and picture of the accounts you are signed in to in Chrome), if you open the accounts list.</li>
 <li>If you sign in for sync: your email address, display name, a user id and sign-in tokens.</li>
 </ul>
@@ -79,11 +79,12 @@
 
 <h2>6. The bookmarks bar on web pages</h2>
 
-<p>If you leave it on, the extension adds a small script to web pages (http and https) that draws a bookmarks bar at the top of the page.</p>
+<p>If you leave it on, the extension adds a small script to web pages (http and https). When you rest the pointer in the top right corner of a page, the script shows a small bookmark icon. When you click the icon, it opens a bookmarks bar over the top of the page. The bar floats over the page. It never moves or changes the page.</p>
 
 <ul>
 <li>It never reads the content of the page. It does not read text, forms, passwords, links or images on the page.</li>
 <li>It never sends information about the page to us or to anyone.</li>
+<li>To show the icon, the script watches where the pointer is near the top right corner of the page. This happens on your device only. The position is never stored and never sent.</li>
 <li>When you press the bookmark button, the bar saves the page's address and title to your bookmarks. They stay on your device and sync with your other bookmarks if you use sync. Nothing is sent to us.</li>
 <li>It shows only your own bookmarks. To work, the extension looks at the address of the page you are on to check whether you hid the bar on that site. This check stays on your device.</li>
 <li>When you choose "Hide on this site", the site name (for example example.com) is saved on your device in the hidden list. This is not saved for Incognito windows.</li>

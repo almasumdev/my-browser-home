@@ -220,7 +220,7 @@ function keysOf(value, found) {
   assert('an odd zoom becomes 1', res.zoom === 1);
 
   // ----- Senders -----
-  const types = ['PAGE_BAR_GET_MODEL', 'PAGE_BAR_GET_ICONS', 'PAGE_BAR_OPEN', 'PAGE_BAR_OPEN_FOLDER', 'PAGE_BAR_OPEN_PANEL', 'PAGE_BAR_HIDE_SITE', 'PAGE_BAR_SET_SITE_MODE', 'PAGE_BAR_TURN_OFF',
+  const types = ['PAGE_BAR_GET_MODEL', 'PAGE_BAR_GET_ICONS', 'PAGE_BAR_OPEN', 'PAGE_BAR_OPEN_FOLDER', 'PAGE_BAR_OPEN_PANEL', 'PAGE_BAR_HIDE_SITE', 'PAGE_BAR_TURN_OFF',
     'PAGE_BAR_GET_PAGE', 'PAGE_BAR_SAVE_PAGE', 'PAGE_BAR_UPDATE_SAVED', 'PAGE_BAR_REMOVE_SAVED', 'PAGE_BAR_GET_ACCOUNTS', 'PAGE_BAR_OPEN_ACCOUNT'];
   const refusedSenders = {
     'a frame that is not the top frame': sender({ frameId: 1 }),
@@ -400,7 +400,7 @@ function keysOf(value, found) {
   test = createContext();
   res = await ask(test, { type: 'PAGE_BAR_HIDE_SITE', site: 'evil.example', url: 'https://evil.example/' }, sender());
   assert('HIDE_SITE stores the host of the sender without www.', res.ok === true && res.site === 'example.org' &&
-    same(test.local.pageBarSettingsV1, { mode: 'always', hiddenSites: ['example.org'], floatSites: [], pushSites: [] }));
+    same(test.local.pageBarSettingsV1, { mode: 'always', hiddenSites: ['example.org'] }));
   res = await ask(test, { type: 'PAGE_BAR_GET_MODEL' }, sender());
   assert('a hidden site gets no model', res.ok === true && res.siteHidden === true && res.mode === 'always' && !('model' in res));
   test.local.pageBarSettingsV1 = { mode: 'auto', hiddenSites: [] };
@@ -425,68 +425,16 @@ function keysOf(value, found) {
   assert('a full hide list refuses one more and keeps the old ones', res.ok === false && test.local.pageBarSettingsV1.hiddenSites.length === 500 &&
     test.local.pageBarSettingsV1.hiddenSites.indexOf('one-more.example') === -1);
 
-  // ----- SET_SITE_MODE (float or push on this site) -----
+  // ----- The removed docked mode: no SET_SITE_MODE, no site mode, old lists are dropped -----
   test = createContext();
   res = await ask(test, { type: 'PAGE_BAR_GET_MODEL' }, sender());
-  assert('GET_MODEL says auto for a site with no choice', res.siteMode === 'auto');
-  res = await ask(test, { type: 'PAGE_BAR_SET_SITE_MODE', mode: 'float', site: 'evil.example', url: 'https://evil.example/' }, sender());
-  assert('SET_SITE_MODE float stores the host of the sender without www.', res.ok === true && res.site === 'example.org' && res.siteMode === 'float' &&
-    same(test.local.pageBarSettingsV1, { mode: 'always', hiddenSites: [], floatSites: ['example.org'], pushSites: [] }));
-  res = await ask(test, { type: 'PAGE_BAR_GET_MODEL' }, sender());
-  assert('GET_MODEL says float, and still gives the model', res.siteMode === 'float' && res.siteHidden === false && !!res.model);
-  res = await ask(test, { type: 'PAGE_BAR_GET_MODEL' }, sender({ url: 'https://other.example/' }));
-  assert('another site is still auto', res.siteMode === 'auto');
-  res = await ask(test, { type: 'PAGE_BAR_SET_SITE_MODE', mode: 'float' }, sender({ url: 'https://example.org/again' }));
-  assert('floating a site twice keeps one entry', res.ok === true && same(test.local.pageBarSettingsV1.floatSites, ['example.org']));
-  res = await ask(test, { type: 'PAGE_BAR_SET_SITE_MODE', mode: 'push' }, sender());
-  assert('push moves the host from the float list to the push list', res.ok === true && res.siteMode === 'push' &&
-    same(test.local.pageBarSettingsV1.floatSites, []) && same(test.local.pageBarSettingsV1.pushSites, ['example.org']));
-  res = await ask(test, { type: 'PAGE_BAR_GET_MODEL' }, sender());
-  assert('GET_MODEL says push', res.siteMode === 'push');
-  res = await ask(test, { type: 'PAGE_BAR_SET_SITE_MODE', mode: 'float' }, sender({ url: 'https://News.Example.com:8080/x' }));
-  assert('float hosts are lower case, without the port, and the other list is kept', res.ok === true &&
-    same(test.local.pageBarSettingsV1.floatSites, ['news.example.com']) && same(test.local.pageBarSettingsV1.pushSites, ['example.org']));
+  assert('GET_MODEL no longer answers a site mode', res.ok === true && !('siteMode' in res) && !!res.model);
   res = await ask(test, { type: 'PAGE_BAR_SET_SITE_MODE', mode: 'float' }, sender());
-  assert('float takes the host back from the push list', same(test.local.pageBarSettingsV1.floatSites, ['news.example.com', 'example.org']) && same(test.local.pageBarSettingsV1.pushSites, []));
-  const modeBefore = JSON.stringify(test.local.pageBarSettingsV1);
-  for (const bad of [undefined, null, 'auto', 'Float', '', 5, ['float'], { mode: 'float' }]) {
-    res = await ask(test, { type: 'PAGE_BAR_SET_SITE_MODE', mode: bad }, sender());
-    if (res.ok !== false) throw new Error('a bad mode was accepted: ' + JSON.stringify(bad));
-  }
-  assert('a mode that is not float or push is refused and stores nothing', JSON.stringify(test.local.pageBarSettingsV1) === modeBefore);
-  res = await ask(test, { type: 'PAGE_BAR_SET_SITE_MODE', mode: 'float' }, sender({ url: 'https://www./x' }));
-  assert('a sender with no usable host stores nothing', res.ok === false && JSON.stringify(test.local.pageBarSettingsV1) === modeBefore);
-  test = createContext();
-  res = await ask(test, { type: 'PAGE_BAR_SET_SITE_MODE', mode: 'float' }, sender({ tab: { id: 3, index: 4, windowId: 9, incognito: true } }));
-  assert('SET_SITE_MODE from an Incognito tab is refused with a reason and stores nothing', res.ok === false && res.reason === 'incognito' && !('pageBarSettingsV1' in test.local));
-  test = createContext();
-  test.local.pageBarSettingsV1 = { mode: 'off', hiddenSites: [] };
-  res = await ask(test, { type: 'PAGE_BAR_SET_SITE_MODE', mode: 'float' }, sender());
-  assert('SET_SITE_MODE is refused while the bar is off', res.ok === false && same(test.local.pageBarSettingsV1, { mode: 'off', hiddenSites: [] }));
-  test = createContext();
-  test.local.pageBarSettingsV1 = { mode: 'always', hiddenSites: ['example.org'] };
-  res = await ask(test, { type: 'PAGE_BAR_SET_SITE_MODE', mode: 'float' }, sender());
-  assert('SET_SITE_MODE is refused on a hidden site', res.ok === false && same(test.local.pageBarSettingsV1, { mode: 'always', hiddenSites: ['example.org'] }));
-  test = createContext();
-  test.local.pageBarSettingsV1 = { mode: 'always', hiddenSites: [], floatSites: Array.from({ length: 500 }, (_, i) => 'site' + i + '.example') };
-  res = await ask(test, { type: 'PAGE_BAR_SET_SITE_MODE', mode: 'float' }, sender({ url: 'https://one-more.example/' }));
-  assert('a full float list refuses one more and keeps the old ones', res.ok === false && test.local.pageBarSettingsV1.floatSites.length === 500 &&
-    test.local.pageBarSettingsV1.floatSites.indexOf('one-more.example') === -1);
-  res = await ask(test, { type: 'PAGE_BAR_SET_SITE_MODE', mode: 'push' }, sender({ url: 'https://site7.example/' }));
-  assert('a push choice on a floating host still works when the float list is full', res.ok === true && test.local.pageBarSettingsV1.floatSites.length === 499 &&
-    same(test.local.pageBarSettingsV1.pushSites, ['site7.example']));
-  test = createContext();
-  const modeTab = sender({ tab: { id: 61, index: 4, windowId: 9 } });
-  let allowed = 0;
-  for (let i = 0; i < 12; i++) {
-    res = await ask(test, { type: 'PAGE_BAR_SET_SITE_MODE', mode: i % 2 ? 'push' : 'float' }, modeTab);
-    if (res.ok) allowed++;
-  }
-  assert('one tab may change the site mode 10 times in a minute, then it is refused with a reason', allowed === 10 && res.ok === false && res.reason === 'limit');
-  res = await ask(test, { type: 'PAGE_BAR_SET_SITE_MODE', mode: 'float' }, sender({ tab: { id: 62, index: 4, windowId: 9 } }));
-  assert('another tab has its own limit', res.ok === true);
-  res = await ask(test, { type: 'PAGE_BAR_HIDE_SITE' }, sender({ tab: { id: 62, index: 4, windowId: 9 } }));
-  assert('hiding a site is not counted by the site mode limit', res.ok === true);
+  assert('SET_SITE_MODE is not a message any more and stores nothing', (res === 'ignored' || (res && res.ok === false)) && !('pageBarSettingsV1' in test.local));
+  test.local.pageBarSettingsV1 = { mode: 'always', hiddenSites: [], floatSites: ['a.example'], pushSites: ['b.example'] };
+  res = await ask(test, { type: 'PAGE_BAR_HIDE_SITE' }, sender());
+  assert('settings stored by an older version lose floatSites and pushSites on the next write',
+    res.ok === true && same(test.local.pageBarSettingsV1, { mode: 'always', hiddenSites: ['example.org'] }));
 
   test = createContext();
   res = await ask(test, { type: 'PAGE_BAR_TURN_OFF', mode: 'always' }, sender());
