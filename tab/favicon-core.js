@@ -126,6 +126,10 @@ var ICON_SHAPE_CORE = 0.96;                // solid share of the ellipse inside 
 var ICON_PHOTO_COVER = 0.5;                // a photo fills at least half of its box
 var ICON_PHOTO_COLOURS = 24;               // and has this many colours (4 bits per channel) inside its edge
 var ICON_PHOTO_LUM_SD = 0.06;              // and this much spread in luminance
+var ICON_CORNER_SOLID = 230;               // a corner pixel this solid (about .9) counts as a sharp corner
+var ICON_ROUND_COVER = 0.86;               // a filled shape under this share of its box is a circle
+var ICON_SOFT_CORNER = 0.22;               // sharp squares are clipped to this corner radius (of the box side),
+                                           // the plate's ratio (4.17 / 18.33) and about what cipher's own icon has
 var ICON_RING_BELOW = 2;                   // own background edge under this against the tile: ring
 var ICON_PLATE_ABOVE = 0.5;                // faded share over this on the worst tile: plate
 var ICON_PLATE_TARGET = 7;                 // the plate darkens or lightens until the logo reaches this
@@ -186,7 +190,12 @@ function getIconPixelStats(px) {
 //     a circle, at any padding), or
 //   - it is a photo: half or more of its box is solid, with many colours and a wide luminance spread, or
 //   - 90% or more of the inner 20x20 is solid (the first rule, kept so nothing that passed before fails).
-// shape: "square" | "round" | "photo" | "glyph" | "empty", what made the call.
+// shape, what made the call:
+//   "square-sharp"  a filled square with solid corners (see sharpCorners)
+//                   (the page clips it to a soft corner, ICON_SOFT_CORNER)
+//   "rounded"       a filled square with rounded corners, "round" a circle
+//   "photo"         a many-colour photo of another shape, "filled" only the old inner 20x20 rule held
+//   "glyph"         no background of its own, "empty" nothing solid
 // box: { x, y, w, h } of the solid pixels. boxCov: solid share of the box. core: solid share of its ellipse.
 // edge: the median colour of the solid pixels that touch transparency (or the canvas border).
 // px: every solid pixel. gL: luminance of their mean colour. empty: nothing solid at all.
@@ -253,12 +262,27 @@ function analyzeFaviconPixels(data, size) {
     lumSd = Math.sqrt(Math.max(0, sum2 / inside.length - mean * mean));
   }
 
+  // Sharp corners, at all four corners of the box: the pixel one in on the diagonal is solid (about .9),
+  // and the corner pixel itself is at least half solid (a soft edge from scaling still passes). A rounding
+  // of 2px or more on the 32px canvas cuts the corner pixel away.
+  function sharpCorners() {
+    if (box.w < 4 || box.h < 4) return false;
+    var corners = [[x0, y0, 1, 1], [x1, y0, -1, 1], [x0, y1, 1, -1], [x1, y1, -1, -1]];
+    for (var k2 = 0; k2 < 4; k2++) {
+      var cc = corners[k2];
+      if (alphaAt(cc[0], cc[1]) < ICON_SOLID_ALPHA) return false;
+      if (alphaAt(cc[0] + cc[2], cc[1] + cc[3]) < ICON_CORNER_SOLID) return false;
+    }
+    return true;
+  }
   var bigEnough = box.w >= S * ICON_BOX_MIN_SIDE && box.h >= S * ICON_BOX_MIN_SIDE;
   var shape = "glyph";
   if (!px.length) shape = "empty";
-  else if (bigEnough && boxCov >= ICON_SHAPE_COVER && core >= ICON_SHAPE_CORE) shape = boxCov >= 0.95 ? "square" : "round";
+  else if (bigEnough && boxCov >= ICON_SHAPE_COVER && core >= ICON_SHAPE_CORE) {
+    shape = sharpCorners() ? "square-sharp" : boxCov < ICON_ROUND_COVER ? "round" : "rounded";
+  }
   else if (bigEnough && boxCov >= ICON_PHOTO_COVER && colours >= ICON_PHOTO_COLOURS && lumSd >= ICON_PHOTO_LUM_SD) shape = "photo";
-  else if (innerCov >= ICON_OWN_BG_SHARE) shape = "square";
+  else if (innerCov >= ICON_OWN_BG_SHARE) shape = "filled";
   return {
     ownBg: shape !== "glyph" && shape !== "empty",
     shape: shape,
@@ -274,6 +298,17 @@ function analyzeFaviconPixels(data, size) {
     gL: px.length ? rgbLuminance(meanRgb(px)) : 0,
     empty: px.length === 0
   };
+}
+
+// The soft corner for a sharp square, as a CSS clip-path on the icon's own box (so a square drawn with
+// padding inside the image is rounded at its own corners), or "" for every other shape.
+// Percentages of the image box; S is the analysis canvas size.
+function softCornerClip(analysis, size) {
+  if (!analysis || analysis.shape !== "square-sharp") return "";
+  var S = size || 32, b = analysis.box;
+  function pct(v) { return Math.round(v / S * 10000) / 100 + "%"; }
+  var r = Math.min(b.w, b.h) * ICON_SOFT_CORNER;
+  return "inset(" + pct(b.y) + " " + pct(S - b.x - b.w) + " " + pct(S - b.y - b.h) + " " + pct(b.x) + " round " + pct(r) + ")";
 }
 
 // Share of logo pixels that fade on a colour: under 3:1, or under 1.5:1 for a strongly coloured pixel

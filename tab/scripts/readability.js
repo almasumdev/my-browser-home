@@ -6,7 +6,8 @@
 //   data-glass, --bar-a-dark / --bar-a-light           the bar glass, always the same tone as the tiles
 // The page has one tone: pickPageTone tries light and dark on the bar and on the tiles together.
 // Per icon, on the shortcut tiles and the bar chips, it adds a plate or a thin ring only when the logo
-// would fade into its tile (layer two, data-layer on the icon's box).
+// would fade into its tile (layer two, data-layer on the icon's box). A logo that is a square with sharp
+// corners is clipped to a soft corner (data-corner="soft" on its box, clip-path on the img).
 // The rules are pure functions in theme-core.js and favicon-core.js. theme.js calls readabilitySetPhoto
 // whenever the shown photo changes.
 
@@ -410,10 +411,34 @@ function readIconBox(img) {
   return null;
 }
 
+// Sharp squares get a soft corner on their own box (softCornerClip). The ring of such an icon is drawn
+// by the box (::after, the same rounded box), since a clip-path would cut off a drop-shadow ring.
+// --sq-l, --sq-t, --sq-w, --sq-h, --sq-r are shares of the icon size.
+function readApplyCorner(img, box, an) {
+  var clip = an ? softCornerClip(an, READ_ICON_SIZE) : "";
+  if ((img.dataset.softClip || "") === clip) return;
+  var names = ["--sq-l", "--sq-t", "--sq-w", "--sq-h", "--sq-r"];
+  if (clip) {
+    var b = an.box, S = READ_ICON_SIZE;
+    img.dataset.softClip = clip;
+    img.style.clipPath = clip;
+    box.dataset.corner = "soft";
+    [b.x / S, b.y / S, b.w / S, b.h / S, Math.min(b.w, b.h) * ICON_SOFT_CORNER / S].forEach(function (v, i) {
+      box.style.setProperty(names[i], String(Math.round(v * 10000) / 10000));
+    });
+  } else {
+    delete img.dataset.softClip;
+    img.style.removeProperty("clip-path");
+    delete box.dataset.corner;
+    names.forEach(function (n) { box.style.removeProperty(n); });
+  }
+}
+
 function readApplyIcon(img, tileCols, barCols) {
   var box = readIconBox(img);
   if (!box) return;
   var an = readAnalyze(img);
+  readApplyCorner(img, box, an);
   var cols = img.classList.contains("shortcut-icon") ? tileCols : barCols;
   readSetLayer(box, an && cols ? decideIconLayer(an, cols) : null);
 }

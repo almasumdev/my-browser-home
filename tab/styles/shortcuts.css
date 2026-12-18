@@ -152,6 +152,23 @@ body[data-tile="light"] {
     filter: drop-shadow(0 0 0.7px var(--ring-c)) drop-shadow(0 0 0.7px var(--ring-c));
 }
 
+/* A sharp square logo is clipped to a soft corner (data-corner="soft", clip-path on the img from
+   readability.js). A clip would cut off the drop-shadow ring, so its ring is drawn here instead, on the
+   same rounded box: --sq-* place it on the logo's own square inside the 20px icon. */
+.shortcut-icon-wrapper[data-corner="soft"][data-layer="ring"] .shortcut-icon { filter: none; }
+.shortcut-icon-wrapper[data-corner="soft"][data-layer="ring"]::after {
+    content: "";
+    position: absolute;
+    z-index: 2;
+    left: calc(50% - 10px + var(--sq-l) * 20px);
+    top: calc(50% - 10px + var(--sq-t) * 20px);
+    width: calc(var(--sq-w) * 20px);
+    height: calc(var(--sq-h) * 20px);
+    border-radius: calc(var(--sq-r) * 20px);
+    box-shadow: 0 0 0 0.5px var(--ring-c), 0 0 1.4px 0.5px var(--ring-c);
+    pointer-events: none;
+}
+
 /* The letter avatar is a filled circle, so it gets the room the 48px tile has. */
 .shortcut-icon.fav-letter {
     width: 24px;

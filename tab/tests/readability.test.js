@@ -143,17 +143,34 @@ assert('the photo is round and colourful', PHOTO.shape === 'round' && PHOTO.colo
 assert('a circular photo never gets a plate, on either tile', c.decideIconLayer(PHOTO, [DARK_TILE]).layer !== 'plate' && c.decideIconLayer(PHOTO, [LIGHT_TILE]).layer !== 'plate');
 assert('a padded small glyph is still a glyph', PADDED_GLYPH.ownBg === false && PADDED_GLYPH.shape === 'glyph');
 assert('a padded dark glyph on a dark tile gets a plate', c.decideIconLayer(PADDED_GLYPH, [DARK_TILE]).layer === 'plate');
-assert('a padded rounded-square app icon brings its own background', APP_ICON.ownBg === true && APP_ICON.shape === 'round');
+assert('a padded rounded-square app icon brings its own background', APP_ICON.ownBg === true && APP_ICON.shape === 'rounded');
 const appOnDark = c.decideIconLayer(APP_ICON, [DARK_TILE]);
 assert('a dark app icon on a dark tile gets a ring, never a plate', appOnDark.layer === 'ring' && appOnDark.ringColor === 'rgba(255,255,255,.75)');
 assert('a thin glyph like GitHub has no background of its own', GITHUB.ownBg === false && GITHUB.core < 0.96);
 assert('GitHub on a dark tile gets a plate', c.decideIconLayer(GITHUB, [DARK_TILE]).layer === 'plate');
 assert('a white X has no background of its own', WHITE_X.ownBg === false && WHITE_X.boxCov < 0.5);
 assert('a white X on a light tile gets a dark plate', c.decideIconLayer(WHITE_X, [LIGHT_TILE]).layer === 'plate');
-assert('a red square counts as a square', RED_SQUARE.shape === 'square');
+assert('a red square counts as a sharp square', RED_SQUARE.shape === 'square-sharp');
 // A photo of any shape: many colours over half its box, here a cut-out person (head and shoulders).
 const CUTOUT_PHOTO = c.analyzeFaviconPixels(icon((x, y) => (inCircle(x, y, 16, 10, 7) || inRoundRect(x, y, 4, 28, 6) && y >= 18 ? photoPx(x, y).concat(255) : null)));
 assert('a cut-out photo that is not round still brings its own background', CUTOUT_PHOTO.ownBg === true && CUTOUT_PHOTO.shape === 'photo');
+
+// ---- corner shape: only sharp squares get the soft corner ----
+// A full square with 90 degree corners and a white logo (like ayanbazar-admin).
+const SHARP = c.analyzeFaviconPixels(icon((x, y) => (inSquare(x, y, 0, 32) ? (inSquare(x, y, 10, 22) ? [255, 255, 255, 255] : [24, 26, 32, 255]) : null)));
+// The same square drawn with 6px of padding.
+const SHARP_PADDED = c.analyzeFaviconPixels(icon((x, y) => (inSquare(x, y, 6, 26) ? [24, 26, 32, 255] : null)));
+// A square that already has rounded corners, 22% of its side (like cipher).
+const ROUNDED = c.analyzeFaviconPixels(icon((x, y) => (inRoundRect(x, y, 0, 32, 7) ? [24, 26, 32, 255] : null)));
+const CIRCLE = c.analyzeFaviconPixels(icon((x, y) => (inCircle(x, y, 16, 16, 16) ? [24, 26, 32, 255] : null)));
+assert('a sharp square is square-sharp', SHARP.shape === 'square-sharp' && SHARP.ownBg === true);
+assert('a padded sharp square is square-sharp too', SHARP_PADDED.shape === 'square-sharp' && SHARP_PADDED.box.w === 20);
+assert('a square with rounded corners is rounded', ROUNDED.shape === 'rounded' && ROUNDED.ownBg === true);
+assert('a circle is round', CIRCLE.shape === 'round');
+assert('a glyph is a glyph', DARK_GLYPH.shape === 'glyph' && WHITE_X.shape === 'glyph' && GITHUB.shape === 'glyph');
+assert('a sharp square gets a 22% corner on its own box', c.softCornerClip(SHARP, 32) === 'inset(0% 0% 0% 0% round 22%)');
+assert('a padded square is clipped at its own corners', c.softCornerClip(SHARP_PADDED, 32) === 'inset(18.75% 18.75% 18.75% 18.75% round 13.75%)');
+assert('rounded icons, circles, photos and glyphs are never clipped', [ROUNDED, CIRCLE, PHOTO, APP_ICON, DARK_GLYPH, WHITE_X, EMPTY].every((a) => c.softCornerClip(a, 32) === ''));
 
 // ---- the bar glass ----
 const band = (rgb) => fill(rgb, 40);

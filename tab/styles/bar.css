@@ -66,6 +66,23 @@
 .bar-chip-favbox[data-layer="plate"] > .bar-chip-fav { transform: scale(.68); }
 .bar-chip-favbox[data-layer="ring"] > .bar-chip-fav { filter: drop-shadow(0 0 .7px var(--ring-c)) drop-shadow(0 0 .7px var(--ring-c)); }
 
+/* A sharp square logo is clipped to a soft corner (data-corner="soft", clip-path on the img from
+   readability.js). A clip would cut off the drop-shadow ring, so its ring is drawn here instead, on the
+   same rounded box: --sq-* place it on the logo's own square inside the 16px icon. */
+.bar-chip-favbox[data-corner="soft"][data-layer="ring"] > .bar-chip-fav { filter: none; }
+.bar-chip-favbox[data-corner="soft"][data-layer="ring"]::after {
+  content: "";
+  position: absolute;
+  z-index: 2;
+  left: calc(50% - 8px + var(--sq-l) * 16px);
+  top: calc(50% - 8px + var(--sq-t) * 16px);
+  width: calc(var(--sq-w) * 16px);
+  height: calc(var(--sq-h) * 16px);
+  border-radius: calc(var(--sq-r) * 16px);
+  box-shadow: 0 0 0 0.5px var(--ring-c), 0 0 1.4px 0.5px var(--ring-c);
+  pointer-events: none;
+}
+
 .bar-more { max-width: none; margin-left: auto; }
 .bar-sep { margin: 0 4px; }
 
