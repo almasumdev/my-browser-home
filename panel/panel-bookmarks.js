@@ -47,6 +47,12 @@ var PANEL_PB_HINTS = {
   off: "The bar is off on all sites."
 };
 var PANEL_PB_LABELS = { always: "On", off: "Off" };
+var PANEL_PB_MORE_MS = 220;
+
+// The "info" icon from the same Lucide set as tab/glass/icons.js, added here so the shared file stays as it is.
+if (typeof G_ICON_DATA !== "undefined" && !G_ICON_DATA.info) {
+  G_ICON_DATA.info = [["circle", { cx: "12", cy: "12", r: "10" }], ["path", { d: "M12 16v-4" }], ["path", { d: "M12 8h.01" }]];
+}
 
 document.addEventListener("paneltabchange", function (e) {
   if (!e.detail || e.detail.tab !== "bookmarks") return;
@@ -479,13 +485,27 @@ async function panelBmAdd(url, name) {
 function panelBmBuildPageBar() {
   var card = gEl("section", "glass pbm-card pbm-pagebar");
   card.setAttribute("aria-label", "Bar on web pages");
-  card.appendChild(gEl("h2", "g-title", "Bar on web pages"));
+  // Title with a small info button. The hint sits closed under the On/Off control until the button opens it.
+  var head = gEl("div", "pbm-pb-head");
+  head.appendChild(gEl("h2", "g-title", "Bar on web pages"));
+  var infoBtn = gButton({ icon: "info", ariaLabel: "About the bar on web pages" });
+  infoBtn.classList.add("pbm-pb-info");
+  infoBtn.replaceChildren(gIcon("info", 16));
+  infoBtn.setAttribute("aria-expanded", "false");
+  infoBtn.setAttribute("aria-controls", "pbm-pb-more");
+  infoBtn.addEventListener("click", function () { panelBmPbToggleHint(); });
+  head.appendChild(infoBtn);
+  card.appendChild(head);
 
   var group = gEl("div", "bv-seg");
   group.setAttribute("role", "radiogroup");
   group.setAttribute("aria-label", "Show the bar");
+  var more = gEl("div", "pbm-pb-more");
+  more.id = "pbm-pb-more";
+  more.hidden = true;
   var hint = gEl("p", "g-hint pbm-pb-hint");
   hint.id = "pbm-pb-hint";
+  more.appendChild(hint);
   group.setAttribute("aria-describedby", hint.id);
 
   var radios = [];
@@ -511,7 +531,7 @@ function panelBmBuildPageBar() {
     group.appendChild(b);
   });
   card.appendChild(group);
-  card.appendChild(hint);
+  card.appendChild(more);
 
   // Two lists with the same look: the sites the bar is hidden on, and the sites where it floats over the page.
   var hiddenBox = panelBmPbSiteBox("Hidden on these sites", "pbm-pb-sites-label");
@@ -520,11 +540,37 @@ function panelBmBuildPageBar() {
   card.appendChild(floatBox.sites);
 
   panelBm.pb = {
-    card: card, radios: radios, hint: hint, hiddenBox: hiddenBox, floatBox: floatBox,
+    card: card, radios: radios, hint: hint, more: more, infoBtn: infoBtn, moreTimer: null,
+    hiddenBox: hiddenBox, floatBox: floatBox,
     settings: pbSanitizeSettings(null)
   };
   panelBmPbLoad();
   return card;
+}
+
+// Opens or closes the hint with a short expand. With reduced motion it simply shows or hides.
+function panelBmPbToggleHint() {
+  var pb = panelBm.pb;
+  if (!pb) return;
+  var open = pb.infoBtn.getAttribute("aria-expanded") !== "true";
+  var still = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  pb.infoBtn.setAttribute("aria-expanded", open ? "true" : "false");
+  clearTimeout(pb.moreTimer);
+  pb.moreTimer = null;
+
+  if (open) {
+    pb.more.hidden = false;
+    if (still) { pb.more.classList.add("is-open"); return; }
+    void pb.more.offsetHeight; // start from the closed height
+    pb.more.classList.add("is-open");
+    return;
+  }
+  pb.more.classList.remove("is-open");
+  if (still) { pb.more.hidden = true; return; }
+  pb.moreTimer = setTimeout(function () {
+    pb.moreTimer = null;
+    if (pb.infoBtn.getAttribute("aria-expanded") !== "true") pb.more.hidden = true;
+  }, PANEL_PB_MORE_MS + 40);
 }
 
 function panelBmPbSiteBox(labelText, labelId) {

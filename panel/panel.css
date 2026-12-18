@@ -129,7 +129,25 @@ body[data-glass="light"] { --veil: rgba(244, 247, 251, .42); }
 .pbm-pagebar .g-title { padding: 0 4px; }
 .pbm-pagebar .bv-seg-btn { min-width: 0; padding: 0 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pbm-pagebar .bv-seg-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
-.pbm-pb-hint { padding: 0 4px; }
+.pbm-pb-head { display: flex; align-items: center; gap: 2px; min-width: 0; }
+.pbm-pb-head .g-title { flex: 0 1 auto; min-width: 0; }
+/* Small and quiet: a 16px icon in a 28px round hit area. The negative margin keeps the title row at its own height. */
+.pbm-pagebar .pbm-pb-info { width: 28px; height: 28px; margin: -3px 0; border-radius: 50%; color: var(--t2); }
+.pbm-pagebar .pbm-pb-info:hover { color: var(--t1); }
+.pbm-pagebar .pbm-pb-info[aria-expanded="true"] { color: var(--t1); background: var(--hover); }
+.pbm-pb-info:focus-visible { outline: 2px solid var(--ring); outline-offset: 0; }
+/* The hint opens under the control. Closed, the 0fr row and the -10px margin take back the card's gap, so opening
+   and closing never jump. */
+.pbm-pb-more {
+  display: grid; grid-template-rows: 0fr; margin-top: -10px;
+  transition: grid-template-rows .22s var(--ease-out);
+}
+.pbm-pb-more.is-open { grid-template-rows: 1fr; }
+.pbm-pb-hint { min-height: 0; overflow: hidden; padding: 10px 4px 0; opacity: 0; transition: opacity .18s var(--ease-out); }
+.pbm-pb-more.is-open .pbm-pb-hint { opacity: 1; }
+@media (prefers-reduced-motion: reduce) {
+  .pbm-pb-more, .pbm-pb-hint { transition: none; }
+}
 .pbm-pb-sites { display: flex; flex-direction: column; gap: 2px; margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--line); }
 .pbm-pb-label { padding: 8px 4px 4px; }
 .pbm-pb-list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
