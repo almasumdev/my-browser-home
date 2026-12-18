@@ -625,20 +625,38 @@ async function completeSync(mergeState, applied, session, dirtySnapshotAt, sourc
     return false;
 }
 
-// Runs the remote writes a few at a time. The signed-in session is checked before every batch: when it
-// changed, the rest is not sent (returns false) and nothing is marked as synced.
+// Runs the remote writes a few at a time. The signed-in session is checked before every batch, and each write
+// checks it again (fbSet). Resolves
+//   "ok"        every write went through
+//   "aborted"   the session changed: the rest is not sent and nothing is marked as synced
+//   "conflict"  a document changed on another computer since it was read (a failed precondition): the rest is
+//               not sent, and the caller reads the remote again and merges again
+// A write that fails for any other reason throws (after every write of its batch settled).
 var SYNC_WRITE_BATCH = 20;
 
 async function runSyncWriteBatches(jobs, session) {
     for (var i = 0; i < jobs.length; i += SYNC_WRITE_BATCH) {
-        if (!syncSessionMatches(session)) return false;
-        // Every write of the batch settles before an error goes up: the caller releases the sync lock after
+        if (!syncSessionMatches(session)) return "aborted";
+        // Every write of the batch settles before anything is reported: the caller releases the sync lock after
         // this, and a write still on its way would land after the next sync pushed something newer.
-        await syncSettleAll(jobs.slice(i, i + SYNC_WRITE_BATCH).map(function (job) {
-            return fbSet(job.path, job.obj);
+        var results = await Promise.allSettled(jobs.slice(i, i + SYNC_WRITE_BATCH).map(function (job) {
+            return fbSet(job.path, job.obj, true, { session: session, precondition: job.precondition || null });
         }));
+        var failure = null;
+        var accountChanged = false;
+        var conflict = false;
+        for (var k = 0; k < results.length; k++) {
+            if (results[k].status !== "rejected") continue;
+            var reason = results[k].reason;
+            if (reason && reason.syncAccountChanged) accountChanged = true;
+            else if (reason && reason.syncConflict) conflict = true;
+            else if (!failure) failure = reason || new Error("Write failed");
+        }
+        if (failure) throw failure;
+        if (accountChanged) return "aborted";
+        if (conflict) return "conflict";
     }
-    return true;
+    return "ok";
 }
 
 // The whole push (merge, local write, remote writes, dirty flags) runs under the sync lock, so two pages of
@@ -648,6 +666,12 @@ async function fbSaveAll() {
     if (!session) return;
     return withSyncLock(function () { return fbSaveAllLocked(session); });
 }
+
+// Another computer can change a document between the moment this one read the remote and the moment it
+// writes. Every write says "only if it is still as I read it"; when one is refused, the whole push starts
+// again from a fresh read (the merge then includes that change). After this many tries the push ends with the
+// error state, the dirty flags stay, and the automatic retry runs again later.
+var SYNC_PUSH_ATTEMPTS = 3;
 
 async function fbSaveAllLocked(session) {
     // Waiting for the lock can take a while: the sign-in may have changed.
@@ -660,94 +684,109 @@ async function fbSaveAllLocked(session) {
     try {
         syncId = session.uid;
         docPath = getLegacySyncDocPath(syncId);
-
-        var remoteSnapshot = await loadRemoteSyncSnapshot(syncId);
-        var merged = await mergeAndApplyRemoteSnapshot(remoteSnapshot, "push", session);
-        if (merged && merged.ownerMismatch) {
-            setSyncIcon("error");
-            return;
+        for (var attempt = 0; attempt < SYNC_PUSH_ATTEMPTS; attempt++) {
+            var outcome = await pushSyncOnce(session, dirtySnapshotAt, iconBefore);
+            if (outcome !== "conflict") return;
+            logSyncEvent("push", "conflict", { attempt: attempt + 1 });
         }
-        // Signed out, or another account, while this ran (in another tab): nothing is uploaded.
-        if (!merged || !syncSessionMatches(session)) {
-            if (iconBefore) setSyncIcon(iconBefore);
-            return;
-        }
-        var mergeState = merged.mergeState;
-        var applied = merged.applied;
-        var shortcutWrites = getCollectionRemoteWrites("shortcuts", mergeState.mergedShortcuts, mergeState.shortcutState.mergedDeleted, remoteSnapshot.shortcuts || [], mergeState.shortcutState.rejectedIds);
-        var bookmarkWrites = getCollectionRemoteWrites("bookmarks", mergeState.mergedBookmarks, mergeState.bookmarkState.mergedDeleted, remoteSnapshot.bookmarks || [], mergeState.bookmarkState.rejectedIds);
-        var folderWrites = getCollectionRemoteWrites("bookmarkFolders", mergeState.mergedFolders, mergeState.folderState.mergedDeleted, remoteSnapshot.bookmarkFolders || [], mergeState.folderState.rejectedIds);
-        var aiRailWrites = mergeState.aiRailsLoaded
-            ? getCollectionRemoteWrites("aiRails", mergeState.aiRailsState.mergedItems, mergeState.aiRailsState.mergedDeleted, remoteSnapshot.aiRails || [], mergeState.aiRailsState.rejectedIds)
-            : { upserts: [], tombstones: [] };
-        var settingsUpdatedAt = mergeState.mergedBg === mergeState.remoteBg && remoteSnapshot.settings && remoteSnapshot.settings.updatedAt
-            ? remoteSnapshot.settings.updatedAt
-            : (isSyncDirty("customBg") ? Date.now() : (remoteSnapshot.settings && remoteSnapshot.settings.updatedAt ? remoteSnapshot.settings.updatedAt : Date.now()));
-        var expectedSettings = buildSyncSettingsDocument(mergeState.mergedBg, settingsUpdatedAt);
-        var writeJobs = [];
-        var collectionWrites = {
-            shortcuts: shortcutWrites,
-            bookmarks: bookmarkWrites,
-            bookmarkFolders: folderWrites,
-            aiRails: aiRailWrites
-        };
-
-        for (var collectionKey in collectionWrites) {
-            if (!Object.prototype.hasOwnProperty.call(collectionWrites, collectionKey)) continue;
-            var collectionWrite = collectionWrites[collectionKey];
-            for (var i = 0; i < collectionWrite.upserts.length; i++) {
-                writeJobs.push({ path: getSyncItemDocPath(syncId, collectionKey, collectionWrite.upserts[i].id), obj: collectionWrite.upserts[i] });
-            }
-            for (var j = 0; j < collectionWrite.tombstones.length; j++) {
-                writeJobs.push({ path: getSyncItemDocPath(syncId, collectionKey, collectionWrite.tombstones[j].id), obj: collectionWrite.tombstones[j] });
-            }
-        }
-
-        if (!syncDocMatches(remoteSnapshot.settings, expectedSettings)) {
-            writeJobs.push({ path: getSyncSettingsDocPath(syncId), obj: expectedSettings });
-        }
-
-        if (writeJobs.length === 0 && !applied.changed) {
-            logSyncEvent("push", "noop", { reason: "no-item-writes" });
-            await completeSync(mergeState, applied, session, dirtySnapshotAt, "push", iconBefore);
-            return;
-        }
-
-        try {
-            var sent = await runSyncWriteBatches(writeJobs, session);
-            if (!sent) {
-                logSyncEvent("push", "aborted", { reason: "account-changed" });
-                if (iconBefore) setSyncIcon(iconBefore);
-                return;
-            }
-            lastWrittenHash = JSON.stringify({
-                shortcuts: mergeState.mergedShortcuts,
-                bookmarks: mergeState.mergedBookmarks,
-                bookmarkFolders: mergeState.mergedFolders,
-                customBg: mergeState.mergedBg,
-                aiRails: mergeState.mergedAiRails,
-                deleted: mergeState.mergedDeletedState
-            });
-            lastSeenRemoteRevision = settingsUpdatedAt;
-            logSyncEvent("push", "success", {
-                writes: writeJobs.length,
-                shortcuts: shortcutWrites.upserts.length + shortcutWrites.tombstones.length,
-                bookmarks: bookmarkWrites.upserts.length + bookmarkWrites.tombstones.length,
-                bookmarkFolders: folderWrites.upserts.length + folderWrites.tombstones.length,
-                aiRails: aiRailWrites.upserts.length + aiRailWrites.tombstones.length
-            });
-            await completeSync(mergeState, applied, session, dirtySnapshotAt, "push", iconBefore);
-        } catch (e) {
-            logSyncEvent("push", "error", {
-                message: e && e.message ? e.message : String(e)
-            });
-            setSyncIcon("error");
-            return;
-        }
+        logSyncEvent("push", "error", { message: "Documents kept changing on another computer." });
+        setSyncIcon("error");
     } catch (e) {
         setSyncIcon("error");
         throw e;
     }
+}
+
+// One read, merge and write round. Resolves "done" (finished, or ended with the error state), "aborted" (the
+// session changed) or "conflict" (a write was refused, read again).
+async function pushSyncOnce(session, dirtySnapshotAt, iconBefore) {
+    var remoteSnapshot = await loadRemoteSyncSnapshot(syncId, session);
+    var merged = await mergeAndApplyRemoteSnapshot(remoteSnapshot, "push", session);
+    if (merged && merged.ownerMismatch) {
+        setSyncIcon("error");
+        return "done";
+    }
+    // Signed out, or another account, while this ran (in another tab): nothing is uploaded.
+    if (!merged || !syncSessionMatches(session)) {
+        if (iconBefore) setSyncIcon(iconBefore);
+        return "aborted";
+    }
+    var mergeState = merged.mergeState;
+    var applied = merged.applied;
+    var shortcutWrites = getCollectionRemoteWrites("shortcuts", mergeState.mergedShortcuts, mergeState.shortcutState.mergedDeleted, remoteSnapshot.shortcuts || [], mergeState.shortcutState.rejectedIds);
+    var bookmarkWrites = getCollectionRemoteWrites("bookmarks", mergeState.mergedBookmarks, mergeState.bookmarkState.mergedDeleted, remoteSnapshot.bookmarks || [], mergeState.bookmarkState.rejectedIds);
+    var folderWrites = getCollectionRemoteWrites("bookmarkFolders", mergeState.mergedFolders, mergeState.folderState.mergedDeleted, remoteSnapshot.bookmarkFolders || [], mergeState.folderState.rejectedIds);
+    var aiRailWrites = mergeState.aiRailsLoaded
+        ? getCollectionRemoteWrites("aiRails", mergeState.aiRailsState.mergedItems, mergeState.aiRailsState.mergedDeleted, remoteSnapshot.aiRails || [], mergeState.aiRailsState.rejectedIds)
+        : { upserts: [], tombstones: [] };
+    var settingsUpdatedAt = mergeState.mergedBg === mergeState.remoteBg && remoteSnapshot.settings && remoteSnapshot.settings.updatedAt
+        ? remoteSnapshot.settings.updatedAt
+        : (isSyncDirty("customBg") ? Date.now() : (remoteSnapshot.settings && remoteSnapshot.settings.updatedAt ? remoteSnapshot.settings.updatedAt : Date.now()));
+    var expectedSettings = buildSyncSettingsDocument(mergeState.mergedBg, settingsUpdatedAt);
+    var writeJobs = [];
+    var collectionWrites = {
+        shortcuts: shortcutWrites,
+        bookmarks: bookmarkWrites,
+        bookmarkFolders: folderWrites,
+        aiRails: aiRailWrites
+    };
+    var updateTimes = remoteSnapshot.updateTimes || {};
+
+    for (var collectionKey in collectionWrites) {
+        if (!Object.prototype.hasOwnProperty.call(collectionWrites, collectionKey)) continue;
+        var collectionWrite = collectionWrites[collectionKey];
+        var docs = collectionWrite.upserts.concat(collectionWrite.tombstones);
+        for (var i = 0; i < docs.length; i++) {
+            writeJobs.push({
+                path: getSyncItemDocPath(syncId, collectionKey, docs[i].id),
+                obj: docs[i],
+                precondition: getSyncWritePrecondition(updateTimes[collectionKey], docs[i].id)
+            });
+        }
+    }
+
+    if (!syncDocMatches(remoteSnapshot.settings, expectedSettings)) {
+        writeJobs.push({ path: getSyncSettingsDocPath(syncId), obj: expectedSettings, precondition: getSyncDocPrecondition(updateTimes.settings) });
+    }
+
+    if (writeJobs.length === 0 && !applied.changed) {
+        logSyncEvent("push", "noop", { reason: "no-item-writes" });
+        await completeSync(mergeState, applied, session, dirtySnapshotAt, "push", iconBefore);
+        return "done";
+    }
+
+    try {
+        var sent = await runSyncWriteBatches(writeJobs, session);
+        if (sent === "aborted") {
+            logSyncEvent("push", "aborted", { reason: "account-changed" });
+            if (iconBefore) setSyncIcon(iconBefore);
+            return "aborted";
+        }
+        if (sent === "conflict") return "conflict";
+        lastWrittenHash = JSON.stringify({
+            shortcuts: mergeState.mergedShortcuts,
+            bookmarks: mergeState.mergedBookmarks,
+            bookmarkFolders: mergeState.mergedFolders,
+            customBg: mergeState.mergedBg,
+            aiRails: mergeState.mergedAiRails,
+            deleted: mergeState.mergedDeletedState
+        });
+        lastSeenRemoteRevision = settingsUpdatedAt;
+        logSyncEvent("push", "success", {
+            writes: writeJobs.length,
+            shortcuts: shortcutWrites.upserts.length + shortcutWrites.tombstones.length,
+            bookmarks: bookmarkWrites.upserts.length + bookmarkWrites.tombstones.length,
+            bookmarkFolders: folderWrites.upserts.length + folderWrites.tombstones.length,
+            aiRails: aiRailWrites.upserts.length + aiRailWrites.tombstones.length
+        });
+        await completeSync(mergeState, applied, session, dirtySnapshotAt, "push", iconBefore);
+    } catch (e) {
+        logSyncEvent("push", "error", {
+            message: e && e.message ? e.message : String(e)
+        });
+        setSyncIcon("error");
+    }
+    return "done";
 }
 
 async function fbLoadAll() {
@@ -771,7 +810,7 @@ async function fbLoadAllLocked(session) {
     }
     var dirtySnapshotAt = Date.now();
     try {
-        var remoteSnapshot = await loadRemoteSyncSnapshot(session.uid);
+        var remoteSnapshot = await loadRemoteSyncSnapshot(session.uid, session);
         var merged = await mergeAndApplyRemoteSnapshot(remoteSnapshot, "pull", session);
         if (!merged) return;
         if (merged.ownerMismatch) {

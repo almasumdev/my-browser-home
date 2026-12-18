@@ -355,7 +355,10 @@ function syncDocMatches(source, expected) {
     return stableStringifySyncValue(projectSyncDocLike(source, expected)) === stableStringifySyncValue(expected);
 }
 
-async function fbListCollection(path, retry, pageToken) {
+// times (optional): a map this fills with the updateTime of every document it lists (by the id in its path,
+// also for documents that are skipped as not ours). A later write of that document can then say "only if it
+// still has this updateTime" (see fbSet).
+async function fbListCollection(path, retry, pageToken, times) {
     if (retry === undefined) retry = true;
     var suffix = "?pageSize=500";
     if (pageToken) suffix += "&pageToken=" + encodeURIComponent(pageToken);
@@ -371,7 +374,7 @@ async function fbListCollection(path, retry, pageToken) {
         }
         if ((r.status === 401 || r.status === 403) && retry) {
             await refreshToken();
-            return fbListCollection(path, false, pageToken);
+            return fbListCollection(path, false, pageToken, times);
         }
         if (!r.ok) throw new Error(((await r.json()).error || {}).message || "Read failed");
         var payload = await r.json();
@@ -381,6 +384,7 @@ async function fbListCollection(path, retry, pageToken) {
                 var doc = payload.documents[i];
                 var value = doc && doc.fields ? unmap(doc) : {};
                 var pathId = doc && doc.name ? String(doc.name).split("/").pop() : "";
+                if (times && pathId) times[pathId] = typeof doc.updateTime === "string" && doc.updateTime ? doc.updateTime : null;
                 // The id inside the document must be the id in its path, or it is not a record of ours.
                 if (value.id && pathId && value.id !== pathId) continue;
                 if (!value.id && pathId) value.id = pathId;
@@ -392,23 +396,32 @@ async function fbListCollection(path, retry, pageToken) {
             nextPageToken: payload.nextPageToken || null
         };
     } catch (e) {
-        if (retry) return fbListCollection(path, false, pageToken);
+        if (retry) return fbListCollection(path, false, pageToken, times);
         throw e;
     }
 }
 
-async function fbListCollectionAll(path) {
+// meta (optional): meta.updateTimes is set to the map of document id -> updateTime of everything listed. A
+// replacement of this function that does not touch meta leaves it unset, and nothing is then written
+// conditionally (getSyncWritePrecondition).
+async function fbListCollectionAll(path, meta) {
     var documents = [];
     var pageToken = null;
+    var times = null;
+    if (meta) {
+        times = newSyncMap();
+        meta.updateTimes = times;
+    }
     do {
-        var page = await fbListCollection(path, true, pageToken);
+        var page = await fbListCollection(path, true, pageToken, times);
         if (Array.isArray(page.documents)) documents = documents.concat(page.documents);
         pageToken = page.nextPageToken || null;
     } while (pageToken);
     return documents;
 }
 
-async function ensureSyncSchemaMigrated(uid) {
+// session (optional): the sign-in the migration runs for; its writes stop when it changed.
+async function ensureSyncSchemaMigrated(uid, session) {
     var metaPath = getSyncMetaDocPath(uid);
     // A failed read (timeout, server error) must stop the migration: read as "no document" it would mark the
     // account as migrated without its old data.
@@ -429,12 +442,12 @@ async function ensureSyncSchemaMigrated(uid) {
                 if (!config.isValidItem(item)) continue;
                 // A legacy record with an id that cannot be a document id stays local only.
                 if (!isSafeSyncDocId(collectionKey, item.id)) continue;
-                writes.push(fbSet(getSyncItemDocPath(uid, collectionKey, item.id), buildActiveSyncItemDocument(collectionKey, item)));
+                writes.push(fbSet(getSyncItemDocPath(uid, collectionKey, item.id), buildActiveSyncItemDocument(collectionKey, item), true, { session: session }));
             }
         }
         if (Object.prototype.hasOwnProperty.call(legacyDoc, "customBg")) {
             var legacyRevision = legacyDoc && legacyDoc._syncMeta && legacyDoc._syncMeta.rev ? legacyDoc._syncMeta.rev : now;
-            writes.push(fbSet(getSyncSettingsDocPath(uid), buildSyncSettingsDocument(legacyDoc.customBg, legacyRevision)));
+            writes.push(fbSet(getSyncSettingsDocPath(uid), buildSyncSettingsDocument(legacyDoc.customBg, legacyRevision), true, { session: session }));
         }
     }
 
@@ -444,24 +457,35 @@ async function ensureSyncSchemaMigrated(uid) {
     await fbSet(metaPath, {
         schemaVersion: SYNC_SCHEMA_VERSION,
         migratedFromLegacyAt: legacyDoc ? now : null
-    });
+    }, true, { session: session });
     return {
         schemaVersion: SYNC_SCHEMA_VERSION,
         migratedFromLegacyAt: legacyDoc ? now : null
     };
 }
 
-async function loadRemoteSyncSnapshot(uid) {
-    await ensureSyncSchemaMigrated(uid);
+// What is on the remote, plus updateTimes: for every collection the updateTime of each document (null when the
+// reader did not report it), and for settings { exists, updateTime }. The writes of the push use them as
+// preconditions, so a document another computer changed after this read is never overwritten.
+async function loadRemoteSyncSnapshot(uid, session) {
+    await ensureSyncSchemaMigrated(uid, session);
+    var metas = { shortcuts: {}, bookmarks: {}, bookmarkFolders: {}, aiRails: {}, settings: {} };
     var results = await syncSettleAll([
-        fbListCollectionAll(getSyncCollectionPath(uid, "shortcuts")),
-        fbListCollectionAll(getSyncCollectionPath(uid, "bookmarks")),
-        fbListCollectionAll(getSyncCollectionPath(uid, "bookmarkFolders")),
-        fbGet(getSyncSettingsDocPath(uid)),
+        fbListCollectionAll(getSyncCollectionPath(uid, "shortcuts"), metas.shortcuts),
+        fbListCollectionAll(getSyncCollectionPath(uid, "bookmarks"), metas.bookmarks),
+        fbListCollectionAll(getSyncCollectionPath(uid, "bookmarkFolders"), metas.bookmarkFolders),
+        fbGet(getSyncSettingsDocPath(uid), true, metas.settings),
         fbGet(getSyncMetaDocPath(uid)),
-        fbListCollectionAll(getSyncCollectionPath(uid, "aiRails"))
+        fbListCollectionAll(getSyncCollectionPath(uid, "aiRails"), metas.aiRails)
     ]);
     return {
+        updateTimes: {
+            shortcuts: metas.shortcuts.updateTimes || null,
+            bookmarks: metas.bookmarks.updateTimes || null,
+            bookmarkFolders: metas.bookmarkFolders.updateTimes || null,
+            aiRails: metas.aiRails.updateTimes || null,
+            settings: metas.settings
+        },
         shortcuts: results[0] || [],
         bookmarks: results[1] || [],
         bookmarkFolders: results[2] || [],
@@ -592,22 +616,27 @@ function getCollectionRemoteWrites(collectionKey, mergedItems, mergedDeleted, re
     return writes;
 }
 
-async function fbGet(path, retry) {
+// meta (optional): set to { exists, updateTime } of the document that was read.
+async function fbGet(path, retry, meta) {
     if (retry === undefined) retry = true;
     try {
         var r = await syncFetch(FB_BASE + "/" + path, {
             headers: { Authorization: "Bearer " + (await fbToken()) }
         });
-        if (r.status === 404) return null;
+        if (r.status === 404) {
+            if (meta) { meta.exists = false; meta.updateTime = null; }
+            return null;
+        }
         if ((r.status === 401 || r.status === 403) && retry) {
             await refreshToken();
-            return fbGet(path, false);
+            return fbGet(path, false, meta);
         }
         if (!r.ok) throw new Error("Read failed");
         var d = await r.json();
+        if (meta) { meta.exists = true; meta.updateTime = d && typeof d.updateTime === "string" && d.updateTime ? d.updateTime : null; }
         return d.fields ? unmap(d) : null;
     } catch (e) {
-        if (retry) return fbGet(path, false);
+        if (retry) return fbGet(path, false, meta);
         throw e;
     }
 }
@@ -667,22 +696,78 @@ async function probeRemoteRevision() {
     };
 }
 
-async function fbSet(path, obj, retry) {
+// The condition a write of one document of a collection carries, from the updateTimes of the listing:
+//   no map (the reader did not report times)   null   an unconditional write
+//   the document was listed                     { updateTime }   only if it is unchanged since
+//   the document was not listed                 { exists: false } only if it still does not exist
+// A listed document without an updateTime also gets null.
+function getSyncWritePrecondition(updateTimes, id) {
+    if (!updateTimes) return null;
+    if (syncHasOwn(updateTimes, id)) return updateTimes[id] ? { updateTime: updateTimes[id] } : null;
+    return { exists: false };
+}
+
+// The same for a single document read with fbGet(path, retry, meta): its meta.
+function getSyncDocPrecondition(meta) {
+    if (!meta || typeof meta.exists !== "boolean") return null;
+    if (!meta.exists) return { exists: false };
+    return meta.updateTime ? { updateTime: meta.updateTime } : null;
+}
+
+// Adds query parameters to a URL, with "?" or "&" as the URL needs (an updateMask may already be there).
+function appendSyncQuery(url, params) {
+    if (!params.length) return url;
+    return url + (url.indexOf("?") === -1 ? "?" : "&") + params.join("&");
+}
+
+// A conditional write the server refused because the document is not as it was read:
+//   updateTime that no longer matches      400 with error.status FAILED_PRECONDITION
+//   exists=false but it exists now         409 ALREADY_EXISTS
+//   the document was deleted meanwhile     404 NOT_FOUND
+function isSyncPreconditionFailure(status, payload) {
+    if (status === 409 || status === 404) return true;
+    var error = payload && typeof payload === "object" ? payload.error : null;
+    return status === 400 && !!error && error.status === "FAILED_PRECONDITION";
+}
+
+// Writes one document (replaces it). opts:
+//   session       the sign-in the write is for: checked before every attempt, and the write is dropped (an error
+//                 with syncAccountChanged) when it is not the current one any more
+//   precondition  { updateTime } or { exists: false }: the write only goes through when the document is still as
+//                 it was read. Otherwise it throws an error with syncConflict (never retried: the caller reads
+//                 the remote again and merges).
+// Other failures get one retry.
+async function fbSet(path, obj, retry, opts) {
     if (retry === undefined) retry = true;
+    opts = opts || {};
+    var precondition = opts.precondition || null;
     if (typeof assertSyncAccount === "function") assertSyncAccount(path);
+    if (typeof assertSyncSession === "function") assertSyncSession(opts.session);
     try {
-        var r = await syncFetch(FB_BASE + "/" + path, {
+        var query = [];
+        if (precondition && precondition.updateTime) query.push("currentDocument.updateTime=" + encodeURIComponent(precondition.updateTime));
+        else if (precondition && precondition.exists === false) query.push("currentDocument.exists=false");
+        var r = await syncFetch(appendSyncQuery(FB_BASE + "/" + path, query), {
             method: "PATCH",
             headers: { Authorization: "Bearer " + (await fbToken()), "Content-Type": "application/json" },
             body: JSON.stringify({ fields: map(obj) })
         });
         if ((r.status === 401 || r.status === 403) && retry) {
             await refreshToken();
-            return fbSet(path, obj, false);
+            return fbSet(path, obj, false, opts);
         }
-        if (!r.ok) throw new Error(((await r.json()).error || {}).message || "Write failed");
+        if (!r.ok) {
+            var payload = null;
+            try { payload = await r.json(); } catch (e) {}
+            if (precondition && isSyncPreconditionFailure(r.status, payload)) {
+                var conflict = new Error("The document changed on another computer.");
+                conflict.syncConflict = true;
+                throw conflict;
+            }
+            throw new Error(((payload && payload.error) || {}).message || "Write failed");
+        }
     } catch (e) {
-        if (retry) return fbSet(path, obj, false);
+        if (retry && !(e && (e.syncConflict || e.syncAccountChanged))) return fbSet(path, obj, false, opts);
         throw e;
     }
 }

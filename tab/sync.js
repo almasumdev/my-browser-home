@@ -272,10 +272,24 @@ function syncSessionMatches(session) {
     return sameSyncSession(getSyncSession(), session);
 }
 
+// The error of a sync that must stop because the signed-in account (or sign-in) is not the one it started
+// with. The flag lets the writers tell it from a failed request: it is never retried, and the push ends
+// without reporting a failure.
+function syncAccountChangedError() {
+    var err = new Error("The signed-in account changed. Sync stopped.");
+    err.syncAccountChanged = true;
+    return err;
+}
+
 // Every write goes to users/{uid}/...: refuse it when that is not the account signed in right now.
 function assertSyncAccount(path) {
     var m = /^users\/([^\/]+)\//.exec(String(path));
-    if (m && getSyncId() !== m[1]) throw new Error("The signed-in account changed. Sync stopped.");
+    if (m && getSyncId() !== m[1]) throw syncAccountChangedError();
+}
+
+// session ({ uid, gen }): the sign-in a write was started for. Refused when it is no longer the current one.
+function assertSyncSession(session) {
+    if (session && !syncSessionMatches(session)) throw syncAccountChangedError();
 }
 
 function cloneSyncValue(value) {
@@ -339,7 +353,7 @@ async function refreshToken() {
     var d = await r.json();
     if (!d.id_token) throw new Error("Session expired. Please sign in again.");
     var stored = readStoredSyncSession();
-    if (!sameSyncSession(stored, started)) throw new Error("The signed-in account changed. Sync stopped.");
+    if (!sameSyncSession(stored, started)) throw syncAccountChangedError();
     stored.token = d.id_token;
     stored.refreshToken = d.refresh_token || stored.refreshToken;
     currentUser = stored;
