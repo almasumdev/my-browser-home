@@ -1253,12 +1253,23 @@
     return false;
   }
 
+  // The spot is decided once and kept. What is under the icon can change from one moment to the next (a hover card, a tooltip,
+  // a menu that is moving), and a second look must not move the icon back to the corner or somewhere else. So the spot found
+  // is remembered for this window size and used again for as long as nothing clickable is under it.
+  var spotKey = "";
+  var spotTop = -1;
   function freeIconTop() {
-    if (!coversControl(ICON_TOP)) return ICON_TOP;
-    for (var top = ICON_TOP + ICON_STEP; top <= ICON_TOP_MAX; top += ICON_STEP) {
-      if (!coversControl(top)) return top;
+    var key = Math.round(viewportWidth()) + "x" + window.innerHeight + "@" + ez;
+    if (spotTop >= 0 && key === spotKey && !coversControl(spotTop)) return spotTop;
+    var found = ICON_TOP;
+    if (coversControl(ICON_TOP)) {
+      for (var top = ICON_TOP + ICON_STEP; top <= ICON_TOP_MAX; top += ICON_STEP) {
+        if (!coversControl(top)) { found = top; break; }
+      }
     }
-    return ICON_TOP;
+    spotKey = key;
+    spotTop = found;
+    return found;
   }
 
   // The pointer has been in the zone for DWELL_MS: the icon shows when it is resting there, not passing through.
@@ -1284,10 +1295,15 @@
     if (dead || !armed || iconShown || visible || closing) return;
     if (!alive()) { teardown(); return; }
     if (!ensureHost()) return;
+    var fading = !!iconGoneTimer && !!wrap && wrap.style.getPropertyValue("--pb-icon-top") !== "";
     if (iconGoneTimer) { clearTimeout(iconGoneTimer); iconGoneTimer = 0; }
-    iconTop = freeIconTop();
-    wrap.style.setProperty("--pb-icon-top", iconTop + "px");
-    pickTheme(true);
+    // The icon is still fading out from a moment ago: it comes back at the same spot with the same tone. Otherwise the spot and
+    // the tone are picked here, once, before it is visible, and stay until it is gone.
+    if (!fading) {
+      iconTop = freeIconTop();
+      wrap.style.setProperty("--pb-icon-top", iconTop + "px");
+      pickTheme(true);
+    }
     applyZoom();
     // The icon starts from its hidden place, so the slide runs.
     void wrap.offsetWidth;
