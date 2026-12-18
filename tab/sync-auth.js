@@ -9,6 +9,14 @@ function withLocalDataLock(work) {
     return locks.request(LOCAL_DATA_LOCK_NAME, work);
 }
 
+// chrome.storage.local keys of the sync bookkeeping (never mirrored to localStorage):
+//   _syncOwnerUid   the account the local collections belong to (set with the collections, in one write)
+//   _syncResetFor   set in the same write as an account switch: the tombstones and dirty flags in localStorage
+//                   still have to be emptied for that account. Whoever sees it under the local data lock does
+//                   that first (settleSyncTransitionLocked), so an interrupted switch is completed, never half used.
+var SYNC_OWNER_KEY = "_syncOwnerUid";
+var SYNC_RESET_KEY = "_syncResetFor";
+
 function setupRealtimeSync() {
     return false;
 }
@@ -59,11 +67,17 @@ async function signIn() {
 
     // initSync takes the local data lock itself, so it finishes before this sign-in takes it.
     if (typeof waitForSyncReady === "function") await waitForSyncReady();
-    // The local data belongs to one account. Signing in to another one parks the old data and brings back what
-    // this account had here (adoptSyncAccountLocked in sync-runtime.js). It writes "_fbu" last, inside the lock.
+    // The local data belongs to one account. Signing in to another one is only allowed when the old account is
+    // fully synced; the data is then cleared for the new account (switchSyncAccount in sync-runtime.js, which
+    // writes "_fbu" last, inside the local data lock). When it is refused nothing changes on this computer.
     var info = null;
-    if (typeof adoptSyncAccountLocked === "function") {
-        info = await withLocalDataLock(function () { return adoptSyncAccountLocked(next); });
+    if (typeof switchSyncAccount === "function") {
+        try {
+            info = await switchSyncAccount(next);
+        } catch (e) {
+            if (e && e.syncSwitchRefused && typeof showSyncBubble === "function") showSyncBubble(e.message, "error");
+            throw e;
+        }
     } else {
         localStorage.setItem("_fbu", JSON.stringify(next));
     }
@@ -74,12 +88,7 @@ async function signIn() {
     lastSeenRemoteRevision = null;
 
     if (typeof updateSyncUI === "function") updateSyncUI(currentUser);
-    if (info && info.switched) {
-        dispatchSyncUiRefresh(info.uiRefresh);
-        if (info.parkedHadItems && typeof showSyncBubble === "function") {
-            showSyncBubble("Signed in. Items from your other account stay on this computer and come back when you sign in to it again.");
-        }
-    }
+    if (info && info.switched) dispatchSyncUiRefresh(info.uiRefresh);
     try {
         // The lock is released by now: fbSaveAll takes the sync lock, then the local lock.
         if (typeof fbSaveAll === "function") await fbSaveAll();
@@ -100,6 +109,7 @@ async function signIn() {
 function signOut() {
     stopRealtimeDocumentListener();
     lastSeenRemoteRevision = null;
+    if (typeof resetSyncPageState === "function") resetSyncPageState();
     currentUser = null;
     syncId = null;
     docPath = null;
@@ -166,7 +176,7 @@ function assignSyncPositions(items) {
     if (!Array.isArray(items)) return items;
     items.sort(compareSyncItems);
     for (var i = 0; i < items.length; i++) {
-        ensureSyncItem(items[i], i);
+        ensureSyncItemOrder(items[i], i);
         items[i].position = i;
     }
     return items;
@@ -263,7 +273,7 @@ function moveSyncOrderItem(items, fromIdx, toIdx) {
 
     if (nextValue !== null && (nextValue - previousValue) <= 1) {
         for (var i = 0; i < items.length; i++) {
-            ensureSyncItem(items[i], i);
+            ensureSyncItemOrder(items[i], i);
             items[i].orderKey = formatSyncOrderKey((i + 1) * SYNC_ORDER_KEY_GAP);
             items[i].position = i;
             items[i].updatedAt = now;
@@ -279,13 +289,24 @@ function moveSyncOrderItem(items, fromIdx, toIdx) {
     return true;
 }
 
+// Only the order fields. Position helpers (assignSyncPositions, moves) use this one: they must not give an item
+// an id or a time. An item from the first versions without an id or updatedAt keeps that until the sync has
+// compared it with the remote (persistMissingSyncItemMetadata): an id made here would never match the remote
+// copy and the item would be there twice, and a "now" stamp would beat a newer edit from another computer.
+function ensureSyncItemOrder(item, pos) {
+    if (!item) return null;
+    ensureSyncItemOrderKey(item, pos);
+    if (item.position === undefined) item.position = pos !== undefined ? pos : 0;
+    return item;
+}
+
+// Order fields plus an id and a time when they are missing. Only for merged data (the merge has already
+// saved the real ones) and for records that are being created or edited right now.
 function ensureSyncItem(item, pos) {
     if (!item) return null;
     if (!item.id) item.id = crypto.randomUUID();
     if (!item.updatedAt) item.updatedAt = Date.now();
-    ensureSyncItemOrderKey(item, pos);
-    if (item.position === undefined) item.position = pos !== undefined ? pos : 0;
-    return item;
+    return ensureSyncItemOrder(item, pos);
 }
 
 function isUrlSyncItem(item) {

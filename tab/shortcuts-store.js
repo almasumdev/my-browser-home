@@ -35,7 +35,7 @@ function updateShortcuts(change, opts) {
     if (result === false) return null;
     written = list;
     return { set: { shortcuts: list }, dirty: localOnly ? [] : ["shortcuts"], result: result };
-  }).then(function (result) {
+  }, opts).then(function (result) {
     if (written && !localOnly && typeof logSyncEvent === "function" && typeof summarizeSyncItems === "function") {
       logSyncEvent("local", "shortcuts-updated", {
         shortcuts: summarizeSyncItems(written, null, function (item) { return !!(item && item.url); })
@@ -146,7 +146,7 @@ async function saveShortcut(opts) {
           if (typeof addDeletedSyncTombstones === "function") addDeletedSyncTombstones("shortcuts", [id], Date.now());
           queueSyncAfterUndo(["shortcuts"]);
         }
-      }, { localOnly: true });
+      }, { localOnly: true, owner: handle.owner });
       await clearShortcutLocalLink(id);
       return !deletedElsewhere;
     }
@@ -200,7 +200,7 @@ async function softDeleteShortcut(shortcutId) {
         current.splice(0, current.length);
         Array.prototype.push.apply(current, next);
         if (typeof assignSyncPositions === "function") assignSyncPositions(current);
-      }, { localOnly: true });
+      }, { localOnly: true, owner: handle.owner });
       await clearShortcutLocalLink(shortcutId);
     },
     revert: async function () {
@@ -220,7 +220,7 @@ async function softDeleteShortcut(shortcutId) {
         current.splice(Math.min(index, current.length), 0, restored);
         if (typeof assignSyncPositions === "function") assignSyncPositions(current);
         queueSyncAfterUndo(["shortcuts"]);
-      }, { localOnly: true });
+      }, { localOnly: true, owner: handle.owner });
       return answer;
     }
   });

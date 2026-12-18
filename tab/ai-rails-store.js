@@ -438,7 +438,7 @@ function aiRailsMutate(change, opts) {
     var set = {};
     set[AI_RAILS_KEY] = sanitizeAiRailsAll(out.rails);
     return { set: set, dirty: localOnly ? [] : [AI_RAILS_KEY], result: out.result };
-  });
+  }, opts);
 }
 
 // opts: { url, name, side }. Resolves to the new item. Rejects with a message for the person.
@@ -512,7 +512,7 @@ function softDeleteAiRail(id) {
           if (!f) return null;
           now[f.side].splice(f.index, 1);
           return { rails: now };
-        }, { localOnly: true });
+        }, { localOnly: true, owner: handle.owner });
       },
       revert: async function () {
         return aiRailsQueue(async function () {
@@ -535,7 +535,7 @@ function softDeleteAiRail(id) {
             aiRailsRenumber(now[side], restored.updatedAt);
             queueSyncAfterUndo([AI_RAILS_KEY]);
             return { rails: now };
-          }, { localOnly: true });
+          }, { localOnly: true, owner: handle.owner });
           return answer;
         });
       }

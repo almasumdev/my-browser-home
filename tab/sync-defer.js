@@ -11,8 +11,16 @@
 //     revert: function () {}        // may return a Promise (Undo)
 //   });
 //
+// Every handle remembers the account that owned the local data when it began (handle.owner, from the locked
+// step that made the change; or opts.owner). commit and undo check it inside the local data lock and drop the
+// change when the computer belongs to another account now: an Undo must never put A's item into B's data, and
+// A's deletion must never become a tombstone of B. The stores pass handle.owner to updateX(change, { owner })
+// in their revert and commitLater steps; mutateSyncData then refuses with syncOwnerChanged.
+//
 // commit() runs once: commitNow, then markSyncDirty for each key, then
-// commitLater, then autoSync. undo() resolves to false once committed, and also
+// commitLater, then autoSync. commitNow and the dirty flags run under the local data lock (after the owner check);
+// on pagehide they run at once instead (a page that closes cannot wait for a lock), checked against the signed-in
+// account. undo() resolves to false once committed, and also
 // when revert() resolves to false (the item was deleted elsewhere meanwhile). A refused Undo puts the
 // handle back to waiting, so the change still commits after the usual time.
 // A timer commits after SYNC_DEFER_MS. commitAllDeferredSyncChanges() commits
@@ -51,17 +59,31 @@ function logDeferredSyncError(stage, error) {
     }
 }
 
-// Runs the synchronous part (commitNow + dirty flags) immediately and returns a
-// Promise for the async part. Resolves true when this call did the commit.
-function runDeferredSyncCommit(entry) {
-    if (entry.done) return Promise.resolve(false);
-    entry.done = true;
-    if (entry.timer) {
-        clearTimeout(entry.timer);
-        entry.timer = null;
-    }
-    removeDeferredSyncEntry(entry);
+function deferredOwnerMatches(entryOwner, currentOwner) {
+    return !(entryOwner && currentOwner && entryOwner !== currentOwner);
+}
 
+// The owner of the data, read under the local data lock. null when it could not be read.
+async function readDeferredOwnerLocked() {
+    try {
+        if (typeof readSyncOwnerStateLocked === "function") return (await readSyncOwnerStateLocked()).owner;
+        var got = await syncGetMany([SYNC_OWNER_KEY]);
+        return typeof got[SYNC_OWNER_KEY] === "string" ? got[SYNC_OWNER_KEY] : "";
+    } catch (e) {
+        logDeferredSyncError("owner", e);
+        return null;
+    }
+}
+
+// pagehide: the signed-in account is the only owner information that is there without waiting.
+function deferredOwnerStillValidSync(entry) {
+    if (!entry.owner || typeof readStoredSyncSession !== "function") return true;
+    var stored = readStoredSyncSession();
+    return !(stored && stored.uid && stored.uid !== entry.owner);
+}
+
+// commitNow and the dirty flags. Synchronous, localStorage only.
+function applyDeferredCommitNow(entry) {
     try {
         entry.commitNow();
     } catch (e) {
@@ -74,7 +96,9 @@ function runDeferredSyncCommit(entry) {
             logDeferredSyncError("markSyncDirty", e);
         }
     }
+}
 
+function runDeferredSyncCommitLater(entry) {
     var later;
     try {
         later = Promise.resolve(entry.commitLater());
@@ -88,10 +112,44 @@ function runDeferredSyncCommit(entry) {
     });
 }
 
+// Resolves true when this call did the commit, false when it was already done or the account changed.
+// sync (pagehide only): the first part runs at once, without the lock.
+function runDeferredSyncCommit(entry, sync) {
+    if (entry.done) return Promise.resolve(false);
+    entry.done = true;
+    if (entry.timer) {
+        clearTimeout(entry.timer);
+        entry.timer = null;
+    }
+    removeDeferredSyncEntry(entry);
+
+    if (sync) {
+        if (!deferredOwnerStillValidSync(entry)) return Promise.resolve(false);
+        applyDeferredCommitNow(entry);
+        return runDeferredSyncCommitLater(entry);
+    }
+    var locked = typeof withLocalDataLock === "function"
+        ? withLocalDataLock(async function () {
+            var owner = await readDeferredOwnerLocked();
+            if (owner === null || !deferredOwnerMatches(entry.owner, owner)) return false;
+            applyDeferredCommitNow(entry);
+            return true;
+        })
+        : Promise.resolve().then(function () { applyDeferredCommitNow(entry); return true; });
+    return locked.then(function (committed) {
+        if (!committed) {
+            logDeferredSyncError("commit", new Error("dropped: the account on this computer changed"));
+            return false;
+        }
+        return runDeferredSyncCommitLater(entry);
+    });
+}
+
 function beginDeferredSyncChange(opts) {
     opts = opts || {};
     var noop = function () {};
     var entry = {
+        owner: typeof opts.owner === "string" ? opts.owner : (typeof getLastSyncMutationOwner === "function" ? getLastSyncMutationOwner() : ""),
         keys: Array.isArray(opts.keys) ? opts.keys.slice() : [],
         commitNow: typeof opts.commitNow === "function" ? opts.commitNow : noop,
         commitLater: typeof opts.commitLater === "function" ? opts.commitLater : noop,
@@ -101,6 +159,7 @@ function beginDeferredSyncChange(opts) {
     };
 
     var handle = {
+        owner: entry.owner,
         commit: function () {
             return runDeferredSyncCommit(entry).then(function (didCommit) {
                 if (didCommit && typeof autoSync === "function") autoSync();
@@ -116,11 +175,15 @@ function beginDeferredSyncChange(opts) {
             }
             removeDeferredSyncEntry(entry);
             var restored = false;
+            var ownerChanged = false;
             try {
                 restored = (await entry.revert()) !== false;
             } catch (e) {
+                if (e && e.syncOwnerChanged) ownerChanged = true;
                 logDeferredSyncError("revert", e);
             }
+            // Another account owns the computer now: the change is dropped, not put back and not retried.
+            if (ownerChanged) return false;
             // A refused Undo must not leave the change open forever (the deletion would never get its
             // tombstone): the handle goes back to waiting and commits after the usual time.
             if (!restored) {
@@ -138,19 +201,20 @@ function beginDeferredSyncChange(opts) {
         deferredSyncEntries.push(entry);
         entry.timer = setTimeout(function () {
             entry.timer = null;
-            handle.commit();
+            return handle.commit();
         }, SYNC_DEFER_MS);
     }
     arm();
     return handle;
 }
 
-function commitAllDeferredSyncChanges() {
+// sync: pagehide only (see runDeferredSyncCommit).
+function commitAllDeferredSyncChanges(sync) {
     var pending = deferredSyncEntries.slice();
     if (pending.length === 0) return Promise.resolve(0);
     var laters = [];
     for (var i = 0; i < pending.length; i++) {
-        laters.push(runDeferredSyncCommit(pending[i]));
+        laters.push(runDeferredSyncCommit(pending[i], sync === true));
     }
     return Promise.all(laters).then(function () {
         if (typeof autoSync === "function") autoSync();
@@ -160,6 +224,6 @@ function commitAllDeferredSyncChanges() {
 
 if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
     window.addEventListener("pagehide", function () {
-        commitAllDeferredSyncChanges();
+        commitAllDeferredSyncChanges(true);
     });
 }

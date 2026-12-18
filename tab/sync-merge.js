@@ -420,12 +420,40 @@ async function fbListCollectionAll(path, meta) {
     return documents;
 }
 
+// An id-less record of the legacy document gets an id made from its own fields and place, never a random one: a
+// migration that is tried again (after a failed write, or on another computer) makes the same id, so the record
+// is not there twice.
+function legacyMigrationId(collectionKey, item, ordinal) {
+    var text = JSON.stringify([collectionKey, item.url || "", item.name || "", item.folderId || item.parentId || null, ordinal]);
+    var h1 = 5381;
+    var h2 = 52711;
+    for (var i = 0; i < text.length; i++) {
+        var code = text.charCodeAt(i);
+        h1 = ((h1 * 33) ^ code) >>> 0;
+        h2 = ((h2 * 31) + code) >>> 0;
+    }
+    return "legacy-" + h1.toString(36) + h2.toString(36) + "-" + ordinal;
+}
+
+// A migration write only creates: when the document exists already (another computer migrated first, and may
+// have edited it since) the existing one stays.
+async function fbCreateOnly(path, obj, session) {
+    try {
+        await fbSet(path, obj, true, { session: session, precondition: { exists: false } });
+    } catch (e) {
+        if (e && e.syncConflict) return;
+        throw e;
+    }
+}
+
 // session (optional): the sign-in the migration runs for; its writes stop when it changed.
+// The caller has checked that the local data belongs to this account (checkSyncOwner) before anything is written.
 async function ensureSyncSchemaMigrated(uid, session) {
     var metaPath = getSyncMetaDocPath(uid);
     // A failed read (timeout, server error) must stop the migration: read as "no document" it would mark the
     // account as migrated without its old data.
-    var meta = await fbGet(metaPath);
+    var metaInfo = {};
+    var meta = await fbGet(metaPath, true, metaInfo);
     if (meta && meta.schemaVersion >= SYNC_SCHEMA_VERSION) return meta;
 
     var legacyDoc = await fbGet(getLegacySyncDocPath(uid));
@@ -438,30 +466,40 @@ async function ensureSyncSchemaMigrated(uid, session) {
             var config = getSyncCollectionConfig(collectionKey);
             var items = Array.isArray(legacyDoc[collectionKey]) ? legacyDoc[collectionKey] : [];
             for (var j = 0; j < items.length; j++) {
-                var item = cloneSyncDocForCollection(collectionKey, items[j]);
+                var source = items[j];
+                if (source && typeof source === "object" && !source.id) {
+                    source = Object.assign({}, source, { id: legacyMigrationId(collectionKey, source, j) });
+                }
+                var item = cloneSyncDocForCollection(collectionKey, source);
                 if (!config.isValidItem(item)) continue;
                 // A legacy record with an id that cannot be a document id stays local only.
                 if (!isSafeSyncDocId(collectionKey, item.id)) continue;
-                writes.push(fbSet(getSyncItemDocPath(uid, collectionKey, item.id), buildActiveSyncItemDocument(collectionKey, item), true, { session: session }));
+                writes.push(fbCreateOnly(getSyncItemDocPath(uid, collectionKey, item.id), buildActiveSyncItemDocument(collectionKey, item), session));
             }
         }
         if (Object.prototype.hasOwnProperty.call(legacyDoc, "customBg")) {
             var legacyRevision = legacyDoc && legacyDoc._syncMeta && legacyDoc._syncMeta.rev ? legacyDoc._syncMeta.rev : now;
-            writes.push(fbSet(getSyncSettingsDocPath(uid), buildSyncSettingsDocument(legacyDoc.customBg, legacyRevision), true, { session: session }));
+            writes.push(fbCreateOnly(getSyncSettingsDocPath(uid), buildSyncSettingsDocument(legacyDoc.customBg, legacyRevision), session));
         }
     }
 
     // Every data write settles first (the lock must not be released with one still on its way), and the
-    // "migrated" mark goes last: it is only written when all the data is there.
+    // "migrated" mark goes last: it is only written when all the data is there. It is conditional too: when
+    // another computer wrote it meanwhile, that one stays.
     await syncSettleAll(writes);
-    await fbSet(metaPath, {
-        schemaVersion: SYNC_SCHEMA_VERSION,
-        migratedFromLegacyAt: legacyDoc ? now : null
-    }, true, { session: session });
-    return {
+    var marker = {
         schemaVersion: SYNC_SCHEMA_VERSION,
         migratedFromLegacyAt: legacyDoc ? now : null
     };
+    try {
+        await fbSet(metaPath, marker, true, { session: session, precondition: getSyncDocPrecondition(metaInfo) });
+    } catch (e) {
+        if (!(e && e.syncConflict)) throw e;
+        var again = await fbGet(metaPath);
+        if (!(again && again.schemaVersion >= SYNC_SCHEMA_VERSION)) throw e;
+        return again;
+    }
+    return marker;
 }
 
 // What is on the remote, plus updateTimes: for every collection the updateTime of each document (null when the

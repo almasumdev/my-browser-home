@@ -87,7 +87,7 @@ function updateBookmarkLists(keys, change, opts) {
         }
         logged = dirty.length > 0 ? lists : null;
         return { set: set, dirty: dirty, result: result };
-    }).then(function (result) {
+    }, opts).then(function (result) {
         if (logged && typeof logSyncEvent === "function" && typeof summarizeSyncItems === "function") {
             if (logged.bookmarks && keys.indexOf("bookmarks") !== -1) {
                 logSyncEvent("local", "bookmarks-updated", {
@@ -532,7 +532,7 @@ async function addBookmark(opts) {
                     addDeletedTombstones("bookmarks", [id], Date.now());
                     queueSyncAfterUndo(["bookmarks"]);
                 }
-            }, { localOnly: true });
+            }, { localOnly: true, owner: handle.owner });
             await clearBookmarkLocalLink(id);
             return !deletedElsewhere;
         }
@@ -589,7 +589,7 @@ async function addFolder(opts) {
                 }
                 if (keys.length > 0) queueSyncAfterUndo(keys);
                 if (!plan) return false;
-            }, { localOnly: true });
+            }, { localOnly: true, owner: handle.owner });
             return !deletedElsewhere;
         }
     });
@@ -667,7 +667,7 @@ async function softDeleteBookmark(bookmarkId) {
                 if (next.length === current.length) return false;
                 replaceListContents(current, next);
                 normalizeScopedItems(current, "folderId", scope, Date.now());
-            }, { localOnly: true });
+            }, { localOnly: true, owner: handle.owner });
             await clearBookmarkLocalLink(bookmarkId);
         },
         revert: async function () {
@@ -687,7 +687,7 @@ async function softDeleteBookmark(bookmarkId) {
                 current.splice(Math.min(index, current.length), 0, restored);
                 normalizeScopedItems(current, "folderId", scope, Date.now());
                 queueSyncAfterUndo(["bookmarks"]);
-            }, { localOnly: true });
+            }, { localOnly: true, owner: handle.owner });
             return answer;
         }
     });
@@ -729,7 +729,7 @@ async function softDeleteFolder(folderId) {
                 normalizeScopedItems(next, "parentId", plan.parentId, Date.now());
                 replaceListContents(current, next);
                 removedAny = true;
-            }, { localOnly: true });
+            }, { localOnly: true, owner: handle.owner });
             if (removedAny) await repairBookmarkHierarchy();
         },
         revert: async function () {
@@ -805,7 +805,7 @@ async function softDeleteFolder(folderId) {
                 }
                 if (undoKeys.length > 0) queueSyncAfterUndo(undoKeys);
                 answer = !!have[plan.targetFolder.id];
-            }, { localOnly: true });
+            }, { localOnly: true, owner: handle.owner });
             return answer;
         }
     });

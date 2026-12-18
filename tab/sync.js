@@ -125,13 +125,18 @@ function addDeletedSyncTombstones(collectionKey, ids, timestamp) {
     setDeletedSyncTombstones(nextState);
 }
 
-// A sign-in to another account swaps the whole local sync state: the tombstones and dirty flags that go with
-// the collections. Never throws (a full localStorage must not leave a half switched account). The in-memory
-// dirty marks of this page are dropped; other open pages follow at their next sync.
-function replaceSyncLocalState(tombstones, dirtyMap) {
-    try { setDeletedSyncTombstones(tombstones || createEmptySyncTombstoneState()); } catch (e) {}
+// The tombstones and dirty flags that go with the local collections, emptied. Used when the collections are
+// cleared for another account (switchSyncAccount, settleSyncTransitionLocked). Throws when localStorage
+// cannot be written: the caller then keeps its "reset still pending" mark.
+function clearSyncLocalState() {
+    setDeletedSyncTombstones(createEmptySyncTombstoneState());
+    setPersistedSyncDirtyMap({});
     syncDirty = {};
-    try { setPersistedSyncDirtyMap(dirtyMap && typeof dirtyMap === "object" ? dirtyMap : {}); } catch (e) {}
+}
+
+// When this key was last marked dirty (the time of the change), 0 when it is not dirty.
+function getSyncDirtyStamp(key) {
+    return Math.max(syncDirty[key] || 0, getPersistedSyncDirtyMap()[key] || 0);
 }
 
 function getDirtySyncKeys() {
@@ -227,6 +232,7 @@ function reconcileSyncUser() {
             // Signed in from another tab while this page was signed out.
             stopRealtimeDocumentListener();
             lastSeenRemoteRevision = null;
+            if (typeof resetSyncPageState === "function") resetSyncPageState();
             currentUser = stored;
             syncId = stored.uid;
             docPath = "users/" + stored.uid + "/data/main";
@@ -237,6 +243,7 @@ function reconcileSyncUser() {
         } else if (stored.uid !== currentUser.uid) {
             stopRealtimeDocumentListener();
             lastSeenRemoteRevision = null;
+            if (typeof resetSyncPageState === "function") resetSyncPageState();
             currentUser = stored;
             syncId = stored.uid;
             docPath = "users/" + stored.uid + "/data/main";
@@ -249,6 +256,7 @@ function reconcileSyncUser() {
     if (!currentUser) return null;
     stopRealtimeDocumentListener();
     lastSeenRemoteRevision = null;
+    if (typeof resetSyncPageState === "function") resetSyncPageState();
     currentUser = null;
     syncId = null;
     docPath = null;

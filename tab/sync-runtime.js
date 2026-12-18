@@ -6,8 +6,13 @@ var LOCAL_COPY_KEYS = ["bookmarks", "bookmarkFolders", "shortcuts"];
 async function copyLocalStorageToStorageLocal() {
     if (typeof chrome === "undefined" || !chrome.storage || !chrome.storage.local) return;
     if (typeof localStorage === "undefined") return;
-    var existing = await new Promise(function (resolve) {
-        chrome.storage.local.get(LOCAL_COPY_KEYS, function (items) { resolve(items || {}); });
+    // A failed read is an error, not "nothing there": copying then could put old localStorage lists over
+    // collections that exist.
+    var existing = await new Promise(function (resolve, reject) {
+        chrome.storage.local.get(LOCAL_COPY_KEYS, function (items) {
+            if (chrome.runtime && chrome.runtime.lastError) reject(new Error(chrome.runtime.lastError.message || "storage.local.get failed"));
+            else resolve(items || {});
+        });
     });
     var copy = {};
     var found = false;
@@ -33,34 +38,69 @@ async function copyLocalStorageToStorageLocal() {
     });
 }
 
-// Whose data the local collections are: the uid of the account they were last synced with. It lives in
-// chrome.storage.local next to the data (and is never mirrored to localStorage). A merge only writes when it
-// matches the signed-in uid, and a sign-in to another account parks the old data (adoptSyncAccountLocked).
-var SYNC_OWNER_KEY = "_syncOwnerUid";
+// Whose data the local collections are: the uid of the account they were last synced with (SYNC_OWNER_KEY, in
+// chrome.storage.local next to the data, never mirrored to localStorage). A merge only writes when it matches the
+// signed-in uid. Another account can only take over the computer through switchSyncAccount, which first makes
+// sure the old account has nothing unsynced and then clears everything for the new one.
+
+// Reads the owner under the local data lock. An interrupted account switch (SYNC_RESET_KEY) is completed first.
+// REJECTS when the read failed: an unreadable owner is never "no owner".
+async function readSyncOwnerStateLocked() {
+    var got = await syncGetMany([SYNC_OWNER_KEY, SYNC_RESET_KEY]);
+    if (got[SYNC_RESET_KEY]) await settleSyncTransitionLocked();
+    return { owner: typeof got[SYNC_OWNER_KEY] === "string" ? got[SYNC_OWNER_KEY] : "" };
+}
+
+// The switch to another account writes the collections and the new owner in ONE storage write, together with
+// SYNC_RESET_KEY. The tombstones and dirty flags live in localStorage, so they are emptied right after and the
+// mark is removed. When that did not finish (a crash, a full localStorage), the mark is still there and this runs
+// at the next chance (startup, a merge, any saved change) before anything else uses that state.
+// The caller holds the local data lock.
+async function settleSyncTransitionLocked() {
+    clearSyncLocalState();
+    var done = {};
+    done[SYNC_RESET_KEY] = null;
+    await syncSetUnlocked(done);
+}
 
 // Upgrade: a computer that was already signed in has no owner mark yet. Its local data belongs to the
 // signed-in account, so mark it. Signed out (no owner, no sign-in): nothing is marked, and the first sign-in
 // adopts the local data as it always did. The caller holds the local data lock.
 async function adoptStoredOwnerLocked() {
+    var state = await readSyncOwnerStateLocked();
     var stored = typeof readStoredSyncSession === "function" ? readStoredSyncSession() : null;
-    if (!stored || !stored.uid) return;
-    var got = await syncGetMany([SYNC_OWNER_KEY]);
-    if (!got[SYNC_OWNER_KEY]) {
-        var write = {};
-        write[SYNC_OWNER_KEY] = stored.uid;
-        await syncSetUnlocked(write);
-    }
+    if (!stored || !stored.uid || state.owner) return;
+    var write = {};
+    write[SYNC_OWNER_KEY] = stored.uid;
+    await syncSetUnlocked(write);
+}
+
+// Everything that belongs to one account is dropped from this page's memory: the dirty marks (the stored ones
+// are the truth and are re-read), the autosave timer and its retries, a queued remote document. Runs when the
+// signed-in account changes or the owner of the data changes, in this page or another one.
+var syncPageOwner = null;
+
+function resetSyncPageState() {
+    syncDirty = {};
+    clearTimeout(autoSyncTimer);
+    autoSyncTimer = null;
+    pendingChanges = false;
+    autoSyncRetries = 0;
+    lastWrittenHash = "";
+    lastSeenRemoteRevision = null;
+    clearPendingRemoteDoc();
 }
 
 async function initSync() {
     if (initialSyncPromise) return initialSyncPromise;
     initialSyncPromise = (async function () {
-    // The copy and the owner mark write local data, so they run under the local data lock. The outbox drain
-    // below is not part of it (it needs no lock and must not hold one while it waits).
+    // The copy, the owner mark and the outbox drain all touch local data, so they run under the local data lock.
+    // The drain applies what the service worker saved while no page was open (tombstones, dirty flags).
     try {
         await withLocalDataLock(async function () {
             try { await copyLocalStorageToStorageLocal(); } catch (e) {}
             try { await adoptStoredOwnerLocked(); } catch (e) {}
+            try { if (typeof drainSyncOutboxLocked === "function") await drainSyncOutboxLocked(); } catch (e) {}
         });
     } catch (e) {}
     var cached = JSON.parse(localStorage.getItem("_fbu") || "null");
@@ -69,10 +109,6 @@ async function initSync() {
         syncId = currentUser.uid;
         docPath = "users/" + syncId + "/data/main";
     }
-    // Changes the service worker saved (bookmark bar button) while no page was open.
-    if (typeof drainSyncOutbox === "function") {
-        try { await drainSyncOutbox(); } catch (e) {}
-    }
     syncInitialized = true;
     if (typeof updateSyncUI === "function") updateSyncUI(currentUser);
     if (currentUser && hasDirtySyncState()) autoSync({ reason: "resume-pending" });
@@ -80,87 +116,86 @@ async function initSync() {
     return initialSyncPromise;
 }
 
-// Another account signs in on this computer. The local collections, the tombstones and the dirty flags belong
-// to the previous owner, so they are parked under that owner's uid ("_syncParkedV1", in chrome.storage.local)
-// and the computer starts empty, or with what this account had parked here before. Nothing of the old
-// account is ever merged into the new one. The caller holds the local data lock (a sign-in takes only that
-// lock, never the sync lock: a push that is still running for the old account finds the session changed at its
-// next check and stops).
-var SYNC_PARKED_KEY = "_syncParkedV1";
-var SYNC_PARKED_MAX = 5;
+// ===== Switching to another account =====
+// Local data belongs to one account. Signing in to another one is allowed only when the old account has nothing
+// unsynced: its pending Undo windows are committed, the worker's outbox is applied and acknowledged, and a full
+// push for the old account (while its sign-in is still valid) has finished with nothing left dirty. Then, in one
+// local data lock section and ONE storage write, the collections are emptied and the new owner is set (with
+// SYNC_RESET_KEY for the tombstones and dirty flags in localStorage). Nothing of the old account is ever merged
+// into the new one, and nothing is parked: when the person signs in to the old account again, its data comes
+// from the remote. If any check fails the sign-in is refused and nothing on this computer changes.
+var SYNC_SWITCH_REFUSED_TEXT = "Your changes from the other account haven't synced yet. Sign in to that account and sync first, or try again online.";
 
-function syncParkedDataHasItems(data) {
-    if (!data) return false;
-    if (Array.isArray(data.shortcuts) && data.shortcuts.length) return true;
-    if (Array.isArray(data.bookmarks) && data.bookmarks.length) return true;
-    if (Array.isArray(data.bookmarkFolders) && data.bookmarkFolders.length) return true;
-    var rails = data.aiRails;
-    return !!(rails && ((Array.isArray(rails.left) && rails.left.length) || (Array.isArray(rails.right) && rails.right.length)));
+function syncSwitchRefusedError() {
+    var err = new Error(SYNC_SWITCH_REFUSED_TEXT);
+    err.syncSwitchRefused = true;
+    return err;
 }
 
-// next: the new sign-in ({ uid, email, displayName, token, refreshToken, gen }). Writes "_fbu" last.
-// Resolves { switched, restored, parkedHadItems, uiRefresh }.
+// The part that needs the network, outside the local data lock: commit this page's Undo windows and push the
+// old account. adoptSyncAccountLocked then checks, under the lock, that nothing is dirty any more.
+async function prepareOldAccountForSwitch(owner) {
+    try { await commitAllDeferredSyncChanges(); } catch (e) {}
+    var session = getSyncSession();
+    if (!session) return;
+    if (session.uid !== owner) throw syncSwitchRefusedError();
+    var outcome;
+    try { outcome = await fbSaveAll(); } catch (e) { throw syncSwitchRefusedError(); }
+    if (outcome !== "synced") throw syncSwitchRefusedError();
+}
+
+// next: the new sign-in ({ uid, email, displayName, token, refreshToken, gen }).
+// Resolves { switched, uiRefresh } or throws (syncSwitchRefused when the old account is not synced).
+async function switchSyncAccount(next) {
+    var owner = (await readSyncOwnerForSwitch()).owner;
+    if (owner && owner !== next.uid) await prepareOldAccountForSwitch(owner);
+    return withLocalDataLock(function () { return adoptSyncAccountLocked(next); });
+}
+
+async function readSyncOwnerForSwitch() {
+    return withLocalDataLock(readSyncOwnerStateLocked);
+}
+
+// The caller holds the local data lock. Writes "_fbu" last.
 async function adoptSyncAccountLocked(next) {
-    var info = { switched: false, restored: false, parkedHadItems: false, uiRefresh: null };
-    var owner = (await syncGetMany([SYNC_OWNER_KEY]))[SYNC_OWNER_KEY];
+    var info = { switched: false, uiRefresh: null };
+    var owner = (await readSyncOwnerStateLocked()).owner;
     if (owner && owner !== next.uid) {
-        // Tombstones and dirty flags of the old account must include what the service worker saved last.
-        await drainSyncOutboxFresh();
-        var got = await syncGetMany([SYNC_PARKED_KEY].concat(SYNC_REVISION_KEYS));
-        var current = {
+        // Last checks, in the lock: nothing can be saved between them and the write below.
+        try { if (typeof drainSyncOutboxLocked === "function") await drainSyncOutboxLocked(); } catch (e) { throw syncSwitchRefusedError(); }
+        if (hasDirtySyncState()) throw syncSwitchRefusedError();
+        var got = await syncGetMany(SYNC_REVISION_KEYS);
+        var before = {
             shortcuts: got.shortcuts || [],
             bookmarks: got.bookmarks || [],
             bookmarkFolders: got.bookmarkFolders || [],
             customBg: got.customBg === undefined ? null : got.customBg,
             aiRails: got.aiRails === undefined ? null : got.aiRails
         };
-        var parked = got[SYNC_PARKED_KEY] && typeof got[SYNC_PARKED_KEY] === "object" ? cloneSyncValue(got[SYNC_PARKED_KEY]) : {};
-        var restore = Object.prototype.hasOwnProperty.call(parked, next.uid) ? parked[next.uid] : null;
-        parked[owner] = {
-            savedAt: Date.now(),
-            data: current,
-            tombstones: cloneSyncValue(getDeletedSyncTombstoneState()),
-            dirty: getPersistedSyncDirtyMap()
-        };
-        delete parked[next.uid];
-        var uids = Object.keys(parked).sort(function (a, b) { return (parked[b].savedAt || 0) - (parked[a].savedAt || 0); });
-        for (var u = SYNC_PARKED_MAX; u < uids.length; u++) delete parked[uids[u]];
-
-        var restored = restore && restore.data && typeof restore.data === "object" ? restore.data : null;
-        var after = {
-            shortcuts: restored && Array.isArray(restored.shortcuts) ? restored.shortcuts : [],
-            bookmarks: restored && Array.isArray(restored.bookmarks) ? restored.bookmarks : [],
-            bookmarkFolders: restored && Array.isArray(restored.bookmarkFolders) ? restored.bookmarkFolders : [],
-            customBg: restored && restored.customBg !== undefined ? restored.customBg : null,
-            aiRails: restored && restored.aiRails ? restored.aiRails : { left: [], right: [] }
-        };
+        var empty = { shortcuts: [], bookmarks: [], bookmarkFolders: [], customBg: null, aiRails: { left: [], right: [] } };
         var write = {
-            shortcuts: after.shortcuts,
-            bookmarks: after.bookmarks,
-            bookmarkFolders: after.bookmarkFolders,
-            customBg: after.customBg,
-            aiRails: after.aiRails
+            shortcuts: empty.shortcuts,
+            bookmarks: empty.bookmarks,
+            bookmarkFolders: empty.bookmarkFolders,
+            customBg: empty.customBg,
+            aiRails: empty.aiRails
         };
-        write[SYNC_PARKED_KEY] = parked;
         write[SYNC_OWNER_KEY] = next.uid;
-        // One write: the data, the parked copy and the new owner are never half done. A failure throws and the
-        // sign-in does not go through.
+        write[SYNC_RESET_KEY] = next.uid;
         await syncSetUnlocked(write);
-        replaceSyncLocalState(restored ? restore.tombstones : null, restored ? restore.dirty : null);
-        lastWrittenHash = "";
-        lastSeenRemoteRevision = null;
-        clearPendingRemoteDoc();
+        await settleSyncTransitionLocked();
         info.switched = true;
-        info.restored = !!restored;
-        info.parkedHadItems = syncParkedDataHasItems(current);
-        info.uiRefresh = buildSyncUiRefreshDetail(current, after);
-        if (JSON.stringify(current.aiRails || null) !== JSON.stringify(after.aiRails)) pushUniqueSyncUiKey(info.uiRefresh.structuralKeys, "aiRails");
+        info.uiRefresh = buildSyncUiRefreshDetail(before, empty);
+        if (JSON.stringify(before.aiRails || null) !== JSON.stringify(empty.aiRails)) pushUniqueSyncUiKey(info.uiRefresh.structuralKeys, "aiRails");
     } else if (!owner) {
+        // No owner (a fresh computer, or signed out when this version arrived): the local data goes to this account.
         var ownerWrite = {};
         ownerWrite[SYNC_OWNER_KEY] = next.uid;
         await syncSetUnlocked(ownerWrite);
     }
     localStorage.setItem("_fbu", JSON.stringify(next));
+    syncPageOwner = next.uid;
+    resetSyncPageState();
     return info;
 }
 
@@ -304,18 +339,6 @@ async function persistMissingSyncItemMetadata(remoteSnapshot) {
     if (write) await syncSetUnlocked(write);
 }
 
-// Applies what the service worker saved while no page was open (tombstones, dirty flags). It only touches
-// chrome.storage.local and localStorage: no message, no fetch, no sync lock, so it may run inside the local
-// data lock. A drain that was already running may have read before the newest entry: run once more then.
-async function drainSyncOutboxFresh() {
-    if (typeof drainSyncOutbox !== "function") return;
-    try {
-        var joined = typeof syncOutboxDrainPromise !== "undefined" && !!syncOutboxDrainPromise;
-        await drainSyncOutbox();
-        if (joined) await drainSyncOutbox();
-    } catch (e) {}
-}
-
 // The caller holds the local data lock (mergeAndApplyRemoteSnapshot), so the five values are read once and
 // nobody writes them until the merge has been applied.
 async function buildSyncMergeState(remoteSnapshot, source) {
@@ -352,15 +375,18 @@ async function buildSyncMergeState(remoteSnapshot, source) {
         if (rejectCheck[rc][1].rejectedIds && Object.keys(rejectCheck[rc][1].rejectedIds).length > 0) rejectedKeys.push(rejectCheck[rc][0]);
     }
     var remoteBg = remoteSnapshot.settings && Object.prototype.hasOwnProperty.call(remoteSnapshot.settings, "customBg") ? remoteSnapshot.settings.customBg : null;
-    var dirtyBgStamp = isSyncDirty("customBg") ? Date.now() : null;
+    // The background is one value with one time. A background that is waiting to be uploaded was chosen at the
+    // time customBg was marked dirty (persistThemeChoice), and that time stays the same however often the
+    // push is tried again: a remote choice that is newer wins over it, an older one loses. (Never "now" again.)
+    var dirtyBgStamp = isSyncDirty("customBg") ? (getSyncDirtyStamp("customBg") || Date.now()) : null;
     var remoteBgUpdatedAt = remoteSnapshot.settings && remoteSnapshot.settings.updatedAt ? remoteSnapshot.settings.updatedAt : null;
     var mergedBg = localBg;
-    if (localBg !== remoteBg && !dirtyBgStamp && remoteBgUpdatedAt !== null) {
+    if (localBg === remoteBg) {
+        mergedBg = localBg;
+    } else if (dirtyBgStamp) {
+        mergedBg = remoteBgUpdatedAt !== null && remoteBgUpdatedAt > dirtyBgStamp ? remoteBg : localBg;
+    } else if (remoteBgUpdatedAt !== null) {
         mergedBg = remoteBg;
-    } else if (localBg === remoteBg) {
-        mergedBg = localBg;
-    } else if (!dirtyBgStamp && remoteBgUpdatedAt === null) {
-        mergedBg = localBg;
     }
 
     logSyncEvent(source, "start", {
@@ -379,6 +405,7 @@ async function buildSyncMergeState(remoteSnapshot, source) {
         mergedBookmarks: bookmarkState.mergedItems,
         mergedFolders: folderState.mergedItems,
         mergedBg: mergedBg,
+        dirtyBgStamp: dirtyBgStamp,
         mergedDeletedState: mergedDeletedState,
         shortcutState: shortcutState,
         bookmarkState: bookmarkState,
@@ -516,6 +543,29 @@ function syncClearableDirtyKeys(mergeState) {
     return keys;
 }
 
+// Is the local data of the signed-in account? "ok" (a computer that never had an owner, a fresh install or one
+// that was signed out when this version arrived, gives its data to this account here), or "mismatch". The
+// caller holds the local data lock. Rejects when the owner could not be read.
+async function claimSyncOwnerLocked(session) {
+    var owner = (await readSyncOwnerStateLocked()).owner;
+    if (!owner) {
+        var ownerWrite = {};
+        ownerWrite[SYNC_OWNER_KEY] = session.uid;
+        await syncSetUnlocked(ownerWrite);
+        return "ok";
+    }
+    return owner === session.uid ? "ok" : "mismatch";
+}
+
+// The same check, before anything is read from or written to the remote (a schema migration writes there):
+// "ok", "mismatch", or "session" when the sign-in changed.
+function checkSyncOwner(session) {
+    return withLocalDataLock(async function () {
+        if (!syncSessionMatches(session)) return "session";
+        return claimSyncOwnerLocked(session);
+    });
+}
+
 // Merges the remote snapshot into local storage, all under the local data lock: no other page (or the service
 // worker) can save local data between reading it and writing the merge. The caller holds the sync lock, so the
 // order is always mct-sync, then mct-local. Nothing inside the lock waits for the network or for either lock.
@@ -531,18 +581,14 @@ async function mergeAndApplyRemoteSnapshot(remoteSnapshot, source, session) {
     if (!syncSessionMatches(session)) return null;
     var outcome = await withLocalDataLock(async function () {
         if (!syncSessionMatches(session)) return null;
-        await drainSyncOutboxFresh();
-        // The local data must belong to the account that is signed in. A computer that never had an owner
-        // (a fresh install, or signed out when this version arrived) gives its data to this account.
-        var owner = (await syncGetMany([SYNC_OWNER_KEY]))[SYNC_OWNER_KEY];
-        if (!owner) {
-            var ownerWrite = {};
-            ownerWrite[SYNC_OWNER_KEY] = session.uid;
-            await syncSetUnlocked(ownerWrite);
-        } else if (owner !== session.uid) {
+        // The local data must belong to the account that is signed in.
+        if ((await claimSyncOwnerLocked(session)) !== "ok") {
             logSyncEvent(source, "aborted", { reason: "owner-mismatch" });
             return { ownerMismatch: true };
         }
+        // What the service worker saved meanwhile. A drain that fails stops the merge: without it a deletion
+        // made there could come back.
+        if (typeof drainSyncOutboxLocked === "function") await drainSyncOutboxLocked();
         await persistMissingSyncItemMetadata(remoteSnapshot);
         for (var attempt = 0; attempt < SYNC_MERGE_ATTEMPTS; attempt++) {
             if (!syncSessionMatches(session)) return null;
@@ -612,13 +658,13 @@ async function finishSyncLocked(mergeState, applied, session, dirtySnapshotAt) {
     });
 }
 
-// finishSyncLocked, then the final state ("synced" or the error state). When the session changed, nothing is
-// reported as synced and the icon goes back to what it showed before (iconBefore, may be empty).
+// finishSyncLocked, then the final state ("synced" or the error state). Resolves true only for "synced". When the
+// session changed, nothing is reported as synced and the icon goes back to what it showed before (iconBefore,
+// may be empty).
 async function completeSync(mergeState, applied, session, dirtySnapshotAt, source, iconBefore) {
     var cleared = await finishSyncLocked(mergeState, applied, session, dirtySnapshotAt);
     if (cleared && syncSessionMatches(session)) {
-        finishSyncStatus(mergeState, source);
-        return true;
+        return finishSyncStatus(mergeState, source);
     }
     logSyncEvent(source, "aborted", { reason: "account-changed" });
     if (iconBefore) setSyncIcon(iconBefore);
@@ -670,13 +716,29 @@ async function fbSaveAll() {
 // Another computer can change a document between the moment this one read the remote and the moment it
 // writes. Every write says "only if it is still as I read it"; when one is refused, the whole push starts
 // again from a fresh read (the merge then includes that change). After this many tries the push ends with the
-// error state, the dirty flags stay, and the automatic retry runs again later.
+// error state, the collections that still have writes to send are marked dirty, and a retry is scheduled
+// (the automatic retry of doAutoSave, or a new one when this push was started by hand).
+// Resolves "synced", "incomplete" (the error state: something is still to do) or "aborted" (the session changed).
 var SYNC_PUSH_ATTEMPTS = 3;
+var syncAutoSaveActive = false;
+var syncUnsentKeys = [];
+
+async function markSyncKeysDirtyForRetry(session, keys) {
+    if (!keys.length) return;
+    await withLocalDataLock(async function () {
+        if (!syncSessionMatches(session)) return;
+        for (var i = 0; i < keys.length; i++) markSyncDirty(keys[i]);
+    });
+}
 
 async function fbSaveAllLocked(session) {
     // Waiting for the lock can take a while: the sign-in may have changed.
-    if (!syncSessionMatches(session)) return;
-    if (typeof commitAllDeferredSyncChanges === "function") commitAllDeferredSyncChanges();
+    if (!syncSessionMatches(session)) return "aborted";
+    // The Undo windows of this page end now (their tombstones and dirty flags are written under the local lock).
+    if (typeof commitAllDeferredSyncChanges === "function") {
+        try { await commitAllDeferredSyncChanges(); } catch (e) {}
+        if (!syncSessionMatches(session)) return "aborted";
+    }
     var dirtySnapshotAt = Date.now();
     var iconBefore = "";
     try { iconBefore = localStorage.getItem("_syncState") || ""; } catch (e) {}
@@ -686,11 +748,16 @@ async function fbSaveAllLocked(session) {
         docPath = getLegacySyncDocPath(syncId);
         for (var attempt = 0; attempt < SYNC_PUSH_ATTEMPTS; attempt++) {
             var outcome = await pushSyncOnce(session, dirtySnapshotAt, iconBefore);
-            if (outcome !== "conflict") return;
+            if (outcome !== "conflict") return outcome;
             logSyncEvent("push", "conflict", { attempt: attempt + 1 });
         }
         logSyncEvent("push", "error", { message: "Documents kept changing on another computer." });
         setSyncIcon("error");
+        // What was still to send is not forgotten, even when the push started with nothing dirty (a first
+        // sign-in): those collections are dirty now, and the retry runs.
+        await markSyncKeysDirtyForRetry(session, syncUnsentKeys);
+        if (!syncAutoSaveActive && syncSessionMatches(session)) autoSync({ reason: "conflicts", delayMs: 5000 });
+        return "incomplete";
     } catch (e) {
         setSyncIcon("error");
         throw e;
@@ -700,11 +767,22 @@ async function fbSaveAllLocked(session) {
 // One read, merge and write round. Resolves "done" (finished, or ended with the error state), "aborted" (the
 // session changed) or "conflict" (a write was refused, read again).
 async function pushSyncOnce(session, dirtySnapshotAt, iconBefore) {
+    // Before anything is read or written on the remote (a schema migration writes there): is this computer's
+    // data the signed-in account's?
+    var ownerStatus = await checkSyncOwner(session);
+    if (ownerStatus === "session") {
+        if (iconBefore) setSyncIcon(iconBefore);
+        return "aborted";
+    }
+    if (ownerStatus !== "ok") {
+        setSyncIcon("error");
+        return "incomplete";
+    }
     var remoteSnapshot = await loadRemoteSyncSnapshot(syncId, session);
     var merged = await mergeAndApplyRemoteSnapshot(remoteSnapshot, "push", session);
     if (merged && merged.ownerMismatch) {
         setSyncIcon("error");
-        return "done";
+        return "incomplete";
     }
     // Signed out, or another account, while this ran (in another tab): nothing is uploaded.
     if (!merged || !syncSessionMatches(session)) {
@@ -721,7 +799,7 @@ async function pushSyncOnce(session, dirtySnapshotAt, iconBefore) {
         : { upserts: [], tombstones: [] };
     var settingsUpdatedAt = mergeState.mergedBg === mergeState.remoteBg && remoteSnapshot.settings && remoteSnapshot.settings.updatedAt
         ? remoteSnapshot.settings.updatedAt
-        : (isSyncDirty("customBg") ? Date.now() : (remoteSnapshot.settings && remoteSnapshot.settings.updatedAt ? remoteSnapshot.settings.updatedAt : Date.now()));
+        : (mergeState.dirtyBgStamp ? mergeState.dirtyBgStamp : (remoteSnapshot.settings && remoteSnapshot.settings.updatedAt ? remoteSnapshot.settings.updatedAt : Date.now()));
     var expectedSettings = buildSyncSettingsDocument(mergeState.mergedBg, settingsUpdatedAt);
     var writeJobs = [];
     var collectionWrites = {
@@ -738,6 +816,7 @@ async function pushSyncOnce(session, dirtySnapshotAt, iconBefore) {
         var docs = collectionWrite.upserts.concat(collectionWrite.tombstones);
         for (var i = 0; i < docs.length; i++) {
             writeJobs.push({
+                key: collectionKey,
                 path: getSyncItemDocPath(syncId, collectionKey, docs[i].id),
                 obj: docs[i],
                 precondition: getSyncWritePrecondition(updateTimes[collectionKey], docs[i].id)
@@ -751,8 +830,7 @@ async function pushSyncOnce(session, dirtySnapshotAt, iconBefore) {
 
     if (writeJobs.length === 0 && !applied.changed) {
         logSyncEvent("push", "noop", { reason: "no-item-writes" });
-        await completeSync(mergeState, applied, session, dirtySnapshotAt, "push", iconBefore);
-        return "done";
+        return (await completeSync(mergeState, applied, session, dirtySnapshotAt, "push", iconBefore)) ? "synced" : "incomplete";
     }
 
     try {
@@ -762,7 +840,15 @@ async function pushSyncOnce(session, dirtySnapshotAt, iconBefore) {
             if (iconBefore) setSyncIcon(iconBefore);
             return "aborted";
         }
-        if (sent === "conflict") return "conflict";
+        if (sent === "conflict") {
+            // The collections of this round, for the dirty marks if the retries run out (not customBg: it keeps
+            // its own dirty stamp).
+            syncUnsentKeys = [];
+            for (var u = 0; u < writeJobs.length; u++) {
+                if (writeJobs[u].key && syncUnsentKeys.indexOf(writeJobs[u].key) === -1) syncUnsentKeys.push(writeJobs[u].key);
+            }
+            return "conflict";
+        }
         lastWrittenHash = JSON.stringify({
             shortcuts: mergeState.mergedShortcuts,
             bookmarks: mergeState.mergedBookmarks,
@@ -779,14 +865,14 @@ async function pushSyncOnce(session, dirtySnapshotAt, iconBefore) {
             bookmarkFolders: folderWrites.upserts.length + folderWrites.tombstones.length,
             aiRails: aiRailWrites.upserts.length + aiRailWrites.tombstones.length
         });
-        await completeSync(mergeState, applied, session, dirtySnapshotAt, "push", iconBefore);
+        return (await completeSync(mergeState, applied, session, dirtySnapshotAt, "push", iconBefore)) ? "synced" : "incomplete";
     } catch (e) {
         logSyncEvent("push", "error", {
             message: e && e.message ? e.message : String(e)
         });
         setSyncIcon("error");
     }
-    return "done";
+    return "incomplete";
 }
 
 async function fbLoadAll() {
@@ -810,6 +896,12 @@ async function fbLoadAllLocked(session) {
     }
     var dirtySnapshotAt = Date.now();
     try {
+        var ownerStatus = await checkSyncOwner(session);
+        if (ownerStatus === "session") return;
+        if (ownerStatus !== "ok") {
+            setSyncIcon("error");
+            return;
+        }
         var remoteSnapshot = await loadRemoteSyncSnapshot(session.uid, session);
         var merged = await mergeAndApplyRemoteSnapshot(remoteSnapshot, "pull", session);
         if (!merged) return;
@@ -887,11 +979,13 @@ async function doAutoSave() {
     if (!pendingChanges && !hasDirtySyncState()) return;
     syncBusy = true;
     pendingChanges = false;
+    syncAutoSaveActive = true;
     try {
         await fbSaveAll();
         if (hasDirtySyncState()) throw new Error("Auto sync incomplete");
         autoSyncRetries = 0;
     } catch (e) {
+        syncAutoSaveActive = false;
         pendingChanges = hasDirtySyncState();
         autoSyncRetries++;
         if (autoSyncRetries <= 2) {
@@ -908,6 +1002,7 @@ async function doAutoSave() {
         setSyncIcon("error");
         autoSyncRetries = 0;
     }
+    syncAutoSaveActive = false;
     syncBusy = false;
     await flushPendingRemoteDoc();
 }
@@ -943,6 +1038,14 @@ var _SYNCED_KEYS = ["shortcuts", "bookmarks", "bookmarkFolders", "customBg", "ai
 if (chrome && chrome.storage && chrome.storage.onChanged) {
     chrome.storage.onChanged.addListener(function (changes, areaName) {
         if (areaName !== "local") return;
+        // Another page switched the computer to another account: what this page remembers of the old one goes.
+        if (changes && changes[SYNC_OWNER_KEY]) {
+            var newOwner = changes[SYNC_OWNER_KEY].newValue || null;
+            if (newOwner !== syncPageOwner) {
+                syncPageOwner = newOwner;
+                resetSyncPageState();
+            }
+        }
         if (typeof SYNC_OUTBOX_KEY !== "undefined" && typeof drainSyncOutbox === "function" && changes && changes[SYNC_OUTBOX_KEY]) {
             drainSyncOutbox().then(function (applied) {
                 if (applied) autoSync();

@@ -92,9 +92,15 @@ function syncGet(key) {
 
 // Several keys in one read, so they all come from the same moment (separate reads can see a save made by
 // another page in between). The app's own data keys fall back to the localStorage mirror like syncGet.
+// Rejects when the read failed (chrome.runtime.lastError): an empty answer from a failed read must never pass as
+// "nothing stored" (no owner, no collections). Callers of a lock section let it end the section.
 function syncGetMany(keys) {
-    return new Promise(function (resolve) {
+    return new Promise(function (resolve, reject) {
         chrome.storage.local.get(keys, function (result) {
+            if (chrome.runtime && chrome.runtime.lastError) {
+                reject(new Error(chrome.runtime.lastError.message || "storage.local.get failed"));
+                return;
+            }
             var out = {};
             for (var i = 0; i < keys.length; i++) {
                 var key = keys[i];
@@ -110,8 +116,8 @@ function syncGetMany(keys) {
     });
 }
 
-// The sync bookkeeping keys ("_syncOwnerUid", "_syncParkedV1") live in chrome.storage.local only: parked
-// accounts can hold large data, and nothing reads these from localStorage.
+// The sync bookkeeping keys ("_syncOwnerUid", "_syncResetFor", the outbox) live in chrome.storage.local only:
+// nothing reads them from localStorage.
 function mirrorSyncValuesToLocalStorage(obj) {
     for (var k in obj) {
         if (Object.prototype.hasOwnProperty.call(obj, k) && k.indexOf("_sync") !== 0) {
@@ -172,13 +178,34 @@ function syncSet(obj) {
 // Rejects, and writes nothing, when change throws or the write fails.
 // Inside change: no await, no syncSet, no mutateSyncData, no message, no fetch. Tombstone and localStorage
 // calls are fine.
-async function mutateSyncData(keys, change) {
+//
+// opts.owner: the account the caller's earlier step belonged to (a deferred change: an Undo window). When the
+// computer now belongs to another account, nothing is read or written and this rejects with syncOwnerChanged.
+// That check is made inside the lock, in the same section as the change.
+// An interrupted account switch (SYNC_RESET_KEY) is completed first, before anything is read.
+var lastSyncMutationOwner = "";
+
+// The owner the most recent mutateSyncData of this page saw (see beginDeferredSyncChange).
+function getLastSyncMutationOwner() {
+    return lastSyncMutationOwner;
+}
+
+async function mutateSyncData(keys, change, opts) {
     // initSync takes the lock itself, so wait for it before taking it here.
     if (typeof waitForSyncReady === "function") await waitForSyncReady();
+    var guardOwner = opts && typeof opts.owner === "string" ? opts.owner : "";
     var dirty = [];
     var result;
     await runUnderLocalDataLock(async function () {
-        var got = await syncGetMany(keys);
+        var got = await syncGetMany(keys.concat([SYNC_OWNER_KEY, SYNC_RESET_KEY]));
+        if (got[SYNC_RESET_KEY] && typeof settleSyncTransitionLocked === "function") await settleSyncTransitionLocked();
+        var owner = typeof got[SYNC_OWNER_KEY] === "string" ? got[SYNC_OWNER_KEY] : "";
+        lastSyncMutationOwner = owner;
+        if (guardOwner && owner && guardOwner !== owner) {
+            var changed = new Error("The account on this computer changed.");
+            changed.syncOwnerChanged = true;
+            throw changed;
+        }
         var out = await change(got);
         if (!out) return;
         result = out.result;
