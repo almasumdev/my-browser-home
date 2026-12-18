@@ -110,9 +110,11 @@ function syncGetMany(keys) {
     });
 }
 
+// The sync bookkeeping keys ("_syncOwnerUid", "_syncParkedV1") live in chrome.storage.local only: parked
+// accounts can hold large data, and nothing reads these from localStorage.
 function mirrorSyncValuesToLocalStorage(obj) {
     for (var k in obj) {
-        if (Object.prototype.hasOwnProperty.call(obj, k)) {
+        if (Object.prototype.hasOwnProperty.call(obj, k) && k.indexOf("_sync") !== 0) {
             try { localStorage.setItem(k, JSON.stringify(obj[k])); } catch (e) {}
         }
     }

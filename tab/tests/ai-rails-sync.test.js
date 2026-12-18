@@ -76,6 +76,12 @@ function createContext(options) {
         syncGetMany: async function (keys) {
             const out = {};
             keys.forEach(function (k) { if (chromeLocal[k] !== undefined) out[k] = clone(chromeLocal[k]); });
+            // afterRead as for syncGet: a save right after the read, once the values were copied.
+            keys.forEach(function (k) {
+                if (!hooks.afterRead) return;
+                const hook = hooks.afterRead;
+                if (hook(k) === 'once') hooks.afterRead = null;
+            });
             return out;
         },
         syncSetUnlocked: async function (obj) { Object.assign(chromeLocal, clone(obj)); },

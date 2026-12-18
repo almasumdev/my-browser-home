@@ -478,9 +478,10 @@ function orderIds(items, scopeField, scope) {
     merge.remoteCollections.bookmarks = [
         { id: 'remote', name: 'Remote', url: 'https://remote.test/', folderId: null, orderKey: '2048', updatedAt: 1000, rev: 1000, deletedAt: null }
     ];
-    const realSyncSet = merge.context.syncSet;
-    merge.context.syncSet = async function (obj) {
-        await realSyncSet(obj);
+    // The merge writes with syncSetUnlocked (it holds the local data lock).
+    const realSyncSetUnlocked = merge.context.syncSetUnlocked;
+    merge.context.syncSetUnlocked = async function (obj) {
+        await realSyncSetUnlocked(obj);
         // Another page commits a delete while this merge is writing.
         const state = JSON.parse(merge.localStorageData._syncDeletedState);
         state.bookmarks.other = 4242;
