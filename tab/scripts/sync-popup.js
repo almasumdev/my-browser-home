@@ -23,7 +23,9 @@ var _syncPop = {
     errorShown: false,
     justSynced: false,  // Sync now just finished: show "Synced just now"
     manual: false,      // Sync now is running
-    attempt: 0          // bumped by every sign-in start and by Cancel
+    attempt: 0,         // bumped by every sign-in start and by Cancel
+    mismatch: false,    // the items on this computer belong to another account than the signed-in one
+    adopting: false     // "Add them to this account" is running
 };
 
 /* ===== State ===== */
@@ -139,6 +141,38 @@ function syncPopRow(icon, label, key, onClick) {
     return syncPopKey(b, key, false);
 }
 
+/* "Waiting for Google" with Cancel, for a first sign-in and for switching to another account. */
+function syncPopAppendWaiting(wrap) {
+    var wait = gEl("button", "g-btn g-btn--block sync-lg sync-btn-wait");
+    wait.type = "button";
+    wait.setAttribute("aria-disabled", "true");
+    wait.appendChild(syncPopSpinner());
+    wait.appendChild(gEl("span", "g-btn-label", "Waiting for Google"));
+    wrap.appendChild(syncPopKey(wait, "primary", true));
+    var note = gEl("p", "sync-wait-note", "Finish signing in the window that opened.");
+    note.setAttribute("role", "status");
+    wrap.appendChild(note);
+    var cancel = gEl("button", "g-btn sync-plain", "Cancel");
+    cancel.type = "button";
+    cancel.addEventListener("click", syncPopCancelSignIn);
+    wrap.appendChild(syncPopKey(cancel, "cancel", false));
+}
+
+function syncPopAppendAlert(wrap, text) {
+    var alertEl = gEl("p", "sync-alert");
+    alertEl.setAttribute("role", "alert");
+    var aIco = gIcon("circle-alert", 16);
+    aIco.classList.add("sync-alert-ico");
+    alertEl.appendChild(aIco);
+    alertEl.appendChild(gEl("span", "", text));
+    wrap.appendChild(alertEl);
+}
+
+function syncPopAppendSignInAlert(wrap) {
+    _syncPop.errorShown = true;
+    syncPopAppendAlert(wrap, "Sign-in didn't finish. Try again.");
+}
+
 function syncPopBuildSignedOut() {
     var wrap = gEl("div", "sync-off");
     var ico = gEl("span", "sync-off-ico");
@@ -150,32 +184,11 @@ function syncPopBuildSignedOut() {
 
     _syncPop.errorShown = false;
     if (_syncPop.signingIn) {
-        var wait = gEl("button", "g-btn g-btn--block sync-lg sync-btn-wait");
-        wait.type = "button";
-        wait.setAttribute("aria-disabled", "true");
-        wait.appendChild(syncPopSpinner());
-        wait.appendChild(gEl("span", "g-btn-label", "Waiting for Google"));
-        wrap.appendChild(syncPopKey(wait, "primary", true));
-        var note = gEl("p", "sync-wait-note", "Finish signing in the window that opened.");
-        note.setAttribute("role", "status");
-        wrap.appendChild(note);
-        var cancel = gEl("button", "g-btn sync-plain", "Cancel");
-        cancel.type = "button";
-        cancel.addEventListener("click", syncPopCancelSignIn);
-        wrap.appendChild(syncPopKey(cancel, "cancel", false));
+        syncPopAppendWaiting(wrap);
         return [wrap];
     }
 
-    if (_syncPop.signInFailed) {
-        _syncPop.errorShown = true;
-        var alertEl = gEl("p", "sync-alert");
-        alertEl.setAttribute("role", "alert");
-        var aIco = gIcon("circle-alert", 16);
-        aIco.classList.add("sync-alert-ico");
-        alertEl.appendChild(aIco);
-        alertEl.appendChild(gEl("span", "", "Sign-in didn't finish. Try again."));
-        wrap.appendChild(alertEl);
-    }
+    if (_syncPop.signInFailed) syncPopAppendSignInAlert(wrap);
     var signInBtn = gEl("button", "g-btn g-btn--primary g-btn--block sync-lg");
     signInBtn.type = "button";
     signInBtn.appendChild(syncPopGoogleLogo());
@@ -248,6 +261,37 @@ function syncPopBuildSignedIn(user) {
     who.appendChild(gEl("div", "g-sub", "Signed in with Google"));
     head.appendChild(who);
     out.push(head);
+
+    if (_syncPop.signingIn) {
+        // Switching to another account: this account stays signed in until the new sign-in is done.
+        var waiting = gEl("div", "sync-off");
+        syncPopAppendWaiting(waiting);
+        out.push(waiting);
+        return out;
+    }
+
+    if (_syncPop.mismatch) {
+        // The items on this computer belong to another account: nothing is synced until the person chooses.
+        var box = gEl("div", "sync-off");
+        syncPopAppendAlert(box, typeof SYNC_OWNER_MISMATCH_TEXT === "string" ? SYNC_OWNER_MISMATCH_TEXT : "This computer's items belong to another account.");
+        var add = gEl("button", "g-btn g-btn--primary g-btn--block", _syncPop.adopting ? "Adding" : "Add them to this account");
+        add.type = "button";
+        if (_syncPop.adopting) add.setAttribute("aria-disabled", "true");
+        else add.addEventListener("click", syncPopAdoptItems);
+        box.appendChild(syncPopKey(add, "primary", true));
+        var leave = gEl("button", "g-btn g-btn--block", "Sign out");
+        leave.type = "button";
+        leave.addEventListener("click", syncPopSignOut);
+        box.appendChild(syncPopKey(leave, "signout", false));
+        out.push(box);
+        return out;
+    }
+
+    if (_syncPop.signInFailed) {
+        var failed = gEl("div", "sync-off");
+        syncPopAppendSignInAlert(failed);
+        out.push(failed);
+    }
 
     out.push(syncPopBuildStatus(state));
 
@@ -334,6 +378,7 @@ async function syncPopStartSignIn() {
     }
     if (attempt === _syncPop.attempt) _syncPop.signingIn = false;
     syncPopRenderBody();
+    syncPopCheckMismatch();
 }
 
 /* Cancel only resets this UI. The Google window itself cannot be closed from here, and if it finishes
@@ -345,9 +390,39 @@ function syncPopCancelSignIn() {
     syncPopRenderBody();
 }
 
+/* This account stays signed in while the Google window is open: the old account is not touched until the new
+   sign-in is done, and nothing on this computer is removed by it. */
 function syncPopSwitchAccount() {
-    signOut();
-    syncPopStartSignIn();
+    return syncPopStartSignIn();
+}
+
+/* Is the signed-in account the owner of the items on this computer? Asked after a sign-in, when the popup opens
+   and when the sync state changes. */
+async function syncPopCheckMismatch() {
+    var next = false;
+    try { next = typeof hasSyncOwnerMismatch === "function" ? await hasSyncOwnerMismatch() : false; } catch (e) {}
+    if (!getCurrentUser()) next = false;
+    if (next === _syncPop.mismatch) return;
+    _syncPop.mismatch = next;
+    syncPopRenderBody();
+}
+
+/* "Add them to this account": a sync that puts this computer's items into the signed-in account. */
+async function syncPopAdoptItems() {
+    if (_syncPop.adopting) return;
+    _syncPop.adopting = true;
+    syncPopRenderBody();
+    try {
+        await adoptLocalSyncDataForSignedInAccount();
+    } catch (e) {
+        try { setSyncIcon("error"); } catch (e2) {}
+    }
+    _syncPop.adopting = false;
+    await syncPopCheckMismatch();
+    var st = syncPopStored();
+    _syncPop.live = st === "error" ? "error" : "synced";
+    syncPopRenderButton();
+    syncPopRenderBody();
 }
 
 function syncPopSignOut() {
@@ -410,6 +485,7 @@ function openSyncPopup() {
     }
 
     syncPopReconcileStale();
+    syncPopCheckMismatch();
 
     var pop = gEl("div", "g-pop sync-pop");
     pop.setAttribute("aria-label", "Sync");
@@ -449,9 +525,11 @@ function updateSyncUI(user) {
         _syncPop.signInFailed = false;
     } else {
         _syncPop.justSynced = false;
+        _syncPop.mismatch = false;
     }
     syncPopRenderButton();
     syncPopRenderBody();
+    if (user) syncPopCheckMismatch();
 }
 
 /* A page toast with the same signature the old bubble had. cls 'error' adds an alert icon. */
@@ -483,6 +561,7 @@ function showSyncBubble(text, cls) {
         if (st === "syncing" || st === "error") _syncPop.justSynced = false;
         syncPopRenderButton();
         syncPopRenderBody();
+        if (st === "error") syncPopCheckMismatch();
     });
 
     // Back on this tab: a "Syncing" left behind by a closed tab is cleared.
