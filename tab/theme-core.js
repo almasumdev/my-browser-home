@@ -433,9 +433,20 @@ var TILE_DARK_MAX_LUM = 0.06;              // a dark tile must be clearly dark
 var TILE_LIGHT_MIN_LUM = 0.65;             // a light tile must be clearly light
 var TILE_ROW_LIGHT_LUM = 0.19;             // on a tie: light glass when the photo behind the row is this bright
 
+// The bar glass (tokens.css, --g-filter and --g-tint): the photo under the bar brightened or darkened,
+// then the tint at alpha a. ink2 is the bar's weaker ink (--t2), so when it reads, all of the bar does.
+// The alpha only rises (steps of .05, up to TILE_ALPHA_MAX) when ink2 would drop under 4.5:1 or the bar
+// would not be clearly dark or light, the same bounds as the tiles, so both look like one tone.
+var BAR_GLASS = {
+  dark: { tint: [17, 23, 35], br: 0.72, a: 0.58, ink2: [214, 221, 232] },
+  light: { tint: [247, 249, 252], br: 1.2, a: 0.72, ink2: [54, 65, 82] }
+};
+var BAR_INK_TARGET = 4.5;
+
 // Tones when there is no photo (the navy page) and when the photo could not be measured.
 var READ_TONES_NO_PHOTO = { clock: "light", search: "light", grid: "light", clockVeil: 0, gridVeil: 0 };
 var READ_TONES_FAILED = { clock: "light", search: "light", grid: "light", clockVeil: READ_FAILED_VEIL, gridVeil: READ_FAILED_VEIL, tile: "dark", tileA: 0.65 };
+var READ_TONE_NO_PHOTO = "dark";           // the navy page: one dark tone for the bar and the tiles
 
 // 10th percentile: the darkest (or brightest) tenth of the area still has to read.
 function lowPercentile(values, p) {
@@ -501,34 +512,75 @@ function tileRowFits(cols, tone) {
   return tone === "dark" ? hi <= TILE_DARK_MAX_LUM : lo >= TILE_LIGHT_MIN_LUM;
 }
 
-// Layer one: one tile style for the whole shortcut row.
-// underColors: the blurred photo colour under every tile. rowPhotoLum: median luminance of the photo
-// behind the row. iconAnalyses: analyzeFaviconPixels results of the icons in the row.
-// Each glass finds the lowest alpha where the row is even (spread 1.25:1 or less) and clearly dark or
-// light. Of the glasses that get there, the one that needs the fewest plates wins, then the fewest rings,
-// then the one that matches the photo (light from a median luminance of .19).
-// Returns { tone, alpha, tint, br, cols (tile colour at each place), plates, rings, valid }.
-function pickPrimaryTile(underColors, rowPhotoLum, iconAnalyses) {
-  var under = underColors && underColors.length ? underColors : [[0, 0, 0]];
-  var icons = (iconAnalyses || []).filter(function (a) { return a && !a.empty; });
-  var cands = {};
-  ["dark", "light"].forEach(function (tone) {
-    var g = TILE_GLASS[tone];
-    var step = Math.round(g.amin * 20), maxStep = Math.round(TILE_ALPHA_MAX * 20);
-    var cols = under.map(function (u) { return tileGlassColor(u, tone, step / 20); });
-    while (step < maxStep && !tileRowFits(cols, tone)) {
-      step++;
-      cols = under.map(function (u) { return tileGlassColor(u, tone, step / 20); });
-    }
-    var plates = 0, rings = 0;
-    icons.forEach(function (a) {
-      var layer = decideIconLayer(a, cols).layer;
-      if (layer === "plate") plates++;
-      else if (layer === "ring") rings++;
-    });
-    cands[tone] = { tone: tone, alpha: step / 20, tint: g.tint, br: g.br, cols: cols.map(roundRgb),
-      plates: plates, rings: rings, valid: tileRowFits(cols, tone) };
+// Plates and rings the icons would get on tiles of these colours.
+function countIconLayers(icons, cols) {
+  var plates = 0, rings = 0;
+  (icons || []).forEach(function (a) {
+    if (!a || a.empty) return;
+    var layer = decideIconLayer(a, cols).layer;
+    if (layer === "plate") plates++;
+    else if (layer === "ring") rings++;
   });
+  return { plates: plates, rings: rings };
+}
+
+// One glass for the shortcut row: the lowest alpha where the row is even (spread 1.25:1 or less) and
+// clearly dark or light. Returns { tone, alpha, tint, br, cols (tile colour at each place), plates, rings, valid }.
+function tileCandidate(underColors, tone, iconAnalyses) {
+  var under = underColors && underColors.length ? underColors : [[0, 0, 0]];
+  var g = TILE_GLASS[tone];
+  var step = Math.round(g.amin * 20), maxStep = Math.round(TILE_ALPHA_MAX * 20);
+  var cols = under.map(function (u) { return tileGlassColor(u, tone, step / 20); });
+  while (step < maxStep && !tileRowFits(cols, tone)) {
+    step++;
+    cols = under.map(function (u) { return tileGlassColor(u, tone, step / 20); });
+  }
+  var layers = countIconLayers(iconAnalyses, cols);
+  return { tone: tone, alpha: step / 20, tint: g.tint, br: g.br, cols: cols.map(roundRgb),
+    plates: layers.plates, rings: layers.rings, valid: tileRowFits(cols, tone) };
+}
+
+// The colour the bar glass shows over a photo colour.
+function barGlassColor(under, tone, alpha) {
+  var g = BAR_GLASS[tone];
+  if (typeof alpha !== "number") alpha = g.a;
+  return mixRgb([Math.min(under[0] * g.br, 255), Math.min(under[1] * g.br, 255), Math.min(under[2] * g.br, 255)], g.tint, alpha);
+}
+
+// The bar glass in one tone over the photo pixels under the bar (blurred). Over the worst tenth of the
+// band the bar's weaker ink must still reach 4.5:1 and the glass must stay clearly dark (luminance .06 or
+// less) or clearly light (.65 or more); the alpha rises from the token alpha until both hold.
+// Returns { tone, alpha, col (the bar colour over the mean of the band), contrast, lum (worst tenth), valid }.
+function barCandidate(barPixels, tone) {
+  var g = BAR_GLASS[tone];
+  var pixels = barPixels && barPixels.length ? barPixels : [[0, 0, 0]];
+  var inkL = rgbLuminance(g.ink2);
+  function measure(a) {
+    var con = new Array(pixels.length), lum = new Array(pixels.length);
+    for (var i = 0; i < pixels.length; i++) {
+      lum[i] = rgbLuminance(barGlassColor(pixels[i], tone, a));
+      con[i] = luminanceContrast(inkL, lum[i]);
+    }
+    // The worst tenth: the brightest for dark glass, the darkest for light glass.
+    var worstLum = tone === "dark" ? -lowPercentile(lum.map(function (l) { return -l; }), 0.1) : lowPercentile(lum, 0.1);
+    var contrast = lowPercentile(con, 0.1);
+    var clear = tone === "dark" ? worstLum <= TILE_DARK_MAX_LUM : worstLum >= TILE_LIGHT_MIN_LUM;
+    return { contrast: contrast, lum: worstLum, ok: contrast >= BAR_INK_TARGET && clear };
+  }
+  var step = Math.round(g.a * 20), maxStep = Math.round(TILE_ALPHA_MAX * 20);
+  var alpha = g.a, r = measure(alpha);
+  while (!r.ok && step < maxStep) {
+    step++;
+    alpha = step / 20;
+    r = measure(alpha);
+  }
+  return { tone: tone, alpha: alpha, col: roundRgb(barGlassColor(meanRgb(pixels), tone, alpha)),
+    contrast: r.contrast, lum: r.lum, valid: r.ok };
+}
+
+// Sorts candidates: valid first, then the fewest plates, then the fewest rings, then the tone that
+// matches the photo behind the row (light from a median luminance of .19).
+function bestTone(cands, rowPhotoLum) {
   var tones = ["dark", "light"].filter(function (t) { return cands[t].valid; });
   if (!tones.length) tones = ["dark", "light"];
   var natural = rowPhotoLum >= TILE_ROW_LIGHT_LUM ? "light" : "dark";
@@ -536,11 +588,44 @@ function pickPrimaryTile(underColors, rowPhotoLum, iconAnalyses) {
     return cands[x].plates - cands[y].plates || cands[x].rings - cands[y].rings ||
       (x === natural ? -1 : y === natural ? 1 : 0);
   });
-  return cands[tones[0]];
+  return tones[0];
+}
+
+// Layer one for the shortcut row on its own (the row's half of pickPageTone).
+// underColors: the blurred photo colour under every tile. rowPhotoLum: median luminance of the photo
+// behind the row. iconAnalyses: analyzeFaviconPixels results of the icons in the row.
+function pickPrimaryTile(underColors, rowPhotoLum, iconAnalyses) {
+  var cands = { dark: tileCandidate(underColors, "dark", iconAnalyses), light: tileCandidate(underColors, "light", iconAnalyses) };
+  return cands[bestTone(cands, rowPhotoLum)];
+}
+
+// One tone for the whole page: the top bar glass and the shortcut tile glass are both light or both dark.
+// p: { under, rowLum, tileIcons (the row), barPixels (the photo under the bar, blurred), barIcons (the
+// bar chips), tone (optional: force this tone, for the navy page) }.
+// Each tone is tried on both surfaces, each against its own backdrop: the tiles over the row, the bar
+// glass over the top band. It is valid when both meet their rules (an even, clearly dark or light row;
+// bar ink at 4.5:1). Plates and rings are counted over the row icons and the bar chip icons together.
+// Then the same order as the row: valid, fewest plates, fewest rings, the row's photo luminance.
+// Returns { tone, tile (a tileCandidate), bar (a barCandidate), plates, rings, valid }.
+function pickPageTone(p) {
+  p = p || {};
+  var cands = {};
+  ["dark", "light"].forEach(function (tone) {
+    var tile = tileCandidate(p.under, tone, p.tileIcons);
+    var bar = barCandidate(p.barPixels, tone);
+    var barLayers = countIconLayers(p.barIcons, [bar.col]);
+    cands[tone] = { tone: tone, tile: tile, bar: bar,
+      plates: tile.plates + barLayers.plates, rings: tile.rings + barLayers.rings,
+      valid: tile.valid && bar.valid };
+  });
+  var tone = p.tone === "dark" || p.tone === "light" ? p.tone : bestTone(cands, p.rowLum || 0);
+  return cands[tone];
 }
 
 // ----- Measured tones in the first-paint cache -----
-// { clock, search, grid: "light" | "dark", clockVeil, gridVeil: 0 to .55, tile: "light" | "dark", tileA: .5 to .9 }.
+// { clock, search, grid: "light" | "dark", clockVeil, gridVeil: 0 to .55, tile: "light" | "dark", tileA: .5 to .9,
+//   barA: .58 to .9 (only when the bar glass had to be stronger than its token) }.
+// tile is the one tone of the page: the bar glass (body data-glass) and the tiles both follow it.
 // theme-boot.js checks the same shape before it uses them.
 function sanitizeReadableTones(t) {
   if (!t || typeof t !== "object") return null;
@@ -549,7 +634,10 @@ function sanitizeReadableTones(t) {
   if (!ink(t.clock) || !ink(t.search) || !ink(t.grid)) return null;
   if (!num(t.clockVeil, 0, READ_VEIL_MAX) || !num(t.gridVeil, 0, READ_VEIL_MAX)) return null;
   var out = { clock: t.clock, search: t.search, grid: t.grid, clockVeil: t.clockVeil, gridVeil: t.gridVeil };
-  if (ink(t.tile) && num(t.tileA, 0.5, TILE_ALPHA_MAX)) { out.tile = t.tile; out.tileA = t.tileA; }
+  if (ink(t.tile) && num(t.tileA, 0.5, TILE_ALPHA_MAX)) {
+    out.tile = t.tile; out.tileA = t.tileA;
+    if (num(t.barA, 0.5, TILE_ALPHA_MAX)) out.barA = t.barA;
+  }
   return out;
 }
 

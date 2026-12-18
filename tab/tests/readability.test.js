@@ -116,4 +116,71 @@ assert('the alpha never passes .90', t.alpha <= 0.9);
 t = c.pickPrimaryTile([], 0, []);
 assert('an empty row still gives a tile', t.tone === 'dark' && t.cols.length === 1);
 
+
+// ---- own background on the icon's own box (padded icons, round icons, photos) ----
+const inCircle = (x, y, cx, cy, r) => (x + 0.5 - cx) ** 2 + (y + 0.5 - cy) ** 2 <= r * r;
+const inRoundRect = (x, y, a, b, rad) => {
+  if (!inSquare(x, y, a, b)) return false;
+  const cx = Math.min(Math.max(x + 0.5, a + rad), b - rad), cy = Math.min(Math.max(y + 0.5, a + rad), b - rad);
+  return (x + 0.5 - cx) ** 2 + (y + 0.5 - cy) ** 2 <= rad * rad;
+};
+// A face photo cropped to a circle, 18px across, with 7px of transparent padding (like a personal site's avatar).
+const photoPx = (x, y) => (y < 12 ? [44 + (x * 7) % 30, 32 + (y * 5) % 20, 26 + (x + y) % 12]          // hair
+  : [176 + (x * 37 + y * 11) % 60, 120 + (x * 13 + y * 29) % 60, 96 + (x * 23 + y * 7) % 50]);         // skin and light
+const PHOTO = c.analyzeFaviconPixels(icon((x, y) => (inCircle(x, y, 16, 16, 9) ? photoPx(x, y).concat(255) : null)));
+// A small dark plus sign in the middle of the canvas, lots of padding around it.
+const PADDED_GLYPH = c.analyzeFaviconPixels(icon((x, y) => (inSquare(x, y, 10, 22) && (Math.abs(x - 15.5) < 2 || Math.abs(y - 15.5) < 2) ? [30, 30, 34, 255] : null)));
+// An app icon: a dark rounded square 18px wide (7px padding) with a white mark on it.
+const APP_ICON = c.analyzeFaviconPixels(icon((x, y) => (inRoundRect(x, y, 7, 25, 5) ? (inSquare(x, y, 13, 19) ? [255, 255, 255, 255] : [28, 30, 40, 255]) : null)));
+// A thin glyph like GitHub's mark: a dark disc with a big see-through cut-out.
+const GITHUB = c.analyzeFaviconPixels(icon((x, y) => (inCircle(x, y, 16, 16, 13) && !inCircle(x, y, 16, 15, 8) && !(inSquare(x, y, 12, 20) && y > 20) ? [24, 23, 23, 255] : null)));
+// A white X: two diagonal strokes.
+const WHITE_X = c.analyzeFaviconPixels(icon((x, y) => (inSquare(x, y, 6, 26) && (Math.abs(x - y) < 2 || Math.abs(x + y - 31) < 2) ? [255, 255, 255, 255] : null)));
+
+assert('the old inner 20x20 rule missed the padded photo and app icon (the cause of their plates)', PHOTO.innerCov < 0.9 && APP_ICON.innerCov < 0.9);
+assert('a circular photo brings its own background', PHOTO.ownBg === true && PHOTO.box.w === 18);
+assert('the photo is round and colourful', PHOTO.shape === 'round' && PHOTO.colours >= 24 && PHOTO.lumSd >= 0.06);
+assert('a circular photo never gets a plate, on either tile', c.decideIconLayer(PHOTO, [DARK_TILE]).layer !== 'plate' && c.decideIconLayer(PHOTO, [LIGHT_TILE]).layer !== 'plate');
+assert('a padded small glyph is still a glyph', PADDED_GLYPH.ownBg === false && PADDED_GLYPH.shape === 'glyph');
+assert('a padded dark glyph on a dark tile gets a plate', c.decideIconLayer(PADDED_GLYPH, [DARK_TILE]).layer === 'plate');
+assert('a padded rounded-square app icon brings its own background', APP_ICON.ownBg === true && APP_ICON.shape === 'round');
+const appOnDark = c.decideIconLayer(APP_ICON, [DARK_TILE]);
+assert('a dark app icon on a dark tile gets a ring, never a plate', appOnDark.layer === 'ring' && appOnDark.ringColor === 'rgba(255,255,255,.75)');
+assert('a thin glyph like GitHub has no background of its own', GITHUB.ownBg === false && GITHUB.core < 0.96);
+assert('GitHub on a dark tile gets a plate', c.decideIconLayer(GITHUB, [DARK_TILE]).layer === 'plate');
+assert('a white X has no background of its own', WHITE_X.ownBg === false && WHITE_X.boxCov < 0.5);
+assert('a white X on a light tile gets a dark plate', c.decideIconLayer(WHITE_X, [LIGHT_TILE]).layer === 'plate');
+assert('a red square counts as a square', RED_SQUARE.shape === 'square');
+// A photo of any shape: many colours over half its box, here a cut-out person (head and shoulders).
+const CUTOUT_PHOTO = c.analyzeFaviconPixels(icon((x, y) => (inCircle(x, y, 16, 10, 7) || inRoundRect(x, y, 4, 28, 6) && y >= 18 ? photoPx(x, y).concat(255) : null)));
+assert('a cut-out photo that is not round still brings its own background', CUTOUT_PHOTO.ownBg === true && CUTOUT_PHOTO.shape === 'photo');
+
+// ---- the bar glass ----
+const band = (rgb) => fill(rgb, 40);
+let b = c.barCandidate(band([255, 255, 255]), 'dark');
+assert('dark bar glass over a white sky already reads at its own alpha', c.luminanceContrast(c.rgbLuminance([214, 221, 232]), c.rgbLuminance(c.barGlassColor([255, 255, 255], 'dark'))) >= 4.5);
+assert('dark bar glass over a white sky gets stronger until it is clearly dark', b.valid && b.alpha > 0.58 && b.alpha <= 0.9 && b.lum <= 0.06 && b.contrast >= 4.5);
+b = c.barCandidate(band([0, 0, 0]), 'light');
+assert('light bar glass over black gets stronger until it is clearly light', b.valid && b.alpha > 0.72 && b.lum >= 0.65 && b.contrast >= 4.5);
+b = c.barCandidate(band([120, 130, 140]), 'dark');
+assert('over a mid tone the bar keeps its token alpha', b.valid && b.alpha === 0.58);
+assert('the bar colour follows tokens.css', c.barGlassColor([100, 100, 100], 'dark').map(Math.round).join() === '40,44,51');
+
+// ---- pickPageTone: one tone for the bar and the tiles ----
+const SKY = band([214, 224, 236]);      // bright top band (valley at dawn)
+const FOREST = row([28, 36, 30]);       // dark forest behind the row
+let pt = c.pickPageTone({ under: FOREST, rowLum: 0.02, tileIcons: [], barPixels: SKY, barIcons: [] });
+assert('bright top and dark row: one tone for both, from the row', pt.tone === 'dark' && pt.tile.tone === 'dark' && pt.bar.tone === 'dark');
+assert('the dark bar over the bright sky is valid', pt.bar.valid && pt.valid);
+pt = c.pickPageTone({ under: row([180, 180, 180]), rowLum: 0.02, tileIcons: [], barPixels: SKY, barIcons: [DARK_GLYPH, DARK_GLYPH] });
+assert('bar chip icons count toward the plates', pt.tone === 'light' && pt.plates === 0);
+pt = c.pickPageTone({ under: row([180, 180, 180]), rowLum: 0.5, tileIcons: [WHITE_GLYPH], barPixels: SKY, barIcons: [] });
+assert('row icons count too', pt.tone === 'dark');
+pt = c.pickPageTone({ under: row([180, 180, 180]), rowLum: 0.5, tileIcons: [], barPixels: SKY, barIcons: [] });
+assert('a tie goes to the row photo luminance', pt.tone === 'light');
+pt = c.pickPageTone({ under: row([22, 32, 50]), rowLum: 0.5, tileIcons: [DARK_GLYPH], barPixels: band([15, 23, 42]), barIcons: [], tone: 'dark' });
+assert('no photo: one dark tone, whatever the icons', pt.tone === 'dark' && pt.bar.tone === 'dark' && pt.tile.tone === 'dark');
+assert('pickPrimaryTile still agrees with the row half', c.pickPrimaryTile(FOREST, 0.02, []).tone === c.pickPageTone({ under: FOREST, rowLum: 0.02, barPixels: band([20, 20, 20]) }).tile.tone);
+assert('the cache keeps a stronger bar alpha', c.sanitizeReadableTones({ clock: 'light', search: 'light', grid: 'light', clockVeil: 0, gridVeil: 0, tile: 'dark', tileA: 0.5, barA: 0.7 }).barA === 0.7);
+
 console.log('All readability tests passed');

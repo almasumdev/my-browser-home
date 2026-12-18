@@ -118,6 +118,14 @@ function buildLetterFavicon(url, name, shape) {
 var INK_DARK_RGB = [14, 20, 32];           // #0e1420, the dark ink
 var ICON_SOLID_ALPHA = 128;                // a pixel counts as part of the logo from this alpha
 var ICON_OWN_BG_SHARE = 0.9;               // inner 20x20 this full: the icon brings its own background
+// Own background, measured on the icon's own box (the transparent margin trimmed first), so a padded
+// app icon or a round photo counts too:
+var ICON_BOX_MIN_SIDE = 0.3;               // the trimmed box is at least this share of the canvas on both sides
+var ICON_SHAPE_COVER = 0.72;               // solid share of the box: a circle is .785, a rounded square more
+var ICON_SHAPE_CORE = 0.96;                // solid share of the ellipse inside the box: no holes, no cut-outs
+var ICON_PHOTO_COVER = 0.5;                // a photo fills at least half of its box
+var ICON_PHOTO_COLOURS = 24;               // and has this many colours (4 bits per channel) inside its edge
+var ICON_PHOTO_LUM_SD = 0.06;              // and this much spread in luminance
 var ICON_RING_BELOW = 2;                   // own background edge under this against the tile: ring
 var ICON_PLATE_ABOVE = 0.5;                // faded share over this on the worst tile: plate
 var ICON_PLATE_TARGET = 7;                 // the plate darkens or lightens until the logo reaches this
@@ -172,24 +180,37 @@ function getIconPixelStats(px) {
 }
 
 // Looks at a favicon drawn on a size x size canvas (RGBA bytes, size is 32 in the page).
-// ownBg: 90% or more of the inner 20x20 is solid (alpha 128 or more), like YouTube's red square.
+// ownBg: the icon brings its own background, so it never gets a plate (a ring at most). True when
+//   - its own box (the solid pixels' bounding box, transparent margin trimmed) is a filled shape: 72% or
+//     more of the box is solid and the ellipse inside the box has no holes (a square, a rounded square,
+//     a circle, at any padding), or
+//   - it is a photo: half or more of its box is solid, with many colours and a wide luminance spread, or
+//   - 90% or more of the inner 20x20 is solid (the first rule, kept so nothing that passed before fails).
+// shape: "square" | "round" | "photo" | "glyph" | "empty", what made the call.
+// box: { x, y, w, h } of the solid pixels. boxCov: solid share of the box. core: solid share of its ellipse.
 // edge: the median colour of the solid pixels that touch transparency (or the canvas border).
 // px: every solid pixel. gL: luminance of their mean colour. empty: nothing solid at all.
 function analyzeFaviconPixels(data, size) {
   var S = size || 32;
   var m = Math.round(S * 6 / 32), n = S - m;
   function alphaAt(x, y) { return (x < 0 || y < 0 || x >= S || y >= S) ? 0 : data[(y * S + x) * 4 + 3]; }
-  var px = [], edge = [], inner = 0, innerN = 0;
+  var px = [], edge = [], inside = [], inner = 0, innerN = 0;
+  var x0 = S, y0 = S, x1 = -1, y1 = -1;
   for (var y = 0; y < S; y++) {
     for (var x = 0; x < S; x++) {
       var i = (y * S + x) * 4;
       var solid = data[i + 3] >= ICON_SOLID_ALPHA;
       if (x >= m && x < n && y >= m && y < n) { innerN++; if (solid) inner++; }
       if (!solid) continue;
+      if (x < x0) x0 = x;
+      if (x > x1) x1 = x;
+      if (y < y0) y0 = y;
+      if (y > y1) y1 = y;
       var c = [data[i], data[i + 1], data[i + 2]];
       px.push(c);
       if (alphaAt(x - 1, y) < ICON_SOLID_ALPHA || alphaAt(x + 1, y) < ICON_SOLID_ALPHA ||
           alphaAt(x, y - 1) < ICON_SOLID_ALPHA || alphaAt(x, y + 1) < ICON_SOLID_ALPHA) edge.push(c);
+      else inside.push(c);
     }
   }
   function median(list, k) {
@@ -197,9 +218,56 @@ function analyzeFaviconPixels(data, size) {
     return v[v.length >> 1];
   }
   var innerCov = innerN ? inner / innerN : 0;
+  var box = px.length ? { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 } : { x: 0, y: 0, w: 0, h: 0 };
+  var boxCov = px.length ? px.length / (box.w * box.h) : 0;
+
+  // The ellipse inside the box, pulled in by a pixel so soft edges do not count as holes.
+  var core = 0, coreN = 0;
+  if (px.length) {
+    var cx = x0 + box.w / 2, cy = y0 + box.h / 2;
+    var rx = box.w / 2 - 1, ry = box.h / 2 - 1;
+    if (rx > 0 && ry > 0) {
+      for (var ey = y0; ey <= y1; ey++) {
+        for (var ex = x0; ex <= x1; ex++) {
+          var dx = (ex + 0.5 - cx) / rx, dy = (ey + 0.5 - cy) / ry;
+          if (dx * dx + dy * dy > 1) continue;
+          coreN++;
+          if (alphaAt(ex, ey) >= ICON_SOLID_ALPHA) core++;
+        }
+      }
+    }
+    core = coreN ? core / coreN : 0;
+  }
+
+  // Colours and luminance spread away from the edge (where soft pixels mix in).
+  var colours = 0, lumSd = 0;
+  if (inside.length) {
+    var seen = {}, sum = 0, sum2 = 0;
+    for (var k = 0; k < inside.length; k++) {
+      var q = (inside[k][0] >> 4) * 256 + (inside[k][1] >> 4) * 16 + (inside[k][2] >> 4);
+      if (!seen[q]) { seen[q] = true; colours++; }
+      var l = rgbLuminance(inside[k]);
+      sum += l; sum2 += l * l;
+    }
+    var mean = sum / inside.length;
+    lumSd = Math.sqrt(Math.max(0, sum2 / inside.length - mean * mean));
+  }
+
+  var bigEnough = box.w >= S * ICON_BOX_MIN_SIDE && box.h >= S * ICON_BOX_MIN_SIDE;
+  var shape = "glyph";
+  if (!px.length) shape = "empty";
+  else if (bigEnough && boxCov >= ICON_SHAPE_COVER && core >= ICON_SHAPE_CORE) shape = boxCov >= 0.95 ? "square" : "round";
+  else if (bigEnough && boxCov >= ICON_PHOTO_COVER && colours >= ICON_PHOTO_COLOURS && lumSd >= ICON_PHOTO_LUM_SD) shape = "photo";
+  else if (innerCov >= ICON_OWN_BG_SHARE) shape = "square";
   return {
-    ownBg: innerCov >= ICON_OWN_BG_SHARE,
+    ownBg: shape !== "glyph" && shape !== "empty",
+    shape: shape,
     innerCov: innerCov,
+    box: box,
+    boxCov: boxCov,
+    core: core,
+    colours: colours,
+    lumSd: lumSd,
     coverage: px.length / (S * S),
     edge: edge.length ? [median(edge, 0), median(edge, 1), median(edge, 2)] : [0, 0, 0],
     px: px,

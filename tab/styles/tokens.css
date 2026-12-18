@@ -1,4 +1,5 @@
-/* Glass tokens. body[data-glass] is set by theme.js (applyThemeGlass). */
+/* Glass tokens. body[data-glass] is the one tone of the page, the same as the shortcut tiles
+   (readability.js picks it, theme-boot.js paints the cached one first). */
 
 /* Inter v4.1 variable font, bundled (the extension CSP blocks Google Fonts). SIL OFL, see fonts/Inter-OFL.txt */
 @font-face {
@@ -60,6 +61,7 @@
 /* Dark glass: dark photos, no photo, photo failed */
 body, body[data-glass="dark"] {
   --g-tint: rgba(17, 23, 35, .58);
+  --g-bar-tint: rgba(17, 23, 35, var(--bar-a-dark, .58));   /* stronger only when the bar ink would not read */
   --g-sheen: linear-gradient(180deg, rgba(255,255,255,.07), rgba(255,255,255,0) 44%);
   --g-filter: blur(28px) saturate(170%) brightness(.72);
   --g-border: rgba(255, 255, 255, .14);
@@ -97,6 +99,7 @@ body, body[data-glass="dark"] {
 /* Light glass: bright photos (brightness 128 and up) */
 body[data-glass="light"] {
   --g-tint: rgba(247, 249, 252, .72);
+  --g-bar-tint: rgba(247, 249, 252, var(--bar-a-light, .72));
   --g-sheen: linear-gradient(180deg, rgba(255,255,255,.45), rgba(255,255,255,0) 44%);
   --g-filter: blur(28px) saturate(150%) brightness(1.2);
   --g-border: rgba(255, 255, 255, .75);

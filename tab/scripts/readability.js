@@ -3,6 +3,8 @@
 //   data-clock-ink, data-search-ink, data-grid-ink   "light" (white text) or "dark" (#0e1420 text)
 //   --clock-veil, --grid-veil                          a soft blurred veil behind that text, 0 to .55
 //   data-tile, --tile-a                                the one glass every shortcut tile uses (layer one)
+//   data-glass, --bar-a-dark / --bar-a-light           the bar glass, always the same tone as the tiles
+// The page has one tone: pickPageTone tries light and dark on the bar and on the tiles together.
 // Per icon, on the shortcut tiles and the bar chips, it adds a plate or a thin ring only when the logo
 // would fade into its tile (layer two, data-layer on the icon's box).
 // The rules are pure functions in theme-core.js and favicon-core.js. theme.js calls readabilitySetPhoto
@@ -20,8 +22,10 @@ var readState = {
   failed: false,        // the photo could not be read
   loadToken: 0,
   measure: null,        // the last measurement (under, rowLum, bar colour, ...)
-  tile: null,           // the last pickPrimaryTile result
-  tileKey: "",          // icon set the tile was picked for
+  tile: null,           // the tile half of the last pickPageTone result
+  bar: null,            // the bar half of it
+  tone: (window.themeBootApplied && window.themeBootApplied.tone) || null,   // the page tone on screen
+  tileKey: "",          // icon set the tone was picked for
   startedAt: Date.now(),
   timer: null,
   layerTimer: null
@@ -51,6 +55,22 @@ function readApplyTones(t) {
 function readApplyTile(tone, alpha) {
   readSetAttr("data-tile", tone);
   readSetVar("--tile-a", alpha);
+}
+
+// The bar, menus and dialogs take the page tone. The bar alpha is only set when it had to be stronger
+// than its token (tokens.css reads --bar-a-dark or --bar-a-light).
+function readApplyGlass(tone, bar) {
+  readSetAttr("data-glass", tone);
+  ["dark", "light"].forEach(function (t) {
+    var name = "--bar-a-" + t;
+    if (t === tone && bar && bar.alpha > BAR_GLASS[t].a + 1e-9) readSetVar(name, bar.alpha);
+    else if (document.body.style.getPropertyValue(name)) document.body.style.removeProperty(name);
+  });
+}
+
+// The page tone readability.js has picked (or the one the first paint used), or null before either.
+function readabilityTone() {
+  return readState.tone;
 }
 
 // The theme url of the shown photo, when it is the saved one (not a preview), for the first-paint cache.
@@ -195,7 +215,7 @@ function readMeasure() {
   var h = document.documentElement.clientHeight || window.innerHeight;
   if (!w || !h) return;
 
-  var tones, m = { under: [], rowLum: 0, bar: [0, 0, 0] };
+  var tones, m = { under: [], rowLum: 0, bar: [0, 0, 0], barPx: [] };
   try {
     if (readState.failed) throw new Error("photo unreadable");
     var scale = Math.min(1, READ_CANVAS_MAX_W / w);
@@ -211,10 +231,12 @@ function readMeasure() {
     }
     var bar = document.getElementById("bookmark-bar");
     var barRect = bar ? bar.getBoundingClientRect() : { left: 0, top: 0, right: w, bottom: 48 };
-    m.bar = meanRgb(readPixels(soft, { left: 0, top: 0, right: w, bottom: Math.max(1, barRect.bottom) }, 3000));
+    m.barPx = readPixels(soft, { left: 0, top: 0, right: w, bottom: Math.max(1, barRect.bottom) }, 3000);
+    m.bar = meanRgb(m.barPx);
 
     if (!readState.image) {
       tones = Object.assign({}, READ_TONES_NO_PHOTO);
+      m.forceTone = READ_TONE_NO_PHOTO;
     } else {
       var clockRect = readUnion([document.getElementById("time"), document.getElementById("date")]);
       var clock = clockRect ? pickRegionInk(readPixels(sharp, clockRect, 6000)) : { ink: "light", veil: 0 };
@@ -235,21 +257,31 @@ function readMeasure() {
   } catch (e) {
     tones = Object.assign({}, READ_TONES_FAILED);
     var fail = TILE_GLASS.dark;
-    m = { under: [], rowLum: 0, bar: [64, 64, 64], failed: true,
-      tile: { tone: "dark", alpha: READ_TONES_FAILED.tileA, cols: [roundRgb(tileGlassColor([96, 96, 96], "dark", READ_TONES_FAILED.tileA))], tint: fail.tint, br: fail.br } };
+    m = { under: [], rowLum: 0, bar: [64, 64, 64], barPx: [[64, 64, 64]], failed: true,
+      fixed: { tone: "dark",
+        tile: { tone: "dark", alpha: READ_TONES_FAILED.tileA, cols: [roundRgb(tileGlassColor([96, 96, 96], "dark", READ_TONES_FAILED.tileA))], tint: fail.tint, br: fail.br },
+        bar: barCandidate([[64, 64, 64]], "dark") } };
   }
 
   readApplyTones(tones);
   readState.measure = m;
   readState.tones = tones;
   readState.tileKey = null;
-  readPickTile();
+  readPickTone();
 }
 
-/* ===== Layer one: the tile ===== */
+/* ===== Layer one: the page tone (the tiles and the bar glass) ===== */
 
 function readShortcutImgs() {
   return Array.prototype.slice.call(document.querySelectorAll("#shortcut-grid img.shortcut-icon"));
+}
+
+// The chip icons on screen (none at 600px and below, where the chips are hidden).
+function readBarImgs() {
+  return Array.prototype.slice.call(document.querySelectorAll("#bookmark-bar img.bar-chip-fav")).filter(function (img) {
+    var box = readIconBox(img) || img;
+    return box.getClientRects().length > 0;
+  });
 }
 
 function readIconsPending(imgs) {
@@ -259,38 +291,62 @@ function readIconsPending(imgs) {
   return false;
 }
 
-// Picks the row tile once per photo, size or icon set. With a tile from the cache on screen it first
-// gives the icons a moment to load, so the tile does not change twice.
-function readPickTile() {
-  var m = readState.measure;
-  if (!m) return;
-  var imgs = readShortcutImgs();
-  var analyses = [], keys = [];
+// The bar has not drawn its chips (or its empty line) yet.
+function readBarPending() {
+  var items = document.getElementById("bookmark-bar-items");
+  return !!items && !items.firstElementChild;
+}
+
+function readAnalyses(imgs, keys, prefix) {
+  var out = [];
   imgs.forEach(function (img) {
     var an = readAnalyze(img);
-    if (an) { analyses.push(an); keys.push(img.currentSrc || img.src); }
+    if (an) { out.push(an); keys.push(prefix + (img.currentSrc || img.src)); }
   });
+  return out;
+}
+
+// Picks the page tone once per photo, size or icon set (row icons and bar chip icons). With a tone from
+// the cache on screen it first gives the icons and the bar a moment to load, so the tone does not change twice.
+function readPickTone() {
+  var m = readState.measure;
+  if (!m) return;
+  var tileImgs = readShortcutImgs(), barImgs = readBarImgs(), keys = [];
+  var tileIcons = readAnalyses(tileImgs, keys, "t:");
+  var barIcons = readAnalyses(barImgs, keys, "b:");
   var key = keys.sort().join("\n");
   if (readState.tileKey === key && readState.tile) {
     readApplyLayers();
     return;
   }
   var hasCachedTile = document.body.hasAttribute("data-tile") && !readState.tile;
-  if (hasCachedTile && readIconsPending(imgs) && Date.now() - readState.startedAt < READ_ICON_WAIT_MS) {
+  if (hasCachedTile && (readIconsPending(tileImgs) || readIconsPending(barImgs) || readBarPending()) &&
+      Date.now() - readState.startedAt < READ_ICON_WAIT_MS) {
     clearTimeout(readState.layerTimer);
-    readState.layerTimer = setTimeout(readPickTile, 200);
+    readState.layerTimer = setTimeout(readPickTone, 200);
     return;
   }
-  var tile = m.tile || pickPrimaryTile(m.under, m.rowLum, analyses);
-  readState.tile = tile;
+  var pick = m.fixed || pickPageTone({ under: m.under, rowLum: m.rowLum, tileIcons: tileIcons,
+    barPixels: m.barPx, barIcons: barIcons, tone: m.forceTone });
+  readState.tile = pick.tile;
+  readState.bar = pick.bar;
+  readState.tone = pick.tone;
   readState.tileKey = key;
-  readApplyTile(tile.tone, tile.alpha);
+  readApplyTile(pick.tone, pick.tile.alpha);
+  readApplyGlass(pick.tone, pick.bar);
   readApplyLayers();
 
   var url = readPhotoThemeUrl();
   if (url && typeof rememberThemeTones === "function") {
-    rememberThemeTones(url, Object.assign({}, readState.tones, { tile: tile.tone, tileA: tile.alpha }));
+    var saved = Object.assign({}, readState.tones, { tile: pick.tone, tileA: pick.tile.alpha });
+    if (pick.bar && pick.bar.alpha > BAR_GLASS[pick.tone].a + 1e-9) saved.barA = pick.bar.alpha;
+    rememberThemeTones(url, saved);
   }
+}
+
+function readSchedulePick(delay) {
+  clearTimeout(readState.layerTimer);
+  readState.layerTimer = setTimeout(readPickTone, delay);
 }
 
 /* ===== Layer two: per icon ===== */
@@ -325,14 +381,13 @@ function readAnalyze(img) {
   return an;
 }
 
-// The bar glass colour behind the chips: the top of the photo through the light or dark glass recipe
-// (tokens.css), the same way the glass draws it.
+// The bar glass colour behind the chips: the picked bar when it is the glass on screen, otherwise the
+// top of the photo through the glass on screen at its token alpha (tokens.css), the way the glass draws it.
 function readBarColor() {
+  var glass = document.body.dataset.glass === "light" ? "light" : "dark";
+  if (readState.bar && readState.bar.tone === glass) return readState.bar.col;
   var top = readState.measure ? readState.measure.bar : [0, 0, 0];
-  if (document.body.dataset.glass === "light") {
-    return roundRgb(mixRgb([Math.min(top[0] * 1.2, 255), Math.min(top[1] * 1.2, 255), Math.min(top[2] * 1.2, 255)], [247, 249, 252], 0.72));
-  }
-  return roundRgb(mixRgb([top[0] * 0.72, top[1] * 0.72, top[2] * 0.72], [17, 23, 35], 0.58));
+  return roundRgb(barGlassColor(top, glass));
 }
 
 function readSetLayer(box, dec) {
@@ -375,15 +430,10 @@ function readApplyLayers() {
 function readOnImageLoad(e) {
   var img = e.target;
   if (!img || img.tagName !== "IMG") return;
-  var isTile = img.classList.contains("shortcut-icon");
-  if (!isTile && !img.classList.contains("bar-chip-fav")) return;
+  if (!img.classList.contains("shortcut-icon") && !img.classList.contains("bar-chip-fav")) return;
   if (!readState.measure) return;
-  if (isTile) {
-    clearTimeout(readState.layerTimer);
-    readState.layerTimer = setTimeout(readPickTile, 60);
-  } else {
-    readApplyIcon(img, readState.tile ? readState.tile.cols : null, [readBarColor()]);
-  }
+  // Either kind of icon can change the page tone: pick again (it only re-applies layers when the set is the same).
+  readSchedulePick(60);
 }
 
 /* ===== Start ===== */
@@ -406,13 +456,12 @@ function readOnImageLoad(e) {
     new MutationObserver(function () { readSchedule(READ_RESIZE_MS); }).observe(grid, { childList: true });
   }
 
-  // Bar chips can finish loading before they are in the page: look at them once they are.
+  // Bar chips can finish loading before they are in the page: look at them once they are. Their icons
+  // count toward the page tone, so this picks again.
   var barItems = document.getElementById("bookmark-bar-items");
   if (barItems && typeof MutationObserver === "function") {
-    var barTimer = null;
     new MutationObserver(function () {
-      clearTimeout(barTimer);
-      barTimer = setTimeout(readApplyLayers, 60);
+      if (readState.measure) readSchedulePick(60);
     }).observe(barItems, { childList: true, subtree: true });
   }
 

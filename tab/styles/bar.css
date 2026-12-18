@@ -8,6 +8,10 @@
   /* Flush with the top, left and right edges: only a bottom hairline and a soft shadow below. */
   border-width: 0 0 1px; box-shadow: var(--g-bar-shadow);
 }
+/* Same tint as every glass, but readability.js can make it stronger over a busy top band (--bar-a-*). */
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+  #bookmark-bar { background: var(--g-sheen), var(--g-bar-tint); }
+}
 
 .g-bar-btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 8px; flex: none;

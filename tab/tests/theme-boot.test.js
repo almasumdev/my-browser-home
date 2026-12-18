@@ -79,6 +79,12 @@ for (const [label, tones] of [
 r = runBoot(fakeStorage({ themeBoot: JSON.stringify({ v: 1, url: URL_A, glass: 'dark', dataUrl: PHOTO, tones: Object.assign({}, TONES, { tileA: 2 }) }), customBg: JSON.stringify(URL_A) }), true);
 assert('a bad tile keeps the text tones', r.body.attrs['data-clock-ink'] === 'dark' && r.body.attrs['data-tile'] === undefined);
 
+// One tone for the page: the cached tile tone wins over the photo-only glass, so the bar and the tiles match.
+r = runBoot(fakeStorage({ themeBoot: JSON.stringify({ v: 1, url: URL_A, glass: 'light', dataUrl: PHOTO, tones: Object.assign({}, TONES, { tile: 'dark', tileA: 0.5, barA: 0.7 }) }), customBg: JSON.stringify(URL_A) }), true);
+assert('the bar glass follows the cached page tone', r.body.attrs['data-glass'] === 'dark' && r.body.attrs['data-tile'] === 'dark');
+assert('the page tone is exposed for readability.js', r.window.themeBootApplied.tone === 'dark' && r.window.themeBootApplied.glass === 'dark');
+assert('a stronger bar alpha is painted at once', r.body.vars['--bar-a-dark'] === '0.7');
+
 r = runBoot(fakeStorage({ themeBoot: good, customBg: JSON.stringify(URL_B) }), false);
 assert('entry for another theme is ignored', r.styles.length === 0 && !r.window.themeBootApplied);
 

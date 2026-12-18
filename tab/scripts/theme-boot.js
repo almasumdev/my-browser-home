@@ -42,6 +42,8 @@
 
   // The text and tile tones measured for this photo last time (same shape as sanitizeReadableTones in
   // theme-core.js), or null. Without them the page starts with white text and dark tiles.
+  // tile is the one tone of the page: the bar glass follows it too. barA is the bar glass alpha when it
+  // had to be stronger than its token.
   function parseBootTones(t) {
     if (!t || typeof t !== "object") return null;
     function ink(v) { return v === "light" || v === "dark"; }
@@ -49,13 +51,21 @@
     if (!ink(t.clock) || !ink(t.search) || !ink(t.grid)) return null;
     if (!num(t.clockVeil, 0, 0.55) || !num(t.gridVeil, 0, 0.55)) return null;
     var out = { clock: t.clock, search: t.search, grid: t.grid, clockVeil: t.clockVeil, gridVeil: t.gridVeil };
-    if (ink(t.tile) && num(t.tileA, 0.5, 0.9)) { out.tile = t.tile; out.tileA = t.tileA; }
+    if (ink(t.tile) && num(t.tileA, 0.5, 0.9)) {
+      out.tile = t.tile; out.tileA = t.tileA;
+      if (num(t.barA, 0.5, 0.9)) out.barA = t.barA;
+    }
     return out;
   }
 
+  // The glass of the bar, menus and dialogs: the page tone when one was measured, else the stored glass.
+  function bootGlass(entry, tones) {
+    return tones && tones.tile ? tones.tile : entry.glass;
+  }
+
   function applyToBody(body, entry) {
-    body.setAttribute("data-glass", entry.glass);
     var tones = parseBootTones(entry.tones);
+    body.setAttribute("data-glass", bootGlass(entry, tones));
     if (!tones) return;
     body.setAttribute("data-clock-ink", tones.clock);
     body.setAttribute("data-search-ink", tones.search);
@@ -64,6 +74,7 @@
       body.style.setProperty("--clock-veil", String(tones.clockVeil));
       body.style.setProperty("--grid-veil", String(tones.gridVeil));
       if (tones.tile) body.style.setProperty("--tile-a", String(tones.tileA));
+      if (tones.barA) body.style.setProperty("--bar-a-" + tones.tile, String(tones.barA));
     }
     if (tones.tile) body.setAttribute("data-tile", tones.tile);
   }
@@ -85,7 +96,9 @@
       "background-repeat:no-repeat;background-position:center center;" +
       "background-attachment:fixed;background-size:cover}";
     (document.head || document.documentElement).appendChild(style);
-    window.themeBootApplied = { url: entry.url, dataUrl: entry.dataUrl, glass: entry.glass, brightness: bootBrightness(entry) };
+    var tones = parseBootTones(entry.tones);
+    window.themeBootApplied = { url: entry.url, dataUrl: entry.dataUrl, glass: bootGlass(entry, tones), brightness: bootBrightness(entry),
+      tone: tones && tones.tile ? tones.tile : null };
 
     if (document.body) {
       applyToBody(document.body, entry);
@@ -103,6 +116,6 @@
   try { boot(); } catch (e) {}
 
   if (typeof module !== "undefined" && module.exports) {
-    module.exports = { parseThemeBootEntry: parseThemeBootEntry, themeBootMatches: themeBootMatches, bootBrightness: bootBrightness, parseBootTones: parseBootTones, boot: boot };
+    module.exports = { parseThemeBootEntry: parseThemeBootEntry, themeBootMatches: themeBootMatches, bootBrightness: bootBrightness, parseBootTones: parseBootTones, bootGlass: bootGlass, boot: boot };
   }
 })();
