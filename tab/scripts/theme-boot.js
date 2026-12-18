@@ -1,7 +1,7 @@
 // Runs first in <head>, before any stylesheet, so the chosen photo is already
 // there on the very first paint. It reads one localStorage entry (written by
 // theme-core.js whenever a background is applied or picked), puts the photo on
-// <body> with a <style> rule, and sets the glass and text class on <body> as soon
+// <body> with a <style> rule, and sets the glass and the measured text tones on <body> as soon
 // as the parser creates it. Nothing here waits for chrome.storage or the network.
 // theme.js takes over after load and removes the rule (see removeThemeBootStyle).
 // Keep the key names in sync with theme-core.js.
@@ -40,16 +40,32 @@
     return entry.glass === "light" ? 200 : 0;
   }
 
+  // The text and tile tones measured for this photo last time (same shape as sanitizeReadableTones in
+  // theme-core.js), or null. Without them the page starts with white text and dark tiles.
+  function parseBootTones(t) {
+    if (!t || typeof t !== "object") return null;
+    function ink(v) { return v === "light" || v === "dark"; }
+    function num(v, lo, hi) { return typeof v === "number" && isFinite(v) && v >= lo && v <= hi; }
+    if (!ink(t.clock) || !ink(t.search) || !ink(t.grid)) return null;
+    if (!num(t.clockVeil, 0, 0.55) || !num(t.gridVeil, 0, 0.55)) return null;
+    var out = { clock: t.clock, search: t.search, grid: t.grid, clockVeil: t.clockVeil, gridVeil: t.gridVeil };
+    if (ink(t.tile) && num(t.tileA, 0.5, 0.9)) { out.tile = t.tile; out.tileA = t.tileA; }
+    return out;
+  }
+
   function applyToBody(body, entry) {
     body.setAttribute("data-glass", entry.glass);
-    // Same rule as applyBrightnessClass in theme.js.
-    if (bootBrightness(entry) < 128) {
-      body.classList.add("light-text");
-      body.classList.remove("dark-text");
-    } else {
-      body.classList.add("dark-text");
-      body.classList.remove("light-text");
+    var tones = parseBootTones(entry.tones);
+    if (!tones) return;
+    body.setAttribute("data-clock-ink", tones.clock);
+    body.setAttribute("data-search-ink", tones.search);
+    body.setAttribute("data-grid-ink", tones.grid);
+    if (body.style && body.style.setProperty) {
+      body.style.setProperty("--clock-veil", String(tones.clockVeil));
+      body.style.setProperty("--grid-veil", String(tones.gridVeil));
+      if (tones.tile) body.style.setProperty("--tile-a", String(tones.tileA));
     }
+    if (tones.tile) body.setAttribute("data-tile", tones.tile);
   }
 
   function boot() {
@@ -87,6 +103,6 @@
   try { boot(); } catch (e) {}
 
   if (typeof module !== "undefined" && module.exports) {
-    module.exports = { parseThemeBootEntry: parseThemeBootEntry, themeBootMatches: themeBootMatches, bootBrightness: bootBrightness, boot: boot };
+    module.exports = { parseThemeBootEntry: parseThemeBootEntry, themeBootMatches: themeBootMatches, bootBrightness: bootBrightness, parseBootTones: parseBootTones, boot: boot };
   }
 })();

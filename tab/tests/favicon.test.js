@@ -283,6 +283,10 @@ function isLetterSvg(src) {
   assert('svg text is escaped', c.escapeFaviconSvgText('&<>"\'') === '&amp;&lt;&gt;&quot;&apos;');
   assert('a circle avatar is a circle', decodeURIComponent(c.buildLetterFavicon('https://a.com/', '', 'circle')).indexOf('<circle') !== -1);
   assert('a square avatar is a rect', decodeURIComponent(c.buildLetterFavicon('https://a.com/', '', 'square')).indexOf('<rect') !== -1);
+  const letterSvg = decodeURIComponent(c.buildLetterFavicon('https://dev.example/', '', 'circle'));
+  assert('the letter is centred by its cap height on an alphabetic baseline',
+    /<text x="16" y="21\.95" text-anchor="middle"/.test(letterSvg) && letterSvg.indexOf('dominant-baseline') === -1 &&
+    letterSvg.indexOf('font-size="17"') !== -1 && letterSvg.indexOf('font-weight="600"') !== -1);
 
   // 7. A refresh keeps the blob when the bytes are the same and makes a new one when they changed.
   t = createTest();

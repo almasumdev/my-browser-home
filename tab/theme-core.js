@@ -44,6 +44,8 @@ var THEME_BOOT_MAX_CHARS = 1500000;
 var THEME_BOOT_MAX_WIDTH = 2560;
 var THEME_BOOT_STEPS = [[2560, 0.82], [2560, 0.7], [1920, 0.7], [1600, 0.6], [1280, 0.5]];
 var themeBootWriteToken = 0;
+// The last measured text and tile tones, { url, tones }, so a boot entry written later carries them.
+var themeBootTones = null;
 var cachedTheme = null;
 var cachedThemePreviews = {};
 var pendingThemePreviewRequests = {};
@@ -349,6 +351,9 @@ async function writeThemeBootCache(url) {
     }
     var entry = { v: 1, url: url, glass: glass, dataUrl: image };
     if (typeof cachedTheme.brightness === "number") entry.brightness = cachedTheme.brightness;
+    var tones = themeBootTones && themeBootTones.url === url ? themeBootTones.tones
+      : (existing && existing.url === url ? sanitizeReadableTones(existing.tones) : null);
+    if (tones) entry.tones = tones;
     try {
       localStorage.setItem(THEME_BOOT_KEY, JSON.stringify(entry));
     } catch (e) {
@@ -402,4 +407,166 @@ function ensureThemePreview(url, img) {
     if (!dataUrl || !img || img.dataset.themeUrl !== url) return;
     img.src = dataUrl;
   });
+}
+
+/* ===== Readable text and tiles on any photo (pure, no DOM) =====
+ * Needs favicon-core.js (rgbLuminance, luminanceContrast, mixRgb, decideIconLayer).
+ * The page side (tab/scripts/readability.js) measures the photo under each area and feeds the pixels in.
+ * A pixel list is an array of [r, g, b].
+ */
+
+var READ_INK_TARGET = 4.5;                 // text contrast every area must reach
+var READ_VEIL_MAX = 0.55;
+var READ_VEIL_KEEP_WHITE = 0.30;           // white stays when a veil this light or lighter is enough
+var READ_VEIL_RGB = { light: [6, 10, 18], dark: [248, 250, 252] };   // dark veil behind white, light behind dark
+var READ_INK_RGB = { light: [255, 255, 255], dark: [14, 20, 32] };
+var READ_FAILED_VEIL = 0.35;
+
+// Layer one: the glass every shortcut tile uses. Alpha steps by .05 from amin up to TILE_ALPHA_MAX.
+var TILE_GLASS = {
+  dark: { tint: [17, 23, 35], br: 0.75, amin: 0.50 },
+  light: { tint: [247, 249, 252], br: 1.15, amin: 0.55 }
+};
+var TILE_ALPHA_MAX = 0.90;
+var TILE_SPREAD_MAX = 1.25;                // brightest tile against darkest tile in the row
+var TILE_DARK_MAX_LUM = 0.06;              // a dark tile must be clearly dark
+var TILE_LIGHT_MIN_LUM = 0.65;             // a light tile must be clearly light
+var TILE_ROW_LIGHT_LUM = 0.19;             // on a tie: light glass when the photo behind the row is this bright
+
+// Tones when there is no photo (the navy page) and when the photo could not be measured.
+var READ_TONES_NO_PHOTO = { clock: "light", search: "light", grid: "light", clockVeil: 0, gridVeil: 0 };
+var READ_TONES_FAILED = { clock: "light", search: "light", grid: "light", clockVeil: READ_FAILED_VEIL, gridVeil: READ_FAILED_VEIL, tile: "dark", tileA: 0.65 };
+
+// 10th percentile: the darkest (or brightest) tenth of the area still has to read.
+function lowPercentile(values, p) {
+  if (!values.length) return 21;
+  var v = values.slice().sort(function (a, b) { return a - b; });
+  return v[Math.min(v.length - 1, Math.floor(p * v.length))];
+}
+
+// Contrast of the ink on the area at its 10th percentile, with a veil of strength a over it.
+function inkContrastWithVeil(pixels, ink, a) {
+  var il = rgbLuminance(READ_INK_RGB[ink]), veil = READ_VEIL_RGB[ink], out = new Array(pixels.length);
+  for (var i = 0; i < pixels.length; i++) {
+    out[i] = luminanceContrast(il, rgbLuminance(a ? mixRgb(pixels[i], veil, a) : pixels[i]));
+  }
+  return lowPercentile(out, 0.1);
+}
+
+// The lightest veil (0 to max, steps of .05) that lets ink reach the target. max when nothing does.
+function veilFor(pixels, ink, target, max) {
+  target = target || READ_INK_TARGET;
+  max = typeof max === "number" ? max : READ_VEIL_MAX;
+  if (!pixels || !pixels.length) return 0;
+  for (var step = 0; step * 0.05 <= max + 1e-9; step++) {
+    var a = Math.round(step * 5) / 100;
+    if (inkContrastWithVeil(pixels, ink, a) >= target) return a;
+  }
+  return max;
+}
+
+// Ink and veil for one text area. White or dark ink (#0e1420), whichever reads with no veil (white on a
+// tie). Otherwise the lighter veil wins, but white stays while a veil of .30 or less is enough.
+// Returns { ink: "light" | "dark", veil }.
+function pickRegionInk(pixels) {
+  var vw = veilFor(pixels, "light"), vd = veilFor(pixels, "dark");
+  if (vw === 0) return { ink: "light", veil: 0 };
+  if (vd === 0) return { ink: "dark", veil: 0 };
+  if (vw <= READ_VEIL_KEEP_WHITE) return { ink: "light", veil: vw };
+  if (vd < vw) return { ink: "dark", veil: vd };
+  return { ink: "light", veil: vw };
+}
+
+// The search box is real glass that follows its ink: white text on dark glass, or dark text on light
+// glass. rgb is the mean colour of the blurred photo behind the box.
+function pickGlassInk(rgb) {
+  var l = rgbLuminance(rgb);
+  return luminanceContrast(1, l) >= luminanceContrast(rgbLuminance(READ_INK_RGB.dark), l) ? "light" : "dark";
+}
+
+// The colour a glass tile shows over a photo colour: the backdrop brightened or darkened, then tinted.
+function tileGlassColor(under, tone, alpha) {
+  var g = TILE_GLASS[tone];
+  return mixRgb([Math.min(under[0] * g.br, 255), Math.min(under[1] * g.br, 255), Math.min(under[2] * g.br, 255)], g.tint, alpha);
+}
+
+function tileRowFits(cols, tone) {
+  var lo = 1, hi = 0;
+  for (var i = 0; i < cols.length; i++) {
+    var l = rgbLuminance(cols[i]);
+    if (l < lo) lo = l;
+    if (l > hi) hi = l;
+  }
+  if (luminanceContrast(hi, lo) > TILE_SPREAD_MAX) return false;
+  return tone === "dark" ? hi <= TILE_DARK_MAX_LUM : lo >= TILE_LIGHT_MIN_LUM;
+}
+
+// Layer one: one tile style for the whole shortcut row.
+// underColors: the blurred photo colour under every tile. rowPhotoLum: median luminance of the photo
+// behind the row. iconAnalyses: analyzeFaviconPixels results of the icons in the row.
+// Each glass finds the lowest alpha where the row is even (spread 1.25:1 or less) and clearly dark or
+// light. Of the glasses that get there, the one that needs the fewest plates wins, then the fewest rings,
+// then the one that matches the photo (light from a median luminance of .19).
+// Returns { tone, alpha, tint, br, cols (tile colour at each place), plates, rings, valid }.
+function pickPrimaryTile(underColors, rowPhotoLum, iconAnalyses) {
+  var under = underColors && underColors.length ? underColors : [[0, 0, 0]];
+  var icons = (iconAnalyses || []).filter(function (a) { return a && !a.empty; });
+  var cands = {};
+  ["dark", "light"].forEach(function (tone) {
+    var g = TILE_GLASS[tone];
+    var step = Math.round(g.amin * 20), maxStep = Math.round(TILE_ALPHA_MAX * 20);
+    var cols = under.map(function (u) { return tileGlassColor(u, tone, step / 20); });
+    while (step < maxStep && !tileRowFits(cols, tone)) {
+      step++;
+      cols = under.map(function (u) { return tileGlassColor(u, tone, step / 20); });
+    }
+    var plates = 0, rings = 0;
+    icons.forEach(function (a) {
+      var layer = decideIconLayer(a, cols).layer;
+      if (layer === "plate") plates++;
+      else if (layer === "ring") rings++;
+    });
+    cands[tone] = { tone: tone, alpha: step / 20, tint: g.tint, br: g.br, cols: cols.map(roundRgb),
+      plates: plates, rings: rings, valid: tileRowFits(cols, tone) };
+  });
+  var tones = ["dark", "light"].filter(function (t) { return cands[t].valid; });
+  if (!tones.length) tones = ["dark", "light"];
+  var natural = rowPhotoLum >= TILE_ROW_LIGHT_LUM ? "light" : "dark";
+  tones.sort(function (x, y) {
+    return cands[x].plates - cands[y].plates || cands[x].rings - cands[y].rings ||
+      (x === natural ? -1 : y === natural ? 1 : 0);
+  });
+  return cands[tones[0]];
+}
+
+// ----- Measured tones in the first-paint cache -----
+// { clock, search, grid: "light" | "dark", clockVeil, gridVeil: 0 to .55, tile: "light" | "dark", tileA: .5 to .9 }.
+// theme-boot.js checks the same shape before it uses them.
+function sanitizeReadableTones(t) {
+  if (!t || typeof t !== "object") return null;
+  function ink(v) { return v === "light" || v === "dark"; }
+  function num(v, lo, hi) { return typeof v === "number" && isFinite(v) && v >= lo && v <= hi; }
+  if (!ink(t.clock) || !ink(t.search) || !ink(t.grid)) return null;
+  if (!num(t.clockVeil, 0, READ_VEIL_MAX) || !num(t.gridVeil, 0, READ_VEIL_MAX)) return null;
+  var out = { clock: t.clock, search: t.search, grid: t.grid, clockVeil: t.clockVeil, gridVeil: t.gridVeil };
+  if (ink(t.tile) && num(t.tileA, 0.5, TILE_ALPHA_MAX)) { out.tile = t.tile; out.tileA = t.tileA; }
+  return out;
+}
+
+// Keeps the measured tones for the photo at `url` in the first-paint entry, so the next new tab paints
+// the right ink at once. Quiet on any failure. Returns true when the entry now carries them.
+function rememberThemeTones(url, tones) {
+  var clean = sanitizeReadableTones(tones);
+  if (!url || !clean) return false;
+  themeBootTones = { url: url, tones: clean };
+  var existing = readThemeBootEntry();
+  if (!existing || existing.url !== url) return false;
+  if (JSON.stringify(existing.tones || null) === JSON.stringify(clean)) return true;
+  existing.tones = clean;
+  try {
+    localStorage.setItem(THEME_BOOT_KEY, JSON.stringify(existing));
+    return true;
+  } catch (e) {
+    return false;
+  }
 }

@@ -187,7 +187,11 @@ function buildBarBookmarkChip(bm, idx) {
     favicon.dataset.bmUrl = url;
     setFaviconWithFallback(favicon, url, { name: bm.name });
 
-    chip.appendChild(favicon);
+    // The box carries the plate or ring a logo gets when it would fade into the bar (readability.js).
+    var favBox = document.createElement("span");
+    favBox.className = "bar-chip-favbox";
+    favBox.appendChild(favicon);
+    chip.appendChild(favBox);
     chip.appendChild(gEl("span", "bar-chip-label", bm.name));
 
     chip.addEventListener("mousedown", barPreventMiddleDown);

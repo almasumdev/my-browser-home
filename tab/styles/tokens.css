@@ -1,4 +1,4 @@
-/* Glass tokens. body[data-glass] is set by theme.js (applyBrightnessClass). */
+/* Glass tokens. body[data-glass] is set by theme.js (applyThemeGlass). */
 
 /* Inter v4.1 variable font, bundled (the extension CSP blocks Google Fonts). SIL OFL, see fonts/Inter-OFL.txt */
 @font-face {

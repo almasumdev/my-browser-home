@@ -48,7 +48,19 @@
 .bar-chip-glyph { flex: none; color: var(--fold); }
 .bar-chip-chev { flex: none; color: var(--t2); }
 .bar-chip-fav { flex: none; width: 16px; height: 16px; border-radius: 4px; -webkit-user-drag: none; }
-.bar-chip svg, .bar-chip img { pointer-events: none; }
+.bar-chip svg, .bar-chip img, .bar-chip-favbox { pointer-events: none; }
+
+/* A logo that would fade into the bar glass gets a plate or a thin ring (data-layer from readability.js).
+   The same plate as the shortcut tiles at the 16px chip size: 14.67px square, 3.33px corner, logo at 68%. */
+.bar-chip-favbox { position: relative; isolation: isolate; flex: none; display: inline-flex; width: 16px; height: 16px; }
+.bar-chip-favbox > .bar-chip-fav { position: relative; z-index: 1; }
+.bar-chip-favbox[data-layer="plate"]::before {
+  content: ""; position: absolute; left: 50%; top: 50%; width: 14.67px; height: 14.67px;
+  margin: -7.33px 0 0 -7.33px; border-radius: 3.33px; background: var(--plate);
+  box-shadow: inset 0 0 0 .5px rgba(var(--plate-edge), .16), 0 .5px 1px rgba(15, 23, 42, .14);
+}
+.bar-chip-favbox[data-layer="plate"] > .bar-chip-fav { transform: scale(.68); }
+.bar-chip-favbox[data-layer="ring"] > .bar-chip-fav { filter: drop-shadow(0 0 .7px var(--ring-c)) drop-shadow(0 0 .7px var(--ring-c)); }
 
 .bar-more { max-width: none; margin-left: auto; }
 .bar-sep { margin: 0 4px; }

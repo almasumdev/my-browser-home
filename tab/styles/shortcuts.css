@@ -1,4 +1,5 @@
 .shortcut-grid {
+    position: relative;
     display: flex;
     flex-wrap: wrap;
     justify-content: center;
@@ -8,6 +9,7 @@
 
 .shortcut-item {
     position: relative;
+    z-index: 1;
     text-align: center;
     cursor: pointer;
     text-decoration: none;
@@ -72,11 +74,44 @@
     opacity: 1;
 }
 
+/* ===== Layer one: one glass for every tile in the row =====
+   readability.js picks it from the photo behind the row and the logos in it, and sets body data-tile
+   ("dark" or "light") and --tile-a. Dark glass at 50% when nothing is measured yet (the navy page). */
+body {
+    --tile-rgb: 17, 23, 35;
+    --tile-a: 0.5;
+    --tile-br: 0.75;
+    --tile-ink: #ffffff;
+    --tile-fx: inset 0 1px 0 rgba(255, 255, 255, 0.14), inset 0 0 0 1px rgba(255, 255, 255, 0.10), 0 4px 12px -4px rgba(0, 0, 0, 0.45);
+    --tile-wash: rgba(255, 255, 255, 0.10);
+}
+
+body[data-tile="light"] {
+    --tile-rgb: 247, 249, 252;
+    --tile-br: 1.15;
+    --tile-ink: #0e1420;
+    --tile-fx: inset 0 1px 0 rgba(255, 255, 255, 0.9), inset 0 0 0 1px rgba(15, 23, 42, 0.16), 0 1px 2px rgba(15, 23, 42, 0.22), 0 6px 16px -6px rgba(15, 23, 42, 0.42);
+    --tile-wash: rgba(15, 23, 42, 0.06);
+}
+
+.shortcut-icon-wrapper,
+.add-shortcut-btn .add-icon {
+    position: relative;
+    background: rgba(var(--tile-rgb), var(--tile-a));
+    -webkit-backdrop-filter: blur(16px) saturate(150%) brightness(var(--tile-br));
+    backdrop-filter: blur(16px) saturate(150%) brightness(var(--tile-br));
+    box-shadow: var(--tile-fx);
+}
+
+.shortcut-icon-wrapper:hover,
+.add-shortcut-btn .add-icon:hover {
+    background: linear-gradient(var(--tile-wash), var(--tile-wash)), rgba(var(--tile-rgb), var(--tile-a));
+}
+
 .shortcut-icon-wrapper {
     width: 48px;
     height: 48px;
     border-radius: 50%;
-    background-color: var(--overlay-color);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -84,10 +119,37 @@
 }
 
 .shortcut-icon {
+    position: relative;
+    z-index: 1;
     width: 20px;
     height: 20px;
     object-fit: contain;
     display: block;
+}
+
+/* ===== Layer two: per logo, only when it would fade into the tile (data-layer from readability.js) =====
+   Plate: a small rounded square the size of Gmail's own white square (22/24 of the 20px icon box, corner
+   5/24 of it), with the logo at 68% inside it. Ring: a thin outline opposite to the icon's own edge. */
+.shortcut-icon-wrapper[data-layer="plate"]::before {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 18.33px;
+    height: 18.33px;
+    margin: -9.17px 0 0 -9.17px;
+    border-radius: 4.17px;
+    background: var(--plate);
+    box-shadow: inset 0 0 0 0.5px rgba(var(--plate-edge), 0.16), 0 0.5px 1px rgba(15, 23, 42, 0.14), 0 1px 2px rgba(15, 23, 42, 0.10);
+    pointer-events: none;
+}
+
+.shortcut-icon-wrapper[data-layer="plate"] .shortcut-icon {
+    transform: scale(0.68);
+}
+
+.shortcut-icon-wrapper[data-layer="ring"] .shortcut-icon {
+    filter: drop-shadow(0 0 0.7px var(--ring-c)) drop-shadow(0 0 0.7px var(--ring-c));
 }
 
 /* The letter avatar is a filled circle, so it gets the room the 48px tile has. */
@@ -99,7 +161,6 @@
 .shortcut-label {
     font-size: 0.85rem;
     word-break: break-word;
-    color: rgba(255, 255, 255, 0.8);
     text-decoration: none;
     display: -webkit-box;
     -webkit-line-clamp: 2;
@@ -178,15 +239,13 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    background-color: var(--overlay-color);
     font-size: 1.5rem;
-    color: var(--color-text);
+    color: var(--tile-ink);
 }
 
 .add-shortcut-btn .add-text {
     font-size: 0.85rem;
     word-break: break-word;
-    color: var(--color-text);
 }
 
 @media (max-width: 480px) {

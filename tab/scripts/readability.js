@@ -1,0 +1,423 @@
+// Readable text and logos on any background. Measures the photo under the clock and date, the search
+// box and the shortcut row, then sets on <body>:
+//   data-clock-ink, data-search-ink, data-grid-ink   "light" (white text) or "dark" (#0e1420 text)
+//   --clock-veil, --grid-veil                          a soft blurred veil behind that text, 0 to .55
+//   data-tile, --tile-a                                the one glass every shortcut tile uses (layer one)
+// Per icon, on the shortcut tiles and the bar chips, it adds a plate or a thin ring only when the logo
+// would fade into its tile (layer two, data-layer on the icon's box).
+// The rules are pure functions in theme-core.js and favicon-core.js. theme.js calls readabilitySetPhoto
+// whenever the shown photo changes.
+
+var READ_CANVAS_MAX_W = 640;               // the photo is measured on a canvas this wide (or the window width)
+var READ_TILE_BLUR = 16;                   // the tiles blur the photo by 16px, so their colour is measured blurred
+var READ_RESIZE_MS = 150;
+var READ_ICON_WAIT_MS = 1500;              // with a cached tile, wait this long for icons before picking again
+var READ_ICON_SIZE = 32;
+
+var readState = {
+  photo: null,          // the data or blob URL on the body, or null for the navy page
+  image: null,          // the decoded photo
+  failed: false,        // the photo could not be read
+  loadToken: 0,
+  measure: null,        // the last measurement (under, rowLum, bar colour, ...)
+  tile: null,           // the last pickPrimaryTile result
+  tileKey: "",          // icon set the tile was picked for
+  startedAt: Date.now(),
+  timer: null,
+  layerTimer: null
+};
+var readIconCache = new Map();             // icon src -> analyzeFaviconPixels result, or null when unreadable
+var readIconCanvas = null;
+
+/* ===== Body state ===== */
+
+function readSetAttr(name, value) {
+  if (document.body.getAttribute(name) !== value) document.body.setAttribute(name, value);
+}
+
+function readSetVar(name, value) {
+  var v = String(value);
+  if (document.body.style.getPropertyValue(name) !== v) document.body.style.setProperty(name, v);
+}
+
+function readApplyTones(t) {
+  readSetAttr("data-clock-ink", t.clock);
+  readSetAttr("data-search-ink", t.search);
+  readSetAttr("data-grid-ink", t.grid);
+  readSetVar("--clock-veil", t.clockVeil);
+  readSetVar("--grid-veil", t.gridVeil);
+}
+
+function readApplyTile(tone, alpha) {
+  readSetAttr("data-tile", tone);
+  readSetVar("--tile-a", alpha);
+}
+
+// The theme url of the shown photo, when it is the saved one (not a preview), for the first-paint cache.
+function readPhotoThemeUrl() {
+  if (!readState.photo) return "";
+  if (typeof cachedTheme !== "undefined" && cachedTheme && cachedTheme.dataUrl === readState.photo) return cachedTheme.url;
+  var boot = window.themeBootApplied;
+  if (boot && boot.dataUrl === readState.photo) return boot.url;
+  return "";
+}
+
+/* ===== The photo ===== */
+
+function readabilitySetPhoto(url) {
+  url = url || null;
+  if (url === readState.photo && (readState.measure || url)) {
+    // Same photo: measure again once it is ready (a load in progress measures when it ends).
+    if (readState.image || readState.failed || !url) readSchedule(0);
+    return;
+  }
+  var token = ++readState.loadToken;
+  readState.photo = url;
+  readState.image = null;
+  readState.failed = false;
+  if (!url) {
+    readSchedule(0);
+    return;
+  }
+  var img = new Image();
+  img.onload = function () {
+    var done = function () {
+      if (token !== readState.loadToken) return;
+      readState.image = img;
+      readSchedule(0);
+    };
+    if (typeof img.decode === "function") img.decode().then(done, done);
+    else done();
+  };
+  img.onerror = function () {
+    if (token !== readState.loadToken) return;
+    readState.failed = true;
+    readSchedule(0);
+  };
+  img.src = url;
+}
+
+// The bar glass changed (light or dark): only the bar chips need their layer again. Before the first
+// measurement (theme.js fell back without a photo) it measures the page as it is.
+function readabilityGlassChanged() {
+  if (readState.measure) readApplyLayers();
+  else if (!readState.timer && !(readState.photo && !readState.image && !readState.failed)) readSchedule(0);
+}
+
+// Draws what the body shows into a canvas the size of the window (scaled down), cropped like
+// background-size: cover with a centred, fixed photo. blur is in window pixels.
+function readDrawBackground(w, h, scale, blur) {
+  var canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(w * scale));
+  canvas.height = Math.max(1, Math.round(h * scale));
+  var ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (blur) ctx.filter = "blur(" + (blur * scale) + "px)";
+  var img = readState.image;
+  if (img) {
+    var iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height;
+    var k = Math.max(w / iw, h / ih);
+    var dw = iw * k, dh = ih * k;
+    ctx.drawImage(img, (w - dw) / 2 * scale, (h - dh) / 2 * scale, dw * scale, dh * scale);
+  } else {
+    // No photo: the navy page, linear-gradient(135deg, #0f172a, #1e293b) from base.css.
+    var cx = canvas.width / 2, cy = canvas.height / 2;
+    var half = (canvas.width + canvas.height) * Math.SQRT1_2 / 2;
+    var d = half * Math.SQRT1_2;
+    var grad = ctx.createLinearGradient(cx - d, cy - d, cx + d, cy + d);
+    grad.addColorStop(0, "#0f172a");
+    grad.addColorStop(1, "#1e293b");
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+  }
+  return { data: ctx.getImageData(0, 0, canvas.width, canvas.height).data, w: canvas.width, h: canvas.height, scale: scale };
+}
+
+// The pixels of the canvas inside a window rect, at most `cap` of them (evenly thinned).
+function readPixels(pic, rect, cap) {
+  var x0 = Math.max(0, Math.floor(rect.left * pic.scale)), y0 = Math.max(0, Math.floor(rect.top * pic.scale));
+  var x1 = Math.min(pic.w, Math.ceil(rect.right * pic.scale)), y1 = Math.min(pic.h, Math.ceil(rect.bottom * pic.scale));
+  var out = [];
+  if (x1 <= x0 || y1 <= y0) return out;
+  var stride = Math.max(1, Math.ceil(Math.sqrt((x1 - x0) * (y1 - y0) / (cap || 4000))));
+  for (var y = y0; y < y1; y += stride) {
+    for (var x = x0; x < x1; x += stride) {
+      var i = (y * pic.w + x) * 4;
+      out.push([pic.data[i], pic.data[i + 1], pic.data[i + 2]]);
+    }
+  }
+  return out;
+}
+
+// Mean colour inside the circle a 48px tile covers.
+function readCircleMean(pic, rect) {
+  var cx = (rect.left + rect.right) / 2 * pic.scale, cy = (rect.top + rect.bottom) / 2 * pic.scale;
+  var r = Math.max(1, Math.min(rect.width, rect.height) / 2 * pic.scale);
+  var s = [0, 0, 0], n = 0;
+  for (var y = Math.floor(cy - r); y <= Math.ceil(cy + r); y++) {
+    for (var x = Math.floor(cx - r); x <= Math.ceil(cx + r); x++) {
+      if (x < 0 || y < 0 || x >= pic.w || y >= pic.h) continue;
+      if ((x - cx) * (x - cx) + (y - cy) * (y - cy) > r * r) continue;
+      var i = (y * pic.w + x) * 4;
+      s[0] += pic.data[i]; s[1] += pic.data[i + 1]; s[2] += pic.data[i + 2]; n++;
+    }
+  }
+  return n ? [s[0] / n, s[1] / n, s[2] / n] : [0, 0, 0];
+}
+
+function readUnion(els) {
+  var r = null;
+  for (var i = 0; i < els.length; i++) {
+    if (!els[i]) continue;
+    var b = els[i].getBoundingClientRect();
+    if (!b.width || !b.height) continue;
+    r = r ? { left: Math.min(r.left, b.left), top: Math.min(r.top, b.top), right: Math.max(r.right, b.right), bottom: Math.max(r.bottom, b.bottom) }
+      : { left: b.left, top: b.top, right: b.right, bottom: b.bottom };
+  }
+  if (r) { r.width = r.right - r.left; r.height = r.bottom - r.top; }
+  return r;
+}
+
+function readTileEls() {
+  return Array.prototype.slice.call(document.querySelectorAll("#shortcut-grid .shortcut-icon-wrapper, #shortcut-grid .add-icon"));
+}
+
+/* ===== Measuring ===== */
+
+function readSchedule(delay) {
+  clearTimeout(readState.timer);
+  readState.timer = setTimeout(readMeasure, delay);
+}
+
+function readMeasure() {
+  readState.timer = null;
+  if (readState.photo && !readState.image && !readState.failed) return;   // still loading: keep the cached tones
+  var w = document.documentElement.clientWidth || window.innerWidth;
+  var h = document.documentElement.clientHeight || window.innerHeight;
+  if (!w || !h) return;
+
+  var tones, m = { under: [], rowLum: 0, bar: [0, 0, 0] };
+  try {
+    if (readState.failed) throw new Error("photo unreadable");
+    var scale = Math.min(1, READ_CANVAS_MAX_W / w);
+    var sharp = readDrawBackground(w, h, scale, 0);
+    var soft = readDrawBackground(w, h, scale, READ_TILE_BLUR);
+
+    var tiles = readTileEls();
+    m.under = tiles.map(function (el) { return readCircleMean(soft, el.getBoundingClientRect()); });
+    var row = readUnion(tiles);
+    if (row) {
+      var band = readPixels(soft, { left: 40, right: w - 40, top: row.top - 16, bottom: row.bottom + 16 }, 6000);
+      m.rowLum = band.length ? lowPercentile(band.map(rgbLuminance), 0.5) : 0;
+    }
+    var bar = document.getElementById("bookmark-bar");
+    var barRect = bar ? bar.getBoundingClientRect() : { left: 0, top: 0, right: w, bottom: 48 };
+    m.bar = meanRgb(readPixels(soft, { left: 0, top: 0, right: w, bottom: Math.max(1, barRect.bottom) }, 3000));
+
+    if (!readState.image) {
+      tones = Object.assign({}, READ_TONES_NO_PHOTO);
+    } else {
+      var clockRect = readUnion([document.getElementById("time"), document.getElementById("date")]);
+      var clock = clockRect ? pickRegionInk(readPixels(sharp, clockRect, 6000)) : { ink: "light", veil: 0 };
+      var labelEls = document.querySelectorAll("#shortcut-grid .shortcut-label, #shortcut-grid .add-text");
+      var labelPx = [];
+      for (var i = 0; i < labelEls.length; i++) {
+        var lr = labelEls[i].getBoundingClientRect();
+        if (lr.width && lr.height) labelPx = labelPx.concat(readPixels(sharp, lr, 600));
+      }
+      var grid = labelPx.length ? pickRegionInk(labelPx) : { ink: "light", veil: 0 };
+      var sw = document.querySelector(".search-wrapper");
+      var sr = sw ? sw.getBoundingClientRect() : null;
+      var search = sr && sr.width > 100
+        ? pickGlassInk(meanRgb(readPixels(soft, { left: sr.left + 20, right: sr.right - 60, top: sr.top, bottom: sr.bottom }, 3000)))
+        : "light";
+      tones = { clock: clock.ink, clockVeil: clock.veil, grid: grid.ink, gridVeil: grid.veil, search: search };
+    }
+  } catch (e) {
+    tones = Object.assign({}, READ_TONES_FAILED);
+    var fail = TILE_GLASS.dark;
+    m = { under: [], rowLum: 0, bar: [64, 64, 64], failed: true,
+      tile: { tone: "dark", alpha: READ_TONES_FAILED.tileA, cols: [roundRgb(tileGlassColor([96, 96, 96], "dark", READ_TONES_FAILED.tileA))], tint: fail.tint, br: fail.br } };
+  }
+
+  readApplyTones(tones);
+  readState.measure = m;
+  readState.tones = tones;
+  readState.tileKey = null;
+  readPickTile();
+}
+
+/* ===== Layer one: the tile ===== */
+
+function readShortcutImgs() {
+  return Array.prototype.slice.call(document.querySelectorAll("#shortcut-grid img.shortcut-icon"));
+}
+
+function readIconsPending(imgs) {
+  for (var i = 0; i < imgs.length; i++) {
+    if (imgs[i].classList.contains("fav-loading") || !imgs[i].complete) return true;
+  }
+  return false;
+}
+
+// Picks the row tile once per photo, size or icon set. With a tile from the cache on screen it first
+// gives the icons a moment to load, so the tile does not change twice.
+function readPickTile() {
+  var m = readState.measure;
+  if (!m) return;
+  var imgs = readShortcutImgs();
+  var analyses = [], keys = [];
+  imgs.forEach(function (img) {
+    var an = readAnalyze(img);
+    if (an) { analyses.push(an); keys.push(img.currentSrc || img.src); }
+  });
+  var key = keys.sort().join("\n");
+  if (readState.tileKey === key && readState.tile) {
+    readApplyLayers();
+    return;
+  }
+  var hasCachedTile = document.body.hasAttribute("data-tile") && !readState.tile;
+  if (hasCachedTile && readIconsPending(imgs) && Date.now() - readState.startedAt < READ_ICON_WAIT_MS) {
+    clearTimeout(readState.layerTimer);
+    readState.layerTimer = setTimeout(readPickTile, 200);
+    return;
+  }
+  var tile = m.tile || pickPrimaryTile(m.under, m.rowLum, analyses);
+  readState.tile = tile;
+  readState.tileKey = key;
+  readApplyTile(tile.tone, tile.alpha);
+  readApplyLayers();
+
+  var url = readPhotoThemeUrl();
+  if (url && typeof rememberThemeTones === "function") {
+    rememberThemeTones(url, Object.assign({}, readState.tones, { tile: tile.tone, tileA: tile.alpha }));
+  }
+}
+
+/* ===== Layer two: per icon ===== */
+
+function readIconSrc(img) {
+  var src = img.currentSrc || img.src || "";
+  if (!src || (typeof FAVICON_BLANK !== "undefined" && src === FAVICON_BLANK)) return "";
+  return src;
+}
+
+// Cached by src. Draws the icon on a 32x32 canvas and looks at its pixels. Null while it cannot be read.
+function readAnalyze(img) {
+  var src = readIconSrc(img);
+  if (!src || img.classList.contains("fav-loading") || !img.complete || !img.naturalWidth) return null;
+  if (readIconCache.has(src)) return readIconCache.get(src);
+  var an = null;
+  try {
+    if (!readIconCanvas) {
+      readIconCanvas = document.createElement("canvas");
+      readIconCanvas.width = READ_ICON_SIZE;
+      readIconCanvas.height = READ_ICON_SIZE;
+    }
+    var ctx = readIconCanvas.getContext("2d", { willReadFrequently: true });
+    ctx.clearRect(0, 0, READ_ICON_SIZE, READ_ICON_SIZE);
+    ctx.drawImage(img, 0, 0, READ_ICON_SIZE, READ_ICON_SIZE);
+    an = analyzeFaviconPixels(ctx.getImageData(0, 0, READ_ICON_SIZE, READ_ICON_SIZE).data, READ_ICON_SIZE);
+  } catch (e) {
+    an = null;
+  }
+  readIconCache.set(src, an);
+  try { window.dispatchEvent(new CustomEvent("iconanalyzed", { detail: { src: src } })); } catch (e) {}
+  return an;
+}
+
+// The bar glass colour behind the chips: the top of the photo through the light or dark glass recipe
+// (tokens.css), the same way the glass draws it.
+function readBarColor() {
+  var top = readState.measure ? readState.measure.bar : [0, 0, 0];
+  if (document.body.dataset.glass === "light") {
+    return roundRgb(mixRgb([Math.min(top[0] * 1.2, 255), Math.min(top[1] * 1.2, 255), Math.min(top[2] * 1.2, 255)], [247, 249, 252], 0.72));
+  }
+  return roundRgb(mixRgb([top[0] * 0.72, top[1] * 0.72, top[2] * 0.72], [17, 23, 35], 0.58));
+}
+
+function readSetLayer(box, dec) {
+  var layer = dec ? dec.layer : "none";
+  if (box.dataset.layer !== layer) box.dataset.layer = layer;
+  if (layer === "plate") {
+    box.style.setProperty("--plate", "rgb(" + dec.plate.join(",") + ")");
+    box.style.setProperty("--plate-edge", dec.plateEdge);
+  } else {
+    box.style.removeProperty("--plate");
+    box.style.removeProperty("--plate-edge");
+  }
+  if (layer === "ring") box.style.setProperty("--ring-c", dec.ringColor);
+  else box.style.removeProperty("--ring-c");
+}
+
+function readIconBox(img) {
+  if (img.classList.contains("shortcut-icon")) return img.closest(".shortcut-icon-wrapper");
+  if (img.classList.contains("bar-chip-fav")) return img.closest(".bar-chip-favbox");
+  return null;
+}
+
+function readApplyIcon(img, tileCols, barCols) {
+  var box = readIconBox(img);
+  if (!box) return;
+  var an = readAnalyze(img);
+  var cols = img.classList.contains("shortcut-icon") ? tileCols : barCols;
+  readSetLayer(box, an && cols ? decideIconLayer(an, cols) : null);
+}
+
+function readApplyLayers() {
+  if (!readState.measure) return;
+  var tileCols = readState.tile ? readState.tile.cols : null;
+  var barCols = [readBarColor()];
+  var imgs = document.querySelectorAll("#shortcut-grid img.shortcut-icon, #bookmark-bar img.bar-chip-fav");
+  for (var i = 0; i < imgs.length; i++) readApplyIcon(imgs[i], tileCols, barCols);
+}
+
+// An icon finished loading (a new tile or chip, or its real logo after the letter or the shimmer).
+function readOnImageLoad(e) {
+  var img = e.target;
+  if (!img || img.tagName !== "IMG") return;
+  var isTile = img.classList.contains("shortcut-icon");
+  if (!isTile && !img.classList.contains("bar-chip-fav")) return;
+  if (!readState.measure) return;
+  if (isTile) {
+    clearTimeout(readState.layerTimer);
+    readState.layerTimer = setTimeout(readPickTile, 60);
+  } else {
+    readApplyIcon(img, readState.tile ? readState.tile.cols : null, [readBarColor()]);
+  }
+}
+
+/* ===== Start ===== */
+
+(function startReadability() {
+  document.addEventListener("load", readOnImageLoad, true);
+
+  window.addEventListener("resize", function () { readSchedule(READ_RESIZE_MS); });
+  var container = document.querySelector(".container");
+  if (container && typeof ResizeObserver === "function") {
+    var first = true;
+    new ResizeObserver(function () {
+      if (first) { first = false; return; }
+      readSchedule(READ_RESIZE_MS);
+    }).observe(container);
+  }
+  // The shortcut row was drawn again: labels and tiles may sit somewhere else now.
+  var grid = document.getElementById("shortcut-grid");
+  if (grid && typeof MutationObserver === "function") {
+    new MutationObserver(function () { readSchedule(READ_RESIZE_MS); }).observe(grid, { childList: true });
+  }
+
+  // Bar chips can finish loading before they are in the page: look at them once they are.
+  var barItems = document.getElementById("bookmark-bar-items");
+  if (barItems && typeof MutationObserver === "function") {
+    var barTimer = null;
+    new MutationObserver(function () {
+      clearTimeout(barTimer);
+      barTimer = setTimeout(readApplyLayers, 60);
+    }).observe(barItems, { childList: true, subtree: true });
+  }
+
+  // Start with the first-paint photo, so the tones are right before theme.js has read storage.
+  // Without one, theme.js tells us what it shows (readabilitySetPhoto or readabilityGlassChanged).
+  var boot = window.themeBootApplied;
+  if (boot && boot.dataUrl) readabilitySetPhoto(boot.dataUrl);
+})();

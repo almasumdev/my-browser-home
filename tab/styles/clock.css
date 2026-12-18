@@ -45,11 +45,10 @@
 .date {
   font-family: 'Courier New', 'Lucida Console', monospace;
   font-size: clamp(0.9rem, 2vw, 1.3rem);
-  font-weight: normal;
+  font-weight: 700;
   color: #00cc55;
   letter-spacing: 0.1em;
   text-align: center;
-  opacity: 0.9;
   text-transform: uppercase;
   position: relative;
   z-index: 1;

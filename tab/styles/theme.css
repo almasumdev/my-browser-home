@@ -1,52 +1,67 @@
-body.dark-text {
-    --text-color: #ffffff;
-    --clock-text-color: #ffffff;
-    --search-text-color: #ffffff;
-    --search-placeholder-text-color: rgba(255, 255, 255, 0.75);
-    --shadow-color: rgba(0, 0, 0, 0.7);
-    --overlay-color: rgba(0, 0, 0, 0.4);
-    --hover-overlay-color: rgba(0, 0, 0, 0.5);
+/* ===== Text on the photo =====
+   readability.js measures the photo under each area and sets body data-clock-ink and data-grid-ink
+   ("light" is white text, "dark" is #0e1420 text) and the veils --clock-veil and --grid-veil.
+   Without them (no photo) the text is white with no veil. The search box follows data-search-ink
+   (search.css), the tiles follow data-tile (shortcuts.css). */
+.time-container,
+.shortcuts-wrapper {
+    --ink: #ffffff;
+    --ink-2: rgba(255, 255, 255, 0.80);
+    --veil-rgb: 6, 10, 18;
+    --halo: 0 0 1px rgba(0, 0, 0, 0.5), 0 1px 2px rgba(0, 0, 0, 0.45), 0 0 14px rgba(0, 0, 0, 0.28);
 }
 
-body.light-text {
-    --text-color: #ffffff;
-    --clock-text-color: #ffffff;
-    --search-text-color: #000000;
-    --search-placeholder-text-color: rgba(0, 0, 0, 0.72);
-    --shadow-color: rgba(255, 255, 255, 0.6);
-    --overlay-color: rgba(255, 255, 255, 0.25);
-    --hover-overlay-color: rgba(255, 255, 255, 0.4);
-}
-
-.shortcut-label,
-.mail-left {
-    color: var(--text-color);
-    text-shadow: 1px 1px 0 rgba(0, 0, 0, 0.4);
-    font-weight: 500;
-}
-
-.shortcut-label {
-    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.75), 0 0 1px rgba(0, 0, 0, 0.6);
+body[data-clock-ink="dark"] .time-container,
+body[data-grid-ink="dark"] .shortcuts-wrapper {
+    --ink: #0e1420;
+    --ink-2: #364152;
+    --veil-rgb: 248, 250, 252;
+    --halo: 0 0 1px rgba(255, 255, 255, 0.6), 0 1px 2px rgba(255, 255, 255, 0.5), 0 0 14px rgba(255, 255, 255, 0.35);
 }
 
 #time,
 #date {
-    color: var(--clock-text-color);
+    color: var(--ink);
+    text-shadow: var(--halo);
+}
+
+/* A soft blurred veil behind the clock and the shortcut row, only as strong as the photo needs. */
+.digital-display::before,
+.shortcut-grid::before {
+    content: "";
+    position: absolute;
+    z-index: 0;
+    pointer-events: none;
+    border-radius: 999px;
+    filter: blur(26px);
+}
+
+.digital-display::before {
+    inset: 6% 2%;
+    background: rgba(var(--veil-rgb), var(--clock-veil, 0));
+}
+
+.shortcut-grid::before {
+    inset: -6px -36px;
+    background: rgba(var(--veil-rgb), var(--grid-veil, 0));
+}
+
+.shortcut-label,
+.add-shortcut-btn .add-text {
+    color: var(--ink);
+    text-shadow: var(--halo);
+    font-weight: 500;
+}
+
+.shortcut-menu-btn {
+    color: var(--ink);
+    text-shadow: var(--halo);
+}
+
+.mail-left {
+    color: #ffffff;
     text-shadow: 1px 1px 0 rgba(0, 0, 0, 0.4);
-}
-
-.shortcut-icon-wrapper:hover,
-.add-shortcut-btn .add-icon:hover {
-    background-color: var(--hover-overlay-color);
-    transition: background-color 0.2s ease;
-}
-
-.search-box {
-    color: var(--search-text-color);
-}
-
-.search-box::placeholder {
-    color: var(--search-placeholder-text-color);
+    font-weight: 500;
 }
 
 /* Backgrounds button: bottom right, opens the side panel on Backgrounds. */

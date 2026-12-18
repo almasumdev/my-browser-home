@@ -14,6 +14,11 @@ function removeThemeBootStyle() {
   window.themeBootApplied = null;
 }
 
+// readability.js measures what is shown and picks the text and tile tones for it.
+function tellReadabilityPhoto(url) {
+  if (typeof readabilitySetPhoto === "function") readabilitySetPhoto(url);
+}
+
 function setBodyBackground(url) {
   document.body.style.backgroundImage = "url('" + url + "')";
   document.body.style.backgroundRepeat = 'no-repeat';
@@ -21,6 +26,7 @@ function setBodyBackground(url) {
   document.body.style.backgroundAttachment = 'fixed';
   document.body.style.backgroundSize = 'cover';
   removeThemeBootStyle();
+  tellReadabilityPhoto(url);
 }
 
 function clearBodyBackground() {
@@ -30,26 +36,20 @@ function clearBodyBackground() {
   document.body.style.backgroundPosition = '';
   document.body.style.backgroundAttachment = '';
   document.body.style.backgroundSize = '';
+  tellReadabilityPhoto(null);
 }
 
-// Sets the text class and the glass. `glass` is the stored value for the photo;
-// without it the glass follows the brightness.
-function applyBrightnessClass(brightness, glass) {
-  if (brightness < 128) {
-    document.body.classList.add("light-text");
-    document.body.classList.remove("dark-text");
-  } else {
-    document.body.classList.add("dark-text");
-    document.body.classList.remove("light-text");
-  }
+// Sets the glass of the bar, menus and dialogs. `glass` is the stored value for the photo;
+// without it the glass follows the brightness. Text and tiles are measured per area by readability.js.
+function applyThemeGlass(brightness, glass) {
   document.body.dataset.glass = (glass === "light" || glass === "dark") ? glass : glassFromBrightness(brightness);
+  if (typeof readabilityGlassChanged === "function") readabilityGlassChanged();
 }
 
-// No photo, or the photo failed: dark text class and dark glass.
+// No photo, or the photo failed: dark glass.
 function applyThemeFallback() {
-  document.body.classList.add("dark-text");
-  document.body.classList.remove("light-text");
   document.body.dataset.glass = "dark";
+  if (typeof readabilityGlassChanged === "function") readabilityGlassChanged();
 }
 
 // Waits until the browser has decoded a photo, so swapping to it cannot flash.
@@ -78,7 +78,7 @@ async function showThemePhoto(dataUrl, token) {
 }
 
 async function applyCachedTheme(entry, token) {
-  applyBrightnessClass(entry.brightness, getThemeGlass(entry));
+  applyThemeGlass(entry.brightness, getThemeGlass(entry));
   await showThemePhoto(entry.dataUrl, token);
 }
 
@@ -119,7 +119,7 @@ async function applyTheme(url, options) {
   try {
     var result = await downloadAndCache(url);
     if (token !== themeApplyToken) return;
-    applyBrightnessClass(result.brightness, result.glass);
+    applyThemeGlass(result.brightness, result.glass);
     await showThemePhoto(result.dataUrl, token);
     if (token !== themeApplyToken) return;
     activeThemeUrl = url;
@@ -129,7 +129,7 @@ async function applyTheme(url, options) {
     var boot = window.themeBootApplied;
     if (boot && boot.url === url) {
       // Offline and nothing saved except the first-paint copy: keep that photo.
-      applyBrightnessClass(boot.brightness, boot.glass);
+      applyThemeGlass(boot.brightness, boot.glass);
       activeThemeUrl = url;
       return;
     }

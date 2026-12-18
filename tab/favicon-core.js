@@ -1,6 +1,7 @@
 /*
- * Pure favicon helpers: byte sniffing, the letter avatar, the _favicon probe URL and the checks for
- * stored site icons. No DOM, no work at load time.
+ * Pure favicon helpers: byte sniffing, the letter avatar, the _favicon probe URL, the checks for
+ * stored site icons, and the colour maths that decides when a logo needs a plate or a ring on its tile.
+ * No DOM, no work at load time.
  * Needs utils.js (getRootDomain, normalizeFaviconUrl, stableColorFor). Loaded by pages and by the service worker.
  * favicon.js (pages only) builds on these.
  */
@@ -102,7 +103,162 @@ function buildLetterFavicon(url, name, shape) {
     ? '<circle cx="16" cy="16" r="16" fill="' + color + '"/>'
     : '<rect width="32" height="32" rx="7" fill="' + color + '"/>';
   var svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">' + back +
-    '<text x="16" y="16.5" text-anchor="middle" dominant-baseline="central" font-family="Segoe UI, system-ui, sans-serif" font-weight="600" font-size="17" fill="#fff">' +
+    // The capital sits on an alphabetic baseline at 16 + 0.35em, so its cap height is centred on the tile.
+    // dominant-baseline="central" centred the font's em box instead and left the letter low.
+    '<text x="16" y="21.95" text-anchor="middle" font-family="Segoe UI, system-ui, sans-serif" font-weight="600" font-size="17" fill="#fff">' +
     escapeFaviconSvgText(letter) + '</text></svg>';
   return "data:image/svg+xml," + encodeURIComponent(svg);
+}
+
+/* ===== Logos on tiles: colour maths and the per-icon layer (pure) =====
+ * Colours are [r, g, b] arrays (0 to 255). Luminance and contrast follow WCAG 2.
+ * theme-core.js uses these too, for the text and the tile glass on the new tab.
+ */
+
+var INK_DARK_RGB = [14, 20, 32];           // #0e1420, the dark ink
+var ICON_SOLID_ALPHA = 128;                // a pixel counts as part of the logo from this alpha
+var ICON_OWN_BG_SHARE = 0.9;               // inner 20x20 this full: the icon brings its own background
+var ICON_RING_BELOW = 2;                   // own background edge under this against the tile: ring
+var ICON_PLATE_ABOVE = 0.5;                // faded share over this on the worst tile: plate
+var ICON_PLATE_TARGET = 7;                 // the plate darkens or lightens until the logo reaches this
+var ICON_PLATE_FADED_MAX = 0.1;
+
+function srgbToLinear(c) {
+  c = c / 255;
+  return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+}
+
+function rgbLuminance(rgb) {
+  return 0.2126 * srgbToLinear(rgb[0]) + 0.7152 * srgbToLinear(rgb[1]) + 0.0722 * srgbToLinear(rgb[2]);
+}
+
+// Contrast ratio of two luminances (1 to 21).
+function luminanceContrast(a, b) {
+  var hi = Math.max(a, b), lo = Math.min(a, b);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+function rgbSaturation(rgb) {
+  var mx = Math.max(rgb[0], rgb[1], rgb[2]), mn = Math.min(rgb[0], rgb[1], rgb[2]);
+  return mx === 0 ? 0 : (mx - mn) / mx;
+}
+
+// a moved toward b by k (0 to 1).
+function mixRgb(a, b, k) {
+  return [a[0] * (1 - k) + b[0] * k, a[1] * (1 - k) + b[1] * k, a[2] * (1 - k) + b[2] * k];
+}
+
+function meanRgb(list) {
+  var s = [0, 0, 0];
+  if (!list || !list.length) return s;
+  for (var i = 0; i < list.length; i++) { s[0] += list[i][0]; s[1] += list[i][1]; s[2] += list[i][2]; }
+  return [s[0] / list.length, s[1] / list.length, s[2] / list.length];
+}
+
+function roundRgb(rgb) {
+  return [Math.round(rgb[0]), Math.round(rgb[1]), Math.round(rgb[2])];
+}
+
+// Luminance and saturation of every logo pixel, worked out once per pixel list.
+var iconPixelStats = typeof WeakMap === "function" ? new WeakMap() : null;
+function getIconPixelStats(px) {
+  var hit = iconPixelStats && iconPixelStats.get(px);
+  if (hit) return hit;
+  var lum = new Array(px.length), sat = new Array(px.length);
+  for (var i = 0; i < px.length; i++) { lum[i] = rgbLuminance(px[i]); sat[i] = rgbSaturation(px[i]); }
+  hit = { lum: lum, sat: sat };
+  if (iconPixelStats) iconPixelStats.set(px, hit);
+  return hit;
+}
+
+// Looks at a favicon drawn on a size x size canvas (RGBA bytes, size is 32 in the page).
+// ownBg: 90% or more of the inner 20x20 is solid (alpha 128 or more), like YouTube's red square.
+// edge: the median colour of the solid pixels that touch transparency (or the canvas border).
+// px: every solid pixel. gL: luminance of their mean colour. empty: nothing solid at all.
+function analyzeFaviconPixels(data, size) {
+  var S = size || 32;
+  var m = Math.round(S * 6 / 32), n = S - m;
+  function alphaAt(x, y) { return (x < 0 || y < 0 || x >= S || y >= S) ? 0 : data[(y * S + x) * 4 + 3]; }
+  var px = [], edge = [], inner = 0, innerN = 0;
+  for (var y = 0; y < S; y++) {
+    for (var x = 0; x < S; x++) {
+      var i = (y * S + x) * 4;
+      var solid = data[i + 3] >= ICON_SOLID_ALPHA;
+      if (x >= m && x < n && y >= m && y < n) { innerN++; if (solid) inner++; }
+      if (!solid) continue;
+      var c = [data[i], data[i + 1], data[i + 2]];
+      px.push(c);
+      if (alphaAt(x - 1, y) < ICON_SOLID_ALPHA || alphaAt(x + 1, y) < ICON_SOLID_ALPHA ||
+          alphaAt(x, y - 1) < ICON_SOLID_ALPHA || alphaAt(x, y + 1) < ICON_SOLID_ALPHA) edge.push(c);
+    }
+  }
+  function median(list, k) {
+    var v = list.map(function (p) { return p[k]; }).sort(function (a, b) { return a - b; });
+    return v[v.length >> 1];
+  }
+  var innerCov = innerN ? inner / innerN : 0;
+  return {
+    ownBg: innerCov >= ICON_OWN_BG_SHARE,
+    innerCov: innerCov,
+    coverage: px.length / (S * S),
+    edge: edge.length ? [median(edge, 0), median(edge, 1), median(edge, 2)] : [0, 0, 0],
+    px: px,
+    gL: px.length ? rgbLuminance(meanRgb(px)) : 0,
+    empty: px.length === 0
+  };
+}
+
+// Share of logo pixels that fade on a colour: under 3:1, or under 1.5:1 for a strongly coloured pixel
+// (saturation .45 or more), since colour itself still tells it apart.
+function fadedShare(px, rgb) {
+  if (!px || !px.length) return 0;
+  var st = getIconPixelStats(px), tl = rgbLuminance(rgb), faded = 0;
+  for (var i = 0; i < px.length; i++) {
+    if (luminanceContrast(st.lum[i], tl) < (st.sat[i] >= 0.45 ? 1.5 : 3)) faded++;
+  }
+  return faded / px.length;
+}
+
+function medianLogoContrast(px, rgb) {
+  if (!px || !px.length) return 21;
+  var st = getIconPixelStats(px), tl = rgbLuminance(rgb);
+  var v = st.lum.map(function (l) { return luminanceContrast(l, tl); }).sort(function (a, b) { return a - b; });
+  return v[v.length >> 1];
+}
+
+// Layer two for one icon. tiles: the tile colour at every place it can sit (every position in the
+// shortcut row, or the single bar glass colour). The worst place decides, so a logo keeps its look
+// when it moves. Returns { layer: "none" | "ring" | "plate", ... }:
+//   ring:  ringColor (a CSS colour, opposite to the icon's own edge)
+//   plate: plate ([r, g, b], the tile colour moved toward white or the dark ink) and plateEdge ("r,g,b")
+function decideIconLayer(analysis, tiles) {
+  if (!analysis || analysis.empty || !tiles || !tiles.length) return { layer: "none" };
+  var i;
+  if (analysis.ownBg) {
+    var el = rgbLuminance(analysis.edge), edgeC = 21;
+    for (i = 0; i < tiles.length; i++) edgeC = Math.min(edgeC, luminanceContrast(el, rgbLuminance(tiles[i])));
+    if (edgeC < ICON_RING_BELOW) {
+      return { layer: "ring", edgeContrast: edgeC, ringColor: el > 0.18 ? "rgba(14,20,32,.55)" : "rgba(255,255,255,.75)" };
+    }
+    return { layer: "none", ownBg: true, edgeContrast: edgeC };
+  }
+  var px = analysis.px, worst = 0, worstT = tiles[0];
+  for (i = 0; i < tiles.length; i++) {
+    var share = fadedShare(px, tiles[i]);
+    if (share >= worst) { worst = share; worstT = tiles[i]; }
+  }
+  var onTile = medianLogoContrast(px, worstT);
+  if (worst <= ICON_PLATE_ABOVE) return { layer: "none", faded: worst, onTile: onTile };
+
+  var toWhite = luminanceContrast(analysis.gL, 1) >= luminanceContrast(analysis.gL, rgbLuminance(INK_DARK_RGB));
+  var pole = toWhite ? [255, 255, 255] : INK_DARK_RGB;
+  var base = roundRgb(meanRgb(tiles)), plate = base;
+  for (var step = 6; step <= 20; step++) {
+    plate = roundRgb(mixRgb(base, pole, step * 0.05));
+    if (fadedShare(px, plate) <= ICON_PLATE_FADED_MAX && medianLogoContrast(px, plate) >= ICON_PLATE_TARGET) break;
+  }
+  return {
+    layer: "plate", faded: worst, onTile: onTile, plate: plate,
+    onPlate: medianLogoContrast(px, plate), plateEdge: toWhite ? "15,23,42" : "255,255,255"
+  };
 }

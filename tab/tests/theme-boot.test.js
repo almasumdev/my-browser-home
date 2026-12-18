@@ -27,9 +27,10 @@ function fakeStorage(initial) {
 function runBoot(localStorage, bodyPresent) {
   const styles = [];
   const body = {
-    attrs: {}, classes: new Set(),
+    attrs: {}, classes: new Set(), vars: {},
     setAttribute(k, v) { this.attrs[k] = v; },
-    classList: { add: (c) => body.classes.add(c), remove: (c) => body.classes.delete(c) }
+    classList: { add: (c) => body.classes.add(c), remove: (c) => body.classes.delete(c) },
+    style: { setProperty: (k, v) => { body.vars[k] = v; } }
   };
   let observerCb = null;
   const document = {
@@ -48,7 +49,8 @@ function runBoot(localStorage, bodyPresent) {
   return { styles, body, window, document, fire: () => { document.body = body; if (observerCb) observerCb(); } };
 }
 
-const good = JSON.stringify({ v: 1, url: URL_A, glass: 'light', brightness: 200, dataUrl: PHOTO });
+const TONES = { clock: 'dark', search: 'dark', grid: 'light', clockVeil: 0, gridVeil: 0.15, tile: 'light', tileA: 0.65 };
+const good = JSON.stringify({ v: 1, url: URL_A, glass: 'light', brightness: 200, dataUrl: PHOTO, tones: TONES });
 
 let r = runBoot(fakeStorage({ themeBoot: good, customBg: JSON.stringify(URL_A) }), false);
 assert('matching entry paints the photo', r.styles.length === 1 && r.styles[0].textContent.indexOf(PHOTO) > 0);
@@ -57,10 +59,25 @@ assert('boot info is exposed for theme.js', r.window.themeBootApplied.url === UR
 assert('body glass waits for the body', r.body.attrs['data-glass'] === undefined);
 r.fire();
 assert('glass is set once the body exists', r.body.attrs['data-glass'] === 'light');
-assert('bright photo gets dark-text', r.body.classes.has('dark-text') && !r.body.classes.has('light-text'));
+assert('cached tones set the ink of each area', r.body.attrs['data-clock-ink'] === 'dark' && r.body.attrs['data-search-ink'] === 'dark' && r.body.attrs['data-grid-ink'] === 'light');
+assert('cached tones set the veils', r.body.vars['--clock-veil'] === '0' && r.body.vars['--grid-veil'] === '0.15');
+assert('cached tones set the tile', r.body.attrs['data-tile'] === 'light' && r.body.vars['--tile-a'] === '0.65');
+assert('the old text classes are gone', r.body.classes.size === 0);
 
 r = runBoot(fakeStorage({ themeBoot: JSON.stringify({ v: 1, url: URL_A, glass: 'dark', brightness: 40, dataUrl: PHOTO }), customBg: JSON.stringify(URL_A) }), true);
-assert('body already there is handled at once', r.body.attrs['data-glass'] === 'dark' && r.body.classes.has('light-text'));
+assert('body already there is handled at once', r.body.attrs['data-glass'] === 'dark');
+assert('no cached tones leaves the defaults', r.body.attrs['data-clock-ink'] === undefined && r.body.attrs['data-tile'] === undefined && Object.keys(r.body.vars).length === 0);
+
+for (const [label, tones] of [
+  ['an unknown ink', Object.assign({}, TONES, { clock: 'blue' })],
+  ['a veil over .55', Object.assign({}, TONES, { gridVeil: 0.9 })],
+  ['a veil that is text', Object.assign({}, TONES, { clockVeil: '0;color:red' })]
+]) {
+  r = runBoot(fakeStorage({ themeBoot: JSON.stringify({ v: 1, url: URL_A, glass: 'dark', dataUrl: PHOTO, tones }), customBg: JSON.stringify(URL_A) }), true);
+  assert('ignores tones with ' + label, r.body.attrs['data-glass'] === 'dark' && r.body.attrs['data-clock-ink'] === undefined);
+}
+r = runBoot(fakeStorage({ themeBoot: JSON.stringify({ v: 1, url: URL_A, glass: 'dark', dataUrl: PHOTO, tones: Object.assign({}, TONES, { tileA: 2 }) }), customBg: JSON.stringify(URL_A) }), true);
+assert('a bad tile keeps the text tones', r.body.attrs['data-clock-ink'] === 'dark' && r.body.attrs['data-tile'] === undefined);
 
 r = runBoot(fakeStorage({ themeBoot: good, customBg: JSON.stringify(URL_B) }), false);
 assert('entry for another theme is ignored', r.styles.length === 0 && !r.window.themeBootApplied);
@@ -157,6 +174,20 @@ function makeCore(opts) {
   c.ls.data.themeBoot = good;
   c.context.clearThemeBootCache();
   assert('clearThemeBootCache removes the entry', c.ls.data.themeBoot === undefined);
+
+  // Measured tones ride along in the entry.
+  c = makeCore({ width: 1920, height: 1080, encoded: () => 1 });
+  vm.runInContext('cachedTheme = { url: ' + JSON.stringify(URL_A) + ', dataUrl: ' + JSON.stringify(small) + ', glass: "dark" };', c.context);
+  assert('tones before the entry exists are kept in memory', c.context.rememberThemeTones(URL_A, TONES) === false);
+  await c.context.writeThemeBootCache(URL_A);
+  assert('a new entry carries the measured tones', JSON.stringify(JSON.parse(c.ls.data.themeBoot).tones) === JSON.stringify(TONES));
+  const dark = Object.assign({}, TONES, { clock: 'light', clockVeil: 0.35 });
+  assert('new tones patch the entry', c.context.rememberThemeTones(URL_A, dark) === true && JSON.parse(c.ls.data.themeBoot).tones.clockVeil === 0.35);
+  assert('the photo is untouched by a tone patch', JSON.parse(c.ls.data.themeBoot).dataUrl === small);
+  assert('tones for another photo do not touch the entry', c.context.rememberThemeTones(URL_B, TONES) === false && JSON.parse(c.ls.data.themeBoot).tones.clock === 'light');
+  assert('bad tones are refused', c.context.rememberThemeTones(URL_A, { clock: 'light' }) === false);
+  assert('sanitize drops a bad tile only', JSON.stringify(c.context.sanitizeReadableTones(Object.assign({}, TONES, { tile: 'x' }))) ===
+    JSON.stringify({ clock: 'dark', search: 'dark', grid: 'light', clockVeil: 0, gridVeil: 0.15 }));
 
   console.log('All theme boot tests passed');
 })().catch((e) => { console.error(e); process.exit(1); });

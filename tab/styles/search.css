@@ -5,14 +5,39 @@
   margin: 0 auto;
 }
 
+/* Real glass that follows its ink (body data-search-ink, set by readability.js):
+   dark glass with white text, or light glass with dark text. Dark glass when nothing is measured yet. */
+.search-container {
+  --sb-bg: rgba(17, 23, 35, 0.5);
+  --sb-filter: blur(20px) saturate(160%) brightness(0.8);
+  --sb-border: rgba(255, 255, 255, 0.16);
+  --sb-hi: inset 0 1px 0 rgba(255, 255, 255, 0.10);
+  --sb-btn: rgba(255, 255, 255, 0.12);
+  --sb-focus: rgba(255, 255, 255, 0.12);
+  --search-text-color: #ffffff;
+  --search-placeholder-text-color: rgba(255, 255, 255, 0.78);
+}
+
+body[data-search-ink="dark"] .search-container {
+  --sb-bg: rgba(247, 249, 252, 0.72);
+  --sb-filter: blur(20px) saturate(150%) brightness(1.15);
+  --sb-border: rgba(255, 255, 255, 0.75);
+  --sb-hi: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 0 0 0.5px rgba(15, 23, 42, 0.14);
+  --sb-btn: rgba(15, 23, 42, 0.07);
+  --sb-focus: rgba(255, 255, 255, 0.45);
+  --search-text-color: #0e1420;
+  --search-placeholder-text-color: #364152;
+}
+
 .search-wrapper {
   position: relative;
-  background: rgba(255, 255, 255, 0.05);
   border-radius: 40px;
   padding: 3px;
-  backdrop-filter: blur(20px);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  background: var(--overlay-color);
+  border: 1px solid var(--sb-border);
+  background: var(--sb-bg);
+  -webkit-backdrop-filter: var(--sb-filter);
+  backdrop-filter: var(--sb-filter);
+  box-shadow: var(--sb-hi);
   transition: all 0.3s ease;
   display: flex;
   align-items: center;
@@ -27,15 +52,16 @@
   background: transparent;
   font-weight: 300;
   letter-spacing: 0.4px;
+  color: var(--search-text-color);
   transition: all 0.3s ease;
 }
 
 .search-box::placeholder {
-  color: rgba(255, 255, 255, 1);
+  color: var(--search-placeholder-text-color);
 }
 
 .search-box:focus {
-  background: rgba(255, 255, 255, 0.12);
+  background: var(--sb-focus);
 }
 
 .search-btn {
@@ -47,8 +73,8 @@
   height: 38px;
   border: none;
   border-radius: 50%;
-  background: var(--overlay-color);
-  color: var(--color-text);
+  background: var(--sb-btn);
+  color: var(--search-text-color);
   cursor: pointer;
   display: flex;
   align-items: center;
