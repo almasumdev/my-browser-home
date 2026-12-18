@@ -425,42 +425,62 @@ function aiRailsQueue(work) {
   return run;
 }
 
+// Read, change and write the rails as one step under the local data lock (mutateSyncData), so another page
+// cannot overwrite the change. change(current) gets everything stored (hidden items included) and returns
+// { rails, result } to write rails, or null to write nothing. A throw reaches the caller, nothing is written.
+// opts.localOnly skips the dirty flag. Inside change: no await, no syncSet, no mutateSyncData, no message,
+// no fetch. Call it inside aiRailsQueue so quick clicks from this page stay in order.
+function aiRailsMutate(change, opts) {
+  var localOnly = !!(opts && opts.localOnly);
+  return mutateSyncData([AI_RAILS_KEY], function (got) {
+    var out = change(sanitizeAiRailsAll(got[AI_RAILS_KEY]));
+    if (!out) return null;
+    var set = {};
+    set[AI_RAILS_KEY] = sanitizeAiRailsAll(out.rails);
+    return { set: set, dirty: localOnly ? [] : [AI_RAILS_KEY], result: out.result };
+  });
+}
+
 // opts: { url, name, side }. Resolves to the new item. Rejects with a message for the person.
 function addAiRail(opts) {
   return aiRailsQueue(async function () {
     var now = Date.now();
     var id = typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : "";
-    var result = aiRailsWithAdded(await getAiRailsAll(), opts, now, id);
-    await setAiRails(result.rails);
-    return result.item;
+    return await aiRailsMutate(function (current) {
+      var result = aiRailsWithAdded(current, opts, now, id);
+      return { rails: result.rails, result: result.item };
+    });
   });
 }
 
 // Resolves to true, or false when the item was removed meanwhile.
 function updateAiRail(id, changes) {
   return aiRailsQueue(async function () {
-    var next = aiRailsWithEdited(await getAiRailsAll(), id, changes, Date.now());
-    if (!next) return false;
-    await setAiRails(next);
-    return true;
+    var done = await aiRailsMutate(function (current) {
+      var next = aiRailsWithEdited(current, id, changes, Date.now());
+      return next ? { rails: next, result: true } : null;
+    });
+    return !!done;
   });
 }
 
 function moveAiRail(id, delta) {
   return aiRailsQueue(async function () {
-    var next = aiRailsWithMoved(await getAiRailsAll(), id, delta, Date.now());
-    if (!next) return false;
-    await setAiRails(next);
-    return true;
+    var done = await aiRailsMutate(function (current) {
+      var next = aiRailsWithMoved(current, id, delta, Date.now());
+      return next ? { rails: next, result: true } : null;
+    });
+    return !!done;
   });
 }
 
 function switchAiRailSide(id) {
   return aiRailsQueue(async function () {
-    var next = aiRailsWithSwitchedSide(await getAiRailsAll(), id, Date.now());
-    if (!next) return false;
-    await setAiRails(next);
-    return true;
+    var done = await aiRailsMutate(function (current) {
+      var next = aiRailsWithSwitchedSide(current, id, Date.now());
+      return next ? { rails: next, result: true } : null;
+    });
+    return !!done;
   });
 }
 
@@ -468,14 +488,17 @@ function switchAiRailSide(id) {
 // handle commits (after the undo window). Resolves to a handle (handle.label is the name), or null.
 function softDeleteAiRail(id) {
   return aiRailsQueue(async function () {
-    var current = await getAiRailsAll();
-    var found = aiRailsFind(current, id);
-    if (!found) return null;
-    var side = found.side;
-    var index = found.index;
-    var snapshot = JSON.parse(JSON.stringify(found.item));
-    current[side].splice(index, 1);
-    await setAiRailsLocalOnly(current);
+    var removed = await aiRailsMutate(function (current) {
+      var found = aiRailsFind(current, id);
+      if (!found) return null;
+      var snapshot = JSON.parse(JSON.stringify(found.item));
+      current[found.side].splice(found.index, 1);
+      return { rails: current, result: { side: found.side, index: found.index, snapshot: snapshot } };
+    }, { localOnly: true });
+    if (!removed) return null;
+    var side = removed.side;
+    var index = removed.index;
+    var snapshot = removed.snapshot;
 
     var handle = beginDeferredSyncChange({
       keys: [AI_RAILS_KEY],
@@ -484,28 +507,36 @@ function softDeleteAiRail(id) {
       },
       commitLater: async function () {
         // A merge may have brought it back before the tombstone existed.
-        var now = await getAiRailsAll();
-        var f = aiRailsFind(now, id);
-        if (f) {
+        await aiRailsMutate(function (now) {
+          var f = aiRailsFind(now, id);
+          if (!f) return null;
           now[f.side].splice(f.index, 1);
-          await setAiRailsLocalOnly(now);
-        }
+          return { rails: now };
+        }, { localOnly: true });
       },
       revert: async function () {
         return aiRailsQueue(async function () {
-          if (isSyncIdTombstoned(AI_RAILS_KEY, id)) return false;
-          var now = await getAiRailsAll();
-          if (aiRailsFind(now, id)) return true;
-          // The site was added again meanwhile: it cannot come back (one site shows once). The six per side
-          // limit is for adding, not for this: the item was stored before, and may sit beside hidden ones.
-          if (aiRailsFindHost(now, snapshot.url, null)) return false;
-          var restored = JSON.parse(JSON.stringify(snapshot));
-          restored.updatedAt = Date.now();
-          now[side].splice(Math.min(index, now[side].length), 0, restored);
-          aiRailsRenumber(now[side], restored.updatedAt);
-          await setAiRailsLocalOnly(now);
-          queueSyncAfterUndo([AI_RAILS_KEY]);
-          return true;
+          var answer = true;
+          await aiRailsMutate(function (now) {
+            if (isSyncIdTombstoned(AI_RAILS_KEY, id)) {
+              answer = false;
+              return null;
+            }
+            if (aiRailsFind(now, id)) return null;
+            // The site was added again meanwhile: it cannot come back (one site shows once). The six per side
+            // limit is for adding, not for this: the item was stored before, and may sit beside hidden ones.
+            if (aiRailsFindHost(now, snapshot.url, null)) {
+              answer = false;
+              return null;
+            }
+            var restored = JSON.parse(JSON.stringify(snapshot));
+            restored.updatedAt = Date.now();
+            now[side].splice(Math.min(index, now[side].length), 0, restored);
+            aiRailsRenumber(now[side], restored.updatedAt);
+            queueSyncAfterUndo([AI_RAILS_KEY]);
+            return { rails: now };
+          }, { localOnly: true });
+          return answer;
         });
       }
     });

@@ -61,6 +61,81 @@ async function setFoldersLocalOnly(val) {
     await syncSet({ bookmarkFolders: val });
 }
 
+// === Locked read-change-write ===
+// Every change to the bookmarks or folders goes through these (mutateSyncData, storage.js), so another page
+// or the service worker cannot overwrite it. change edits the lists in place and returns false to write
+// nothing; any other return value is what the update resolves with (undefined when nothing was written).
+// A throw from change reaches the caller and nothing is written. opts.localOnly skips the dirty flag (a
+// change that commits later). Inside change: no await, no syncSet, no mutateSyncData, no getBookmarks or
+// getFolders, no message, no fetch. Tombstones and queueSyncAfterUndo are fine there.
+// Nothing here runs at load time: the service worker loads this file without storage.js.
+function updateBookmarkLists(keys, change, opts) {
+    var localOnly = !!(opts && opts.localOnly);
+    var logged = null;
+    return mutateSyncData(keys, function (got) {
+        var lists = {};
+        for (var i = 0; i < keys.length; i++) lists[keys[i]] = Array.isArray(got[keys[i]]) ? got[keys[i]] : [];
+        var touched = {};
+        var result = change(lists, function (key) { touched[key] = true; });
+        if (result === false) return null;
+        var set = {};
+        var dirty = [];
+        for (var k in touched) {
+            if (!Object.prototype.hasOwnProperty.call(touched, k)) continue;
+            set[k] = lists[k];
+            if (!localOnly) dirty.push(k);
+        }
+        logged = dirty.length > 0 ? lists : null;
+        return { set: set, dirty: dirty, result: result };
+    }).then(function (result) {
+        if (logged && typeof logSyncEvent === "function" && typeof summarizeSyncItems === "function") {
+            if (logged.bookmarks && keys.indexOf("bookmarks") !== -1) {
+                logSyncEvent("local", "bookmarks-updated", {
+                    bookmarks: summarizeSyncItems(logged.bookmarks, function (item) { return item && item.folderId; }, function (item) { return !!(item && item.url); })
+                });
+            }
+            if (logged.bookmarkFolders && keys.indexOf("bookmarkFolders") !== -1) {
+                logSyncEvent("local", "bookmark-folders-updated", {
+                    bookmarkFolders: summarizeSyncItems(logged.bookmarkFolders, function (item) { return item && item.parentId; }, function (item) { return !!(item && item.name); })
+                });
+            }
+        }
+        return result;
+    });
+}
+
+// change(list). Writes the bookmarks list.
+function updateBookmarks(change, opts) {
+    return updateBookmarkLists(["bookmarks"], function (lists, touch) {
+        var result = change(lists.bookmarks);
+        if (result !== false) touch("bookmarks");
+        return result;
+    }, opts);
+}
+
+// change(list). Writes the folders list.
+function updateFolders(change, opts) {
+    return updateBookmarkLists(["bookmarkFolders"], function (lists, touch) {
+        var result = change(lists.bookmarkFolders);
+        if (result !== false) touch("bookmarkFolders");
+        return result;
+    }, opts);
+}
+
+// change(folders, bookmarks, touch). Both lists are read together; only the ones the change flags with
+// touch("bookmarkFolders") or touch("bookmarks") are written (in one write) and marked dirty.
+function updateBookmarksAndFolders(change, opts) {
+    return updateBookmarkLists(["bookmarkFolders", "bookmarks"], function (lists, touch) {
+        return change(lists.bookmarkFolders, lists.bookmarks, touch);
+    }, opts);
+}
+
+// Replaces the contents of a list in place (the helpers write the list they handed out).
+function replaceListContents(list, next) {
+    list.splice(0, list.length);
+    Array.prototype.push.apply(list, next);
+}
+
 function addDeletedTombstones(collectionKey, ids, timestamp) {
     if (typeof addDeletedSyncTombstones !== "function") return;
     addDeletedSyncTombstones(collectionKey, ids, timestamp);
@@ -210,45 +285,44 @@ function applyFolderDeleteLocally(folderId, allFolders, allBookmarks, now) {
 }
 
 async function repairBookmarkHierarchy() {
-    var folders = await getFolders();
-    if (!Array.isArray(folders)) folders = [];
-    var bookmarks = await getBookmarks();
-    if (!Array.isArray(bookmarks)) bookmarks = [];
-
-    var knownFolderIds = {};
-    for (var i = 0; i < folders.length; i++) {
-        if (folders[i] && folders[i].id) knownFolderIds[folders[i].id] = true;
-    }
-
-    var changedFolders = false;
-    var changedBookmarks = false;
-    var now = Date.now();
-
-    for (var j = 0; j < folders.length; j++) {
-        if (folders[j] && folders[j].parentId && !knownFolderIds[folders[j].parentId]) {
-            folders[j].parentId = null;
-            folders[j].updatedAt = now;
-            changedFolders = true;
+    var changed = await updateBookmarksAndFolders(function (folders, bookmarks, touch) {
+        var knownFolderIds = {};
+        for (var i = 0; i < folders.length; i++) {
+            if (folders[i] && folders[i].id) knownFolderIds[folders[i].id] = true;
         }
-    }
 
-    for (var k = 0; k < bookmarks.length; k++) {
-        if (bookmarks[k] && bookmarks[k].folderId && !knownFolderIds[bookmarks[k].folderId]) {
-            bookmarks[k].folderId = null;
-            bookmarks[k].updatedAt = now;
-            changedBookmarks = true;
+        var changedFolders = false;
+        var changedBookmarks = false;
+        var now = Date.now();
+
+        for (var j = 0; j < folders.length; j++) {
+            if (folders[j] && folders[j].parentId && !knownFolderIds[folders[j].parentId]) {
+                folders[j].parentId = null;
+                folders[j].updatedAt = now;
+                changedFolders = true;
+            }
         }
-    }
 
-    if (changedFolders) {
-        normalizeScopedItems(folders, "parentId", null, now);
-        await setFolders(folders);
-    }
-    if (changedBookmarks) {
-        normalizeScopedItems(bookmarks, "folderId", null, now);
-        await setBookmarks(bookmarks);
-    }
-    return changedFolders || changedBookmarks;
+        for (var k = 0; k < bookmarks.length; k++) {
+            if (bookmarks[k] && bookmarks[k].folderId && !knownFolderIds[bookmarks[k].folderId]) {
+                bookmarks[k].folderId = null;
+                bookmarks[k].updatedAt = now;
+                changedBookmarks = true;
+            }
+        }
+
+        if (!changedFolders && !changedBookmarks) return false;
+        if (changedFolders) {
+            normalizeScopedItems(folders, "parentId", null, now);
+            touch("bookmarkFolders");
+        }
+        if (changedBookmarks) {
+            normalizeScopedItems(bookmarks, "folderId", null, now);
+            touch("bookmarks");
+        }
+        return true;
+    });
+    return !!changed;
 }
 
 // === Collect all bookmarks in a folder (recursive) ===
@@ -433,11 +507,11 @@ async function addBookmark(opts) {
     if (!name || !url) throw new Error("A bookmark needs a name and a link.");
     assertSafeSavedLinks(url, localUrl);
 
-    var all = await getBookmarks();
-    if (!Array.isArray(all)) all = [];
-    var created = createBookmarkRecord(all, { name: name, url: url, folderId: folderId }, Date.now());
-    all.push(created);
-    await setBookmarksLocalOnly(all);
+    var created = await updateBookmarks(function (all) {
+        var record = createBookmarkRecord(all, { name: name, url: url, folderId: folderId }, Date.now());
+        all.push(record);
+        return record;
+    }, { localOnly: true });
     if (localUrl) await setBookmarkLocalLink(created.id, localUrl);
 
     var id = created.id;
@@ -446,17 +520,19 @@ async function addBookmark(opts) {
         commitNow: function () {},
         commitLater: function () { return Promise.resolve(); },
         revert: async function () {
-            var current = await getBookmarksCached();
-            if (!Array.isArray(current)) current = [];
-            var next = current.filter(function (item) { return !(item && item.id === id); });
-            normalizeScopedItems(next, "folderId", folderId, Date.now());
-            await setBookmarksLocalOnly(next);
-            // Already deleted elsewhere: it is gone locally, nothing more to write.
-            var deletedElsewhere = isSyncIdTombstoned("bookmarks", id);
-            if (!deletedElsewhere) {
-                addDeletedTombstones("bookmarks", [id], Date.now());
-                queueSyncAfterUndo(["bookmarks"]);
-            }
+            // Removed and tombstoned in one locked step. Already deleted elsewhere: it is gone locally,
+            // nothing more to write.
+            var deletedElsewhere = false;
+            await updateBookmarks(function (current) {
+                var next = current.filter(function (item) { return !(item && item.id === id); });
+                replaceListContents(current, next);
+                normalizeScopedItems(current, "folderId", folderId, Date.now());
+                deletedElsewhere = isSyncIdTombstoned("bookmarks", id);
+                if (!deletedElsewhere) {
+                    addDeletedTombstones("bookmarks", [id], Date.now());
+                    queueSyncAfterUndo(["bookmarks"]);
+                }
+            }, { localOnly: true });
             await clearBookmarkLocalLink(id);
             return !deletedElsewhere;
         }
@@ -472,17 +548,17 @@ async function addFolder(opts) {
     var parentId = opts.parentId || null;
     if (!name) throw new Error("A folder needs a name.");
 
-    var allFolders = await getFolders();
-    if (!Array.isArray(allFolders)) allFolders = [];
-    var created = {
-        id: crypto.randomUUID(), name: name,
-        parentId: parentId,
-        orderKey: getNextScopedOrderKey(allFolders, "parentId", parentId),
-        position: 0,
-        updatedAt: Date.now()
-    };
-    allFolders.push(created);
-    await setFoldersLocalOnly(allFolders);
+    var created = await updateFolders(function (allFolders) {
+        var record = {
+            id: crypto.randomUUID(), name: name,
+            parentId: parentId,
+            orderKey: getNextScopedOrderKey(allFolders, "parentId", parentId),
+            position: 0,
+            updatedAt: Date.now()
+        };
+        allFolders.push(record);
+        return record;
+    }, { localOnly: true });
 
     var id = created.id;
     var handle = beginDeferredSyncChange({
@@ -492,26 +568,28 @@ async function addFolder(opts) {
         revert: async function () {
             // Something may have been added or moved into the folder during the
             // window, so apply the normal folder delete rules to what is in it now.
-            var deletedElsewhere = isSyncIdTombstoned("bookmarkFolders", id);
-            var currentFolders = await getFoldersCached();
-            if (!Array.isArray(currentFolders)) currentFolders = [];
-            var currentBookmarks = await getBookmarksCached();
-            if (!Array.isArray(currentBookmarks)) currentBookmarks = [];
-            var plan = applyFolderDeleteLocally(id, currentFolders, currentBookmarks, Date.now());
-            var keys = [];
-            if (plan) {
-                await setFoldersLocalOnly(plan.remainingFolders);
-                if (plan.moved.length > 0) {
-                    await setBookmarksLocalOnly(currentBookmarks);
-                    keys.push("bookmarks");
+            // Both lists change in one locked step.
+            var deletedElsewhere = false;
+            await updateBookmarksAndFolders(function (currentFolders, currentBookmarks, touch) {
+                deletedElsewhere = isSyncIdTombstoned("bookmarkFolders", id);
+                var plan = applyFolderDeleteLocally(id, currentFolders, currentBookmarks, Date.now());
+                var keys = [];
+                if (plan) {
+                    replaceListContents(currentFolders, plan.remainingFolders);
+                    touch("bookmarkFolders");
+                    if (plan.moved.length > 0) {
+                        touch("bookmarks");
+                        keys.push("bookmarks");
+                    }
+                    addDeletedTombstones("bookmarkFolders", plan.subtreeIds, Date.now());
+                    keys.push("bookmarkFolders");
+                } else if (!deletedElsewhere) {
+                    addDeletedTombstones("bookmarkFolders", [id], Date.now());
+                    keys.push("bookmarkFolders");
                 }
-                addDeletedTombstones("bookmarkFolders", plan.subtreeIds, Date.now());
-                keys.push("bookmarkFolders");
-            } else if (!deletedElsewhere) {
-                addDeletedTombstones("bookmarkFolders", [id], Date.now());
-                keys.push("bookmarkFolders");
-            }
-            if (keys.length > 0) queueSyncAfterUndo(keys);
+                if (keys.length > 0) queueSyncAfterUndo(keys);
+                if (!plan) return false;
+            }, { localOnly: true });
             return !deletedElsewhere;
         }
     });
@@ -523,36 +601,37 @@ async function addFolder(opts) {
 // the bookmark no longer exists. Throws on an empty name or link, or an unsafe link.
 async function updateBookmark(bookmarkId, fields) {
     fields = fields || {};
-    var all = await getBookmarks();
-    if (!Array.isArray(all)) all = [];
+    // Read before the lock: the local links live outside the synced data.
     var localLinks = await getBookmarkLocalLinks();
 
-    var existing = null;
-    for (var i = 0; i < all.length; i++) {
-        if (all[i] && all[i].id === bookmarkId) {
-            existing = all[i];
-            break;
+    var found = await updateBookmarks(function (all) {
+        var existing = null;
+        for (var i = 0; i < all.length; i++) {
+            if (all[i] && all[i].id === bookmarkId) {
+                existing = all[i];
+                break;
+            }
         }
-    }
-    if (!existing) return false;
+        if (!existing) return false;
 
-    var name = fields.name !== undefined ? String(fields.name).trim() : existing.name;
-    var url = fields.url !== undefined ? String(fields.url).trim() : existing.url;
-    var currentLocalUrl = typeof getLocalLinkValue === "function" ? getLocalLinkValue(localLinks, existing.id) : "";
-    var localUrl = currentLocalUrl;
-    if (fields.localUrl !== undefined) {
-        localUrl = typeof normalizeLocalOverrideUrl === "function"
-            ? normalizeLocalOverrideUrl(fields.localUrl || "", url)
-            : String(fields.localUrl || "").trim();
-    }
-    if (!name || !url) throw new Error("A bookmark needs a name and a link.");
-    assertSafeSavedLinks(url, localUrl);
+        var name = fields.name !== undefined ? String(fields.name).trim() : existing.name;
+        var url = fields.url !== undefined ? String(fields.url).trim() : existing.url;
+        var currentLocalUrl = typeof getLocalLinkValue === "function" ? getLocalLinkValue(localLinks, existing.id) : "";
+        var localUrl = currentLocalUrl;
+        if (fields.localUrl !== undefined) {
+            localUrl = typeof normalizeLocalOverrideUrl === "function"
+                ? normalizeLocalOverrideUrl(fields.localUrl || "", url)
+                : String(fields.localUrl || "").trim();
+        }
+        if (!name || !url) throw new Error("A bookmark needs a name and a link.");
+        assertSafeSavedLinks(url, localUrl);
 
-    var parentId = fields.folderId !== undefined ? (fields.folderId || null) : (existing.folderId || null);
-    applyBookmarkEdit(all, existing.id, { name: name, url: url, folderId: parentId }, Date.now());
-
-    await setBookmarks(all);
-    if (fields.localUrl !== undefined) await setBookmarkLocalLink(existing.id, localUrl);
+        var parentId = fields.folderId !== undefined ? (fields.folderId || null) : (existing.folderId || null);
+        applyBookmarkEdit(all, existing.id, { name: name, url: url, folderId: parentId }, Date.now());
+        return { id: existing.id, localUrl: localUrl };
+    });
+    if (!found) return false;
+    if (fields.localUrl !== undefined) await setBookmarkLocalLink(found.id, found.localUrl);
     return true;
 }
 
@@ -563,16 +642,18 @@ async function updateBookmark(bookmarkId, fields) {
 // null when the bookmark does not exist.
 async function softDeleteBookmark(bookmarkId) {
     if (!bookmarkId) return null;
-    var all = await getBookmarks();
-    if (!Array.isArray(all)) all = [];
 
-    var plan = removeBookmarkFromList(all, bookmarkId, Date.now());
+    var plan = await updateBookmarks(function (all) {
+        var removedPlan = removeBookmarkFromList(all, bookmarkId, Date.now());
+        if (!removedPlan) return false;
+        removedPlan.snapshot = cloneBookmarkStoreValue(removedPlan.removed);
+        return removedPlan;
+    }, { localOnly: true });
     if (!plan) return null;
 
     var index = plan.index;
-    var snapshot = cloneBookmarkStoreValue(plan.removed);
+    var snapshot = plan.snapshot;
     var scope = plan.scope;
-    await setBookmarksLocalOnly(all);
 
     var handle = beginDeferredSyncChange({
         keys: ["bookmarks"],
@@ -581,32 +662,33 @@ async function softDeleteBookmark(bookmarkId) {
         },
         commitLater: async function () {
             // A merge may have brought it back before the tombstone existed.
-            var current = await getBookmarksCached();
-            if (Array.isArray(current)) {
+            await updateBookmarks(function (current) {
                 var next = current.filter(function (item) { return !(item && item.id === bookmarkId); });
-                if (next.length !== current.length) {
-                    normalizeScopedItems(next, "folderId", scope, Date.now());
-                    await setBookmarksLocalOnly(next);
-                }
-            }
+                if (next.length === current.length) return false;
+                replaceListContents(current, next);
+                normalizeScopedItems(current, "folderId", scope, Date.now());
+            }, { localOnly: true });
             await clearBookmarkLocalLink(bookmarkId);
         },
         revert: async function () {
-            var current = await getBookmarksCached();
-            if (!Array.isArray(current)) current = [];
-            // Deleted on another page meanwhile: do not bring it back.
-            if (isSyncIdTombstoned("bookmarks", bookmarkId)) return false;
-            // A pull brought it back already: keep the current one.
-            for (var c = 0; c < current.length; c++) {
-                if (current[c] && current[c].id === bookmarkId) return true;
-            }
-            var restored = cloneBookmarkStoreValue(snapshot);
-            restored.updatedAt = Date.now();
-            current.splice(Math.min(index, current.length), 0, restored);
-            normalizeScopedItems(current, "folderId", scope, Date.now());
-            await setBookmarksLocalOnly(current);
-            queueSyncAfterUndo(["bookmarks"]);
-            return true;
+            var answer = true;
+            await updateBookmarks(function (current) {
+                // Deleted on another page meanwhile: do not bring it back.
+                if (isSyncIdTombstoned("bookmarks", bookmarkId)) {
+                    answer = false;
+                    return false;
+                }
+                // A pull brought it back already: keep the current one.
+                for (var c = 0; c < current.length; c++) {
+                    if (current[c] && current[c].id === bookmarkId) return false;
+                }
+                var restored = cloneBookmarkStoreValue(snapshot);
+                restored.updatedAt = Date.now();
+                current.splice(Math.min(index, current.length), 0, restored);
+                normalizeScopedItems(current, "folderId", scope, Date.now());
+                queueSyncAfterUndo(["bookmarks"]);
+            }, { localOnly: true });
+            return answer;
         }
     });
     handle.label = snapshot.name;
@@ -618,16 +700,17 @@ async function softDeleteBookmark(bookmarkId) {
 // (the folder name) and .movedCount, or null when the folder does not exist.
 async function softDeleteFolder(folderId) {
     if (!folderId) return null;
-    var allFolders = await getFolders();
-    if (!Array.isArray(allFolders)) allFolders = [];
-    var allBookmarks = await getBookmarks();
-    if (!Array.isArray(allBookmarks)) allBookmarks = [];
 
-    var plan = applyFolderDeleteLocally(folderId, allFolders, allBookmarks, Date.now());
+    // Both lists change in one locked step.
+    var plan = await updateBookmarksAndFolders(function (allFolders, allBookmarks, touch) {
+        var applied = applyFolderDeleteLocally(folderId, allFolders, allBookmarks, Date.now());
+        if (!applied) return false;
+        replaceListContents(allFolders, applied.remainingFolders);
+        touch("bookmarkFolders");
+        if (applied.moved.length > 0) touch("bookmarks");
+        return applied;
+    }, { localOnly: true });
     if (!plan) return null;
-
-    await setFoldersLocalOnly(plan.remainingFolders);
-    if (plan.moved.length > 0) await setBookmarksLocalOnly(allBookmarks);
 
     var keys = ["bookmarkFolders"];
     if (plan.moved.length > 0) keys.push("bookmarks");
@@ -639,88 +722,91 @@ async function softDeleteFolder(folderId) {
         },
         commitLater: async function () {
             // A merge may have brought deleted folders back before the tombstone existed.
-            var current = await getFoldersCached();
-            if (!Array.isArray(current)) return;
-            var next = current.filter(function (item) { return !(item && plan.subtreeSet[item.id]); });
-            if (next.length === current.length) return;
-            normalizeScopedItems(next, "parentId", plan.parentId, Date.now());
-            await setFoldersLocalOnly(next);
-            await repairBookmarkHierarchy();
+            var removedAny = false;
+            await updateFolders(function (current) {
+                var next = current.filter(function (item) { return !(item && plan.subtreeSet[item.id]); });
+                if (next.length === current.length) return false;
+                normalizeScopedItems(next, "parentId", plan.parentId, Date.now());
+                replaceListContents(current, next);
+                removedAny = true;
+            }, { localOnly: true });
+            if (removedAny) await repairBookmarkHierarchy();
         },
         revert: async function () {
-            var folders = await getFoldersCached();
-            if (!Array.isArray(folders)) folders = [];
-            // Deleted on another page meanwhile: do not bring it back.
-            if (isSyncIdTombstoned("bookmarkFolders", plan.targetFolder.id)) return false;
+            var answer = false;
+            await updateBookmarksAndFolders(function (folders, bookmarks, touch) {
+                // Deleted on another page meanwhile: do not bring it back.
+                if (isSyncIdTombstoned("bookmarkFolders", plan.targetFolder.id)) return false;
 
-            var have = {};
-            for (var f = 0; f < folders.length; f++) {
-                if (folders[f] && folders[f].id) have[folders[f].id] = true;
-            }
-            // Restore folders whose parent is present, repeating until every
-            // subfolder has its parent back. Folders deleted elsewhere stay deleted.
-            var pending = [];
-            for (var r = 0; r < plan.removedFolders.length; r++) {
-                var original = plan.removedFolders[r];
-                if (!have[original.id] && !isSyncIdTombstoned("bookmarkFolders", original.id)) pending.push(original);
-            }
-            var folderScopes = [];
-            var foldersRestored = false;
-            var progress = true;
-            while (progress && pending.length > 0) {
-                progress = false;
-                var waiting = [];
-                for (var p = 0; p < pending.length; p++) {
-                    var parentOfOriginal = pending[p].parentId || null;
-                    if (parentOfOriginal === null || have[parentOfOriginal]) {
-                        var restoredFolder = cloneBookmarkStoreValue(pending[p]);
-                        restoredFolder.updatedAt = Date.now();
-                        folders.push(restoredFolder);
-                        have[restoredFolder.id] = true;
-                        folderScopes.push(parentOfOriginal);
-                        foldersRestored = true;
-                        progress = true;
-                    } else {
-                        waiting.push(pending[p]);
+                var have = {};
+                for (var f = 0; f < folders.length; f++) {
+                    if (folders[f] && folders[f].id) have[folders[f].id] = true;
+                }
+                // Restore folders whose parent is present, repeating until every
+                // subfolder has its parent back. Folders deleted elsewhere stay deleted.
+                var pending = [];
+                for (var r = 0; r < plan.removedFolders.length; r++) {
+                    var original = plan.removedFolders[r];
+                    if (!have[original.id] && !isSyncIdTombstoned("bookmarkFolders", original.id)) pending.push(original);
+                }
+                var folderScopes = [];
+                var foldersRestored = false;
+                var progress = true;
+                while (progress && pending.length > 0) {
+                    progress = false;
+                    var waiting = [];
+                    for (var p = 0; p < pending.length; p++) {
+                        var parentOfOriginal = pending[p].parentId || null;
+                        if (parentOfOriginal === null || have[parentOfOriginal]) {
+                            var restoredFolder = cloneBookmarkStoreValue(pending[p]);
+                            restoredFolder.updatedAt = Date.now();
+                            folders.push(restoredFolder);
+                            have[restoredFolder.id] = true;
+                            folderScopes.push(parentOfOriginal);
+                            foldersRestored = true;
+                            progress = true;
+                        } else {
+                            waiting.push(pending[p]);
+                        }
+                    }
+                    pending = waiting;
+                }
+                var undoKeys = [];
+                if (foldersRestored) {
+                    normalizeScopedItems(folders, "parentId", folderScopes, Date.now());
+                    touch("bookmarkFolders");
+                    undoKeys.push("bookmarkFolders");
+                }
+
+                if (plan.moved.length > 0) {
+                    var movedById = {};
+                    for (var m = 0; m < plan.moved.length; m++) movedById[plan.moved[m].id] = plan.moved[m];
+                    var bookmarkScopes = [plan.parentId];
+                    var bookmarksRestored = false;
+                    for (var b = 0; b < bookmarks.length; b++) {
+                        var bm = bookmarks[b];
+                        var entry = bm && movedById[bm.id];
+                        // Only restore a bookmark that still sits where the delete put it,
+                        // and whose folder is back.
+                        if (!entry || (bm.folderId || null) !== plan.parentId || bm.orderKey !== entry.afterOrderKey) continue;
+                        if (!have[entry.folderId]) continue;
+                        bm.folderId = entry.folderId;
+                        bm.orderKey = entry.orderKey;
+                        bm.position = entry.position;
+                        bm.updatedAt = Date.now();
+                        bookmarkScopes.push(entry.folderId || null);
+                        bookmarksRestored = true;
+                    }
+                    if (bookmarksRestored) {
+                        normalizeScopedItems(bookmarks, "folderId", bookmarkScopes, Date.now());
+                        touch("bookmarks");
+                        undoKeys.push("bookmarks");
                     }
                 }
-                pending = waiting;
-            }
-            if (foldersRestored) {
-                normalizeScopedItems(folders, "parentId", folderScopes, Date.now());
-                await setFoldersLocalOnly(folders);
-            }
-
-            var keys = foldersRestored ? ["bookmarkFolders"] : [];
-            if (plan.moved.length > 0) {
-                var bookmarks = await getBookmarksCached();
-                if (!Array.isArray(bookmarks)) bookmarks = [];
-                var movedById = {};
-                for (var m = 0; m < plan.moved.length; m++) movedById[plan.moved[m].id] = plan.moved[m];
-                var bookmarkScopes = [plan.parentId];
-                var bookmarksRestored = false;
-                for (var b = 0; b < bookmarks.length; b++) {
-                    var bm = bookmarks[b];
-                    var entry = bm && movedById[bm.id];
-                    // Only restore a bookmark that still sits where the delete put it,
-                    // and whose folder is back.
-                    if (!entry || (bm.folderId || null) !== plan.parentId || bm.orderKey !== entry.afterOrderKey) continue;
-                    if (!have[entry.folderId]) continue;
-                    bm.folderId = entry.folderId;
-                    bm.orderKey = entry.orderKey;
-                    bm.position = entry.position;
-                    bm.updatedAt = Date.now();
-                    bookmarkScopes.push(entry.folderId || null);
-                    bookmarksRestored = true;
-                }
-                if (bookmarksRestored) {
-                    normalizeScopedItems(bookmarks, "folderId", bookmarkScopes, Date.now());
-                    await setBookmarksLocalOnly(bookmarks);
-                    keys.push("bookmarks");
-                }
-            }
-            if (keys.length > 0) queueSyncAfterUndo(keys);
-            return !!have[plan.targetFolder.id];
+                if (undoKeys.length > 0) queueSyncAfterUndo(undoKeys);
+                answer = !!have[plan.targetFolder.id];
+            }, { localOnly: true });
+            return answer;
         }
     });
     handle.label = plan.targetFolder.name;

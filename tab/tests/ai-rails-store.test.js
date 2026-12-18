@@ -12,10 +12,26 @@ let uuid = 0;
 const context = {
     console, Date, JSON, String, Number, Math, Error, Array, Object, Promise, URL, isFinite,
     crypto: { randomUUID() { uuid++; return 'uuid-' + uuid; } },
-    cloneSyncValue(value) { return value == null ? value : JSON.parse(JSON.stringify(value)); }
+    cloneSyncValue(value) { return value == null ? value : JSON.parse(JSON.stringify(value)); },
+    // In-memory storage for the write tests at the bottom. storage.js writes through mutateSyncData; sync.js is
+    // not loaded here, so there is no waitForSyncReady, markSyncDirty or autoSync (storage.js skips what is missing).
+    setTimeout() { return 0; }, clearTimeout() {},
+    localStorage: { getItem() { return null; }, setItem() {}, removeItem() {} },
+    chrome: {
+        runtime: { lastError: null },
+        storage: { local: {
+            get(keys, cb) {
+                const out = {};
+                (Array.isArray(keys) ? keys : [keys]).forEach(function (k) { if (stored[k] !== undefined) out[k] = JSON.parse(JSON.stringify(stored[k])); });
+                setImmediate(function () { cb(out); });
+            },
+            set(obj, cb) { setImmediate(function () { Object.assign(stored, JSON.parse(JSON.stringify(obj))); cb(); }); }
+        } }
+    }
 };
+const stored = {};
 vm.createContext(context);
-['tab/utils.js', 'tab/sync-auth.js', 'tab/sync-merge.js', 'tab/storage.js', 'tab/ai-rails-store.js'].forEach(function (file) {
+['tab/utils.js', 'tab/sync-auth.js', 'tab/sync-merge.js', 'tab/storage.js', 'tab/sync-defer.js', 'tab/ai-rails-store.js'].forEach(function (file) {
     vm.runInContext(fs.readFileSync(file, 'utf8'), context);
 });
 const c = context;
@@ -127,3 +143,19 @@ function aiCount(r) { return r.left.length + r.right.length; }
     const roundTrip = c.aiRailsFromSyncItems(c.aiRailsToSyncItems(r)).rails;
     assert('flat items and back give the same value', JSON.stringify(roundTrip) === JSON.stringify(r));
 })();
+
+(async function writes() {
+    const dirty = [];
+    c.markSyncDirty = function (key) { dirty.push(key); };
+    const a = await c.addAiRail({ url: 'https://chatgpt.com/', side: 'left' });
+    assert('addAiRail writes the item and marks aiRails dirty', stored.aiRails.left.length === 1 && stored.aiRails.left[0].id === a.id && dirty.join(',') === 'aiRails');
+    let message = '';
+    try { await c.addAiRail({ url: 'chatgpt.com', side: 'left' }); } catch (e) { message = e.message; }
+    assert('a refused add rejects with the message and writes nothing', message === c.AI_RAILS_MSG_DUPLICATE && stored.aiRails.left.length === 1 && dirty.length === 1);
+    const handle = await c.softDeleteAiRail(a.id);
+    assert('soft delete is local only', !!handle && stored.aiRails.left.length === 0 && dirty.length === 1);
+    assert('undo puts the item back', (await handle.undo()) === true && stored.aiRails.left.length === 1);
+})().catch(function (error) {
+    console.error(error);
+    process.exit(1);
+});

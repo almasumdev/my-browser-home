@@ -202,24 +202,25 @@ async function renderShortcuts() {
 
       var zone = computeDropZone(e);
 
-      var all = await getShortcuts();
-      if (!Array.isArray(all)) all = [];
-      if (fromIndex < 0 || fromIndex >= all.length || index < 0 || index >= all.length) return;
+      var moved = await updateShortcuts(function (all) {
+        if (fromIndex < 0 || fromIndex >= all.length || index < 0 || index >= all.length) return false;
 
-      if (zone === "swap") {
-        if (typeof swapSyncOrderItems === "function") swapSyncOrderItems(all, fromIndex, index);
-      } else {
-        var insertAt;
-        if (zone === "before") {
-          insertAt = fromIndex < index ? index - 1 : index;
-        } else { // after
-          insertAt = fromIndex < index ? index : index + 1;
+        if (zone === "swap") {
+          if (typeof swapSyncOrderItems === "function") swapSyncOrderItems(all, fromIndex, index);
+        } else {
+          var insertAt;
+          if (zone === "before") {
+            insertAt = fromIndex < index ? index - 1 : index;
+          } else { // after
+            insertAt = fromIndex < index ? index : index + 1;
+          }
+          if (typeof moveSyncOrderItem === "function") moveSyncOrderItem(all, fromIndex, insertAt);
         }
-        if (typeof moveSyncOrderItem === "function") moveSyncOrderItem(all, fromIndex, insertAt);
-      }
 
-      if (typeof assignSyncPositions === "function") assignSyncPositions(all);
-      await setShortcuts(all);
+        if (typeof assignSyncPositions === "function") assignSyncPositions(all);
+        return true;
+      });
+      if (!moved) return;
       // Re-render so indices captured in closures stay consistent with state
       await renderShortcuts();
     });
@@ -259,14 +260,13 @@ function addAddShortcutButton() {
     const fromIndex = parseInt(e.dataTransfer.getData("text/plain"), 10);
     if (isNaN(fromIndex)) return;
 
-    var all = await getShortcuts();
-    if (!Array.isArray(all)) all = [];
-    if (fromIndex >= 0 && fromIndex < all.length) {
+    var moved = await updateShortcuts(function (all) {
+      if (fromIndex < 0 || fromIndex >= all.length) return false;
       if (typeof moveSyncOrderItem === "function") moveSyncOrderItem(all, fromIndex, all.length - 1);
       if (typeof assignSyncPositions === "function") assignSyncPositions(all);
-      await setShortcuts(all);
-      await renderShortcuts();
-    }
+      return true;
+    });
+    if (moved) await renderShortcuts();
   });
 
   addShortcutButton.addEventListener("click", () => {

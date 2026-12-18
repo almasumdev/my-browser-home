@@ -354,17 +354,13 @@ async function resolveThemeImage(url) {
 // Saves the chosen background and queues a sync. Call it after resolveThemeImage
 // so themeCache is written first. Resolves to true when something was saved.
 async function persistThemeChoice(url) {
-  var saved = await syncGet("customBg");
-  if (saved === url) {
-    await writeThemeBootCache(url);
-    return false;
-  }
-
-  await syncSet({ customBg: url });
-  if (typeof markSyncDirty === "function") markSyncDirty("customBg");
-  if (typeof autoSync === "function") autoSync();
+  // Compared and written under the local data lock, then marked dirty (customBg is a synced key).
+  var changed = await mutateSyncData(["customBg"], function (got) {
+    if (got.customBg === url) return null;
+    return { set: { customBg: url }, dirty: ["customBg"], result: true };
+  });
   await writeThemeBootCache(url);
-  return true;
+  return !!changed;
 }
 
 // ----- First-paint cache (localStorage, this device only, never synced) -----

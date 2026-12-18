@@ -326,19 +326,19 @@ function wireBarDragReorder(item, type, idx) {
 }
 
 async function reorderRootFolders(fromIdx, toIdx, mode) {
-    var folders = await getFolders();
-    if (typeof reorderScopedItems === "function") {
-        reorderScopedItems(folders, "parentId", null, fromIdx, toIdx, mode);
-        normalizeScopedItems(folders, "parentId", null);
-    }
-    await setFolders(folders);
+    await updateFolders(function (folders) {
+        if (typeof reorderScopedItems === "function") {
+            reorderScopedItems(folders, "parentId", null, fromIdx, toIdx, mode);
+            normalizeScopedItems(folders, "parentId", null);
+        }
+    });
 }
 
 async function reorderRootBookmarks(fromIdx, toIdx, mode) {
-    var all = await getBookmarks();
-    if (typeof reorderScopedItems === "function") {
-        reorderScopedItems(all, "folderId", null, fromIdx, toIdx, mode);
-        normalizeScopedItems(all, "folderId", null);
-    }
-    await setBookmarks(all);
+    await updateBookmarks(function (all) {
+        if (typeof reorderScopedItems === "function") {
+            reorderScopedItems(all, "folderId", null, fromIdx, toIdx, mode);
+            normalizeScopedItems(all, "folderId", null);
+        }
+    });
 }

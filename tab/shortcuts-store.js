@@ -21,6 +21,30 @@ async function setShortcutsLocalOnly(val) {
   await syncSet({ shortcuts: val });
 }
 
+// Read, change and write the shortcuts as one step under the local data lock (mutateSyncData), so another
+// page cannot overwrite the change. change(list) edits the list in place and returns false to write nothing;
+// any other return value is what this resolves with (undefined when nothing was written). Throws from change
+// reach the caller and nothing is written. opts.localOnly skips the dirty flag (a change that commits later).
+// Inside change: no await, no syncSet, no mutateSyncData, no getBookmarks, no message, no fetch.
+function updateShortcuts(change, opts) {
+  var localOnly = !!(opts && opts.localOnly);
+  var written = null;
+  return mutateSyncData(["shortcuts"], function (got) {
+    var list = Array.isArray(got.shortcuts) ? got.shortcuts : [];
+    var result = change(list);
+    if (result === false) return null;
+    written = list;
+    return { set: { shortcuts: list }, dirty: localOnly ? [] : ["shortcuts"], result: result };
+  }).then(function (result) {
+    if (written && !localOnly && typeof logSyncEvent === "function" && typeof summarizeSyncItems === "function") {
+      logSyncEvent("local", "shortcuts-updated", {
+        shortcuts: summarizeSyncItems(written, null, function (item) { return !!(item && item.url); })
+      });
+    }
+    return result;
+  });
+}
+
 async function getShortcutLocalLinks() {
   return typeof readLocalLinkMap === "function" ? await readLocalLinkMap("shortcuts") : {};
 }
@@ -58,67 +82,71 @@ async function saveShortcut(opts) {
     throw new Error("This link type isn't supported. Use a web link (http or https).");
   }
 
-  var shortcuts = await getShortcuts();
-  if (!Array.isArray(shortcuts)) shortcuts = [];
-  shortcuts = shortcuts.filter(function (s) { return s && s.url; });
-
   if (opts.id) {
-    var existingShortcut = null;
-    for (var index = 0; index < shortcuts.length; index++) {
-      if (shortcuts[index] && shortcuts[index].id === opts.id) {
-        existingShortcut = shortcuts[index];
-        break;
+    var editedId = await updateShortcuts(function (shortcuts) {
+      dropEmptyShortcuts(shortcuts);
+      var existingShortcut = null;
+      for (var index = 0; index < shortcuts.length; index++) {
+        if (shortcuts[index] && shortcuts[index].id === opts.id) {
+          existingShortcut = shortcuts[index];
+          break;
+        }
       }
-    }
-    if (!existingShortcut) return null;
+      if (!existingShortcut) return false;
 
-    existingShortcut.name = name;
-    existingShortcut.url = url;
-    existingShortcut.updatedAt = Date.now();
+      existingShortcut.name = name;
+      existingShortcut.url = url;
+      existingShortcut.updatedAt = Date.now();
 
-    if (typeof assignSyncPositions === "function") assignSyncPositions(shortcuts);
-    await setShortcuts(shortcuts);
-    if (opts.localUrl !== undefined) await setShortcutLocalLink(existingShortcut.id, localUrl);
-    return { id: existingShortcut.id, created: false, handle: null };
+      if (typeof assignSyncPositions === "function") assignSyncPositions(shortcuts);
+      return existingShortcut.id;
+    });
+    if (!editedId) return null;
+    if (opts.localUrl !== undefined) await setShortcutLocalLink(editedId, localUrl);
+    return { id: editedId, created: false, handle: null };
   }
 
-  var createdShortcut = {
-    id: crypto.randomUUID(),
-    name: name,
-    url: url,
-    orderKey: typeof getNextSyncOrderKey === "function" ? getNextSyncOrderKey(shortcuts) : undefined,
-    position: shortcuts.length,
-    updatedAt: Date.now()
-  };
-  shortcuts.push({
-    id: createdShortcut.id,
-    name: createdShortcut.name,
-    url: createdShortcut.url,
-    position: createdShortcut.position,
-    updatedAt: createdShortcut.updatedAt
-  });
-  if (typeof assignSyncPositions === "function") assignSyncPositions(shortcuts);
+  var id = crypto.randomUUID();
+  await updateShortcuts(function (shortcuts) {
+    dropEmptyShortcuts(shortcuts);
+    var createdShortcut = {
+      id: id,
+      name: name,
+      url: url,
+      orderKey: typeof getNextSyncOrderKey === "function" ? getNextSyncOrderKey(shortcuts) : undefined,
+      position: shortcuts.length,
+      updatedAt: Date.now()
+    };
+    shortcuts.push({
+      id: createdShortcut.id,
+      name: createdShortcut.name,
+      url: createdShortcut.url,
+      position: createdShortcut.position,
+      updatedAt: createdShortcut.updatedAt
+    });
+    if (typeof assignSyncPositions === "function") assignSyncPositions(shortcuts);
+  }, { localOnly: true });
+  if (localUrl) await setShortcutLocalLink(id, localUrl);
 
-  await setShortcutsLocalOnly(shortcuts);
-  if (localUrl) await setShortcutLocalLink(createdShortcut.id, localUrl);
-
-  var id = createdShortcut.id;
   var handle = beginDeferredSyncChange({
     keys: ["shortcuts"],
     commitNow: function () {},
     commitLater: function () { return Promise.resolve(); },
     revert: async function () {
-      var current = await getShortcuts();
-      if (!Array.isArray(current)) current = [];
-      var next = current.filter(function (item) { return !(item && item.id === id); });
-      if (typeof assignSyncPositions === "function") assignSyncPositions(next);
-      await setShortcutsLocalOnly(next);
-      // Already deleted elsewhere: it is gone locally, nothing more to write.
-      var deletedElsewhere = isSyncIdTombstoned("shortcuts", id);
-      if (!deletedElsewhere) {
-        if (typeof addDeletedSyncTombstones === "function") addDeletedSyncTombstones("shortcuts", [id], Date.now());
-        queueSyncAfterUndo(["shortcuts"]);
-      }
+      // Removed and tombstoned in one locked step. Already deleted elsewhere: it is gone locally,
+      // nothing more to write.
+      var deletedElsewhere = false;
+      await updateShortcuts(function (current) {
+        var next = current.filter(function (item) { return !(item && item.id === id); });
+        current.splice(0, current.length);
+        Array.prototype.push.apply(current, next);
+        if (typeof assignSyncPositions === "function") assignSyncPositions(current);
+        deletedElsewhere = isSyncIdTombstoned("shortcuts", id);
+        if (!deletedElsewhere) {
+          if (typeof addDeletedSyncTombstones === "function") addDeletedSyncTombstones("shortcuts", [id], Date.now());
+          queueSyncAfterUndo(["shortcuts"]);
+        }
+      }, { localOnly: true });
       await clearShortcutLocalLink(id);
       return !deletedElsewhere;
     }
@@ -126,27 +154,38 @@ async function saveShortcut(opts) {
   return { id: id, created: true, handle: handle };
 }
 
+// Removes the items without a link, in place (a damaged entry is never kept).
+function dropEmptyShortcuts(list) {
+  var kept = list.filter(function (s) { return s && s.url; });
+  if (kept.length !== list.length) {
+    list.splice(0, list.length);
+    Array.prototype.push.apply(list, kept);
+  }
+}
+
 // Removes a shortcut locally only. No tombstone and no dirty flag are written
 // until the handle commits. Resolves to a handle (handle.label is the name), or
 // null when the shortcut does not exist. Undo puts it back at the same place.
 async function softDeleteShortcut(shortcutId) {
   if (!shortcutId) return null;
-  var all = await getShortcuts();
-  if (!Array.isArray(all)) all = [];
 
-  var index = -1;
-  for (var i = 0; i < all.length; i++) {
-    if (all[i] && all[i].id === shortcutId) {
-      index = i;
-      break;
+  var removedInfo = await updateShortcuts(function (all) {
+    var index = -1;
+    for (var i = 0; i < all.length; i++) {
+      if (all[i] && all[i].id === shortcutId) {
+        index = i;
+        break;
+      }
     }
-  }
-  if (index === -1) return null;
+    if (index === -1) return false;
+    var removed = all.splice(index, 1)[0];
+    if (typeof assignSyncPositions === "function") assignSyncPositions(all);
+    return { index: index, snapshot: cloneShortcutStoreValue(removed) };
+  }, { localOnly: true });
+  if (!removedInfo) return null;
 
-  var removed = all.splice(index, 1)[0];
-  var snapshot = cloneShortcutStoreValue(removed);
-  if (typeof assignSyncPositions === "function") assignSyncPositions(all);
-  await setShortcutsLocalOnly(all);
+  var index = removedInfo.index;
+  var snapshot = removedInfo.snapshot;
 
   var handle = beginDeferredSyncChange({
     keys: ["shortcuts"],
@@ -155,32 +194,34 @@ async function softDeleteShortcut(shortcutId) {
     },
     commitLater: async function () {
       // A merge may have brought it back before the tombstone existed.
-      var current = await getShortcuts();
-      if (Array.isArray(current)) {
+      await updateShortcuts(function (current) {
         var next = current.filter(function (item) { return !(item && item.id === shortcutId); });
-        if (next.length !== current.length) {
-          if (typeof assignSyncPositions === "function") assignSyncPositions(next);
-          await setShortcutsLocalOnly(next);
-        }
-      }
+        if (next.length === current.length) return false;
+        current.splice(0, current.length);
+        Array.prototype.push.apply(current, next);
+        if (typeof assignSyncPositions === "function") assignSyncPositions(current);
+      }, { localOnly: true });
       await clearShortcutLocalLink(shortcutId);
     },
     revert: async function () {
-      var current = await getShortcuts();
-      if (!Array.isArray(current)) current = [];
-      // Deleted on another page meanwhile: do not bring it back.
-      if (isSyncIdTombstoned("shortcuts", shortcutId)) return false;
-      // A pull brought it back already: keep the current one.
-      for (var c = 0; c < current.length; c++) {
-        if (current[c] && current[c].id === shortcutId) return true;
-      }
-      var restored = cloneShortcutStoreValue(snapshot);
-      restored.updatedAt = Date.now();
-      current.splice(Math.min(index, current.length), 0, restored);
-      if (typeof assignSyncPositions === "function") assignSyncPositions(current);
-      await setShortcutsLocalOnly(current);
-      queueSyncAfterUndo(["shortcuts"]);
-      return true;
+      var answer = true;
+      await updateShortcuts(function (current) {
+        // Deleted on another page meanwhile: do not bring it back.
+        if (isSyncIdTombstoned("shortcuts", shortcutId)) {
+          answer = false;
+          return false;
+        }
+        // A pull brought it back already: keep the current one.
+        for (var c = 0; c < current.length; c++) {
+          if (current[c] && current[c].id === shortcutId) return false;
+        }
+        var restored = cloneShortcutStoreValue(snapshot);
+        restored.updatedAt = Date.now();
+        current.splice(Math.min(index, current.length), 0, restored);
+        if (typeof assignSyncPositions === "function") assignSyncPositions(current);
+        queueSyncAfterUndo(["shortcuts"]);
+      }, { localOnly: true });
+      return answer;
     }
   });
   handle.label = snapshot.name;

@@ -1165,17 +1165,15 @@ function createBookmarkBrowser(container, opts) {
   async function reorder(type, from, to, mode) {
     var parent = state.folderId;
     if (type === 'folder') {
-      var folders = await getFolders();
-      if (!Array.isArray(folders)) return;
-      reorderScopedItems(folders, 'parentId', parent, from, to, mode);
-      normalizeScopedItems(folders, 'parentId', parent);
-      await setFolders(folders);
+      await updateFolders(function (folders) {
+        reorderScopedItems(folders, 'parentId', parent, from, to, mode);
+        normalizeScopedItems(folders, 'parentId', parent);
+      });
     } else {
-      var all = await getBookmarks();
-      if (!Array.isArray(all)) return;
-      reorderScopedItems(all, 'folderId', parent, from, to, mode);
-      normalizeScopedItems(all, 'folderId', parent);
-      await setBookmarks(all);
+      await updateBookmarks(function (all) {
+        reorderScopedItems(all, 'folderId', parent, from, to, mode);
+        normalizeScopedItems(all, 'folderId', parent);
+      });
     }
     bvAfterChange();
     renderList({ keepScroll: true });
