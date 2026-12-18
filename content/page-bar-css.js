@@ -44,9 +44,8 @@ var PAGE_BAR_CSS = `
   --pb-skel-hi: rgba(255, 255, 255, .22);
   --pb-q-bg: rgba(255, 255, 255, .12);
   --pb-q-bd: rgba(255, 255, 255, .16);
-  --pb-bar-shadow: 0 1px 2px rgba(0,0,0,.2), 0 8px 18px -10px rgba(0,0,0,.4);
-  --pb-bar-edge: rgba(255, 255, 255, .14);
   --pb-float-shadow: 0 2px 4px rgba(0,0,0,.22), 0 12px 26px -6px rgba(0,0,0,.5);
+  --pb-pill-shadow: 0 1px 2px rgba(0,0,0,.24), 0 6px 16px -4px rgba(0,0,0,.44);
   --pb-p-bg: #ffffff; --pb-p-fg: #0e1420; --pb-p-hover: #e6ecf4;
   --pb-field: rgba(0, 0, 0, .22);
   --pb-field-bd: rgba(255, 255, 255, .34);
@@ -85,9 +84,8 @@ var PAGE_BAR_CSS = `
   --pb-skel-hi: rgba(15, 23, 42, .14);
   --pb-q-bg: rgba(255, 255, 255, .62);
   --pb-q-bd: rgba(15, 23, 42, .12);
-  --pb-bar-shadow: 0 1px 2px rgba(15,23,42,.08), 0 8px 18px -10px rgba(15,23,42,.24);
-  --pb-bar-edge: rgba(15, 23, 42, .12);
   --pb-float-shadow: 0 2px 4px rgba(15,23,42,.12), 0 12px 26px -6px rgba(15,23,42,.34);
+  --pb-pill-shadow: 0 1px 2px rgba(15,23,42,.10), 0 6px 16px -4px rgba(15,23,42,.28);
   --pb-p-bg: #0e1420; --pb-p-fg: #ffffff; --pb-p-hover: #283347;
   --pb-field: rgba(255, 255, 255, .62);
   --pb-field-bd: rgba(15, 23, 42, .18);
@@ -114,35 +112,36 @@ var PAGE_BAR_CSS = `
 .pb-wrap [tabindex="-1"]:focus:not(:focus-visible) { outline: none; }
 
 /* ===== Bar ===== */
-/* The bar floats over the page (an overlay in the top layer): flush with the top, left and right edges like the new tab bar,
-   with a soft shadow. It is closed until the script opens it: page-bar.js runs the grow and shrink with the Web Animations API,
-   from the corner icon (transform origin at the top right), and sets data-open on .pb-wrap for the open state. Its boxes are
-   not scaled while it is open, so the chips are measured true. */
+/* The bar floats over the page (an overlay in the top layer): a rounded glass card 10px away from the top, left and right
+   edges, with a soft shadow (BAR_GAP, BAR_H and BAR_RADIUS in page-bar.js). It is closed until the script opens it:
+   page-bar.js runs the grow and shrink with the Web Animations API, from the corner icon (transform origin at the top right),
+   and sets data-open on .pb-wrap for the open state. Its boxes are not scaled while it is open, so the chips are measured true. */
 .pb-bar {
-  position: fixed; top: 0; left: 0; right: 0; z-index: 1;
-  display: flex; align-items: center; gap: 2px; height: 48px; padding: 0 6px; border-radius: 0;
-  border-width: 0 0 1px; border-color: var(--pb-bar-edge); box-shadow: var(--pb-float-shadow);
+  position: fixed; top: 10px; left: 10px; right: 10px; z-index: 1;
+  display: flex; align-items: center; gap: 2px; height: 48px; padding: 0 6px; border-radius: 14px;
+  box-shadow: var(--pb-hi), var(--pb-float-shadow);
   transform-origin: 100% 0;
   pointer-events: none; opacity: 0; visibility: hidden;
 }
 .pb-wrap[data-open] .pb-bar { pointer-events: auto; opacity: 1; visibility: visible; }
 
 /* ===== Corner icon =====
-   A small glass tab on the right edge, about 28 by 36. It is the only thing that takes the pointer while the bar is closed:
-   it has pointer events only while it shows. It slides in from the edge and fades. */
+   A small round glass button, 36 by 36, floating 12px from the top and the right edge (ICON_* in page-bar.js). It is the only
+   thing that takes the pointer while the bar is closed: it has pointer events only while it shows. It drifts in from the edge,
+   grows and fades. */
 .pb-trig {
-  position: fixed; top: 8px; right: 0; z-index: 1;
-  display: flex; align-items: center; justify-content: center; width: 28px; height: 36px; margin: 0; padding: 0;
-  border-width: 1px 0 1px 1px; border-radius: 12px 0 0 12px; box-shadow: var(--pb-hi), var(--pb-bar-shadow);
-  cursor: pointer; pointer-events: none; opacity: 0; visibility: hidden; transform: translateX(100%);
+  position: fixed; top: 12px; right: 12px; z-index: 1;
+  display: flex; align-items: center; justify-content: center; width: 36px; height: 36px; margin: 0; padding: 0;
+  border-radius: 50%; box-shadow: var(--pb-hi), var(--pb-pill-shadow);
+  cursor: pointer; pointer-events: none; opacity: 0; visibility: hidden; transform: translateX(10px) scale(.6);
   transition: transform .16s var(--pb-ease), opacity .16s ease-out, visibility 0s linear .16s, box-shadow .12s;
 }
 .pb-wrap[data-icon] .pb-trig {
   pointer-events: auto; opacity: 1; visibility: visible; transform: none;
   transition: transform .16s var(--pb-ease), opacity .16s ease-out, visibility 0s, box-shadow .12s;
 }
-.pb-wrap[data-icon] .pb-trig:hover { box-shadow: var(--pb-hi), inset 0 0 0 999px var(--pb-hover), var(--pb-bar-shadow); }
-.pb-wrap[data-icon] .pb-trig:active { box-shadow: var(--pb-hi), inset 0 0 0 999px var(--pb-press), var(--pb-bar-shadow); }
+.pb-wrap[data-icon] .pb-trig:hover { box-shadow: var(--pb-hi), inset 0 0 0 999px var(--pb-hover), var(--pb-pill-shadow); }
+.pb-wrap[data-icon] .pb-trig:active { box-shadow: var(--pb-hi), inset 0 0 0 999px var(--pb-press), var(--pb-pill-shadow); }
 .pb-trig svg { pointer-events: none; }
 
 .pb-items {
@@ -233,7 +232,7 @@ var PAGE_BAR_CSS = `
   position: fixed; top: 0; left: 0; z-index: 2; margin: 0;
   display: flex; flex-direction: column; overflow: hidden;
   width: min(280px, calc(var(--pb-vw) - 16px)); padding: 6px; border-radius: 16px;
-  max-height: min(560px, calc(var(--pb-vh) - 68px));
+  max-height: min(560px, calc(var(--pb-vh) - 78px));
   pointer-events: auto; font: 400 14px/20px var(--pb-font);
   animation: pb-pop .18s var(--pb-ease);
 }
@@ -269,7 +268,7 @@ var PAGE_BAR_CSS = `
 .pb-menu-empty { margin: 0; padding: 20px 12px 24px; text-align: center; font: 400 14px/20px var(--pb-font); color: var(--pb-t2); }
 
 /* ===== Google accounts popup (mirrors .acv-* in tab/styles/mail.css) ===== */
-.pb-pop { padding: 0; border-radius: 20px; max-height: min(640px, calc(var(--pb-vh) - 68px)); }
+.pb-pop { padding: 0; border-radius: 20px; max-height: min(640px, calc(var(--pb-vh) - 78px)); }
 .pb-acc { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; width: 100%; color: var(--pb-t1); }
 .pb-acc-head { flex: none; display: flex; align-items: flex-start; gap: 12px; padding: 16px 16px 12px; }
 .pb-acc-titles { flex: 1 1 auto; min-width: 0; }

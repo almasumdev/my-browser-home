@@ -7,10 +7,11 @@
  * The bar lives in a closed shadow root on a popover host (a plain <div>, not a custom element: a page
  * can define a custom element name first and read its shadow root through attachInternals()). It is an overlay in the
  * top layer: nothing of the page is ever moved or restyled (no margin, no scroll padding, no inline style on a page
- * element, no observer on the page's elements). It is hidden by default. A small glass icon slides in at the right edge
- * when the pointer rests in the top right corner of the page; a click on it opens the full bar, which grows out of the
- * icon. Alt+Shift+M opens and closes it from the keyboard. It never reads chrome.storage and never sees a bookmark url or
- * host: the service worker sends ids, names and icons, and opens a bookmark from its id.
+ * element, no observer on the page's elements). It is hidden by default. A small round glass icon floats in near the top
+ * right corner when the pointer rests there; a click on it opens the full bar, a glass card that floats a little away from
+ * the window edges and grows out of the icon. Alt+Shift+M opens and closes it from the keyboard. It never reads
+ * chrome.storage and never sees a bookmark url or host: the service worker sends ids, names and icons, and opens a bookmark
+ * from its id.
  * The Google accounts popup is the one place account names and emails arrive (only when it opens, never
  * in Incognito). They are drawn as generated content like bookmark names, and a service is opened by
  * sending its key and the account's position, never a url.
@@ -47,8 +48,9 @@
     ["-webkit-user-modify", "read-only"]
   ];
 
-  var INSET = 0;              // the bar is flush with the top, like the new tab bar
+  var BAR_GAP = 10;           // the open bar floats this far from the top, left and right edges (.pb-bar in page-bar-css.js)
   var BAR_H = 48;
+  var BAR_RADIUS = 14;
   var ITEMS_PAD = 12;         // horizontal padding of .pb-items (4 + 8)
   var SEP_OUTER = 9;          // .pb-sep: 1px wide with 4px margins
   var CHIP_GAP = 2;
@@ -63,11 +65,12 @@
   var ACC_IMAGE_MAX = 200000;
   var CLICK_SETTLE_MS = 300;  // clicks on the bar are ignored this long after it appeared
   var SAVE_KEEP_MS = 4000;    // a page change this soon after a created bookmark does not close its bubble
-  var ZONE_X = 28;            // the corner zone: this close to the right edge ...
+  var ZONE_X = 64;            // the corner zone: this close to the right edge (the icon and some room around it) ...
   var ZONE_Y = 120;           // ... and in the top this much of the window
-  var ICON_W = 28;            // the corner icon
+  var ICON_W = 36;            // the corner icon: a round glass button (.pb-trig in page-bar-css.js)
   var ICON_H = 36;
-  var ICON_TOP = 8;
+  var ICON_TOP = 12;          // it floats this far from the top ...
+  var ICON_RIGHT = 12;        // ... and from the right edge
   var DWELL_MS = 120;         // the pointer rests in the zone this long before the icon shows
   var FAST_PX_MS = 1.2;       // a pointer faster than this (px per ms) is passing through, not resting
   var ICON_HIDE_MS = 800;     // the icon goes this long after the pointer left the zone
@@ -401,8 +404,8 @@
   function pickTheme(atIcon) {
     var dark = null;
     try {
-      var x = atIcon ? Math.round(viewportWidth() - (ICON_W / 2) * ez) : Math.round(viewportWidth() / 2);
-      var y = Math.round((atIcon ? ICON_TOP + ICON_H / 2 : INSET + BAR_H / 2) * ez);
+      var x = atIcon ? Math.round(viewportWidth() - (ICON_RIGHT + ICON_W / 2) * ez) : Math.round(viewportWidth() / 2);
+      var y = Math.round((atIcon ? ICON_TOP + ICON_H / 2 : BAR_GAP + BAR_H / 2) * ez);
       var stack = document.elementsFromPoint(x, y);
       var start = null;
       for (var i = 0; i < stack.length; i++) {
@@ -692,7 +695,8 @@
     bar.appendChild(closeBtn);
     wrap.appendChild(bar);
 
-    // The corner icon: a small glass tab on the right edge. It is the only thing that takes the pointer while the bar is closed.
+    // The corner icon: a small round glass button that floats near the top right corner. It is the only thing that takes the
+    // pointer while the bar is closed.
     trig = pbEl("button", "pb-trig pb-glass");
     trig.type = "button";
     trig.tabIndex = -1;
@@ -1163,7 +1167,7 @@
     if (zoneTimer) { clearTimeout(zoneTimer); zoneTimer = 0; }
   }
 
-  // The zone is about 28px from the right edge and the top 120px of the window, in the bar's own pixels (page zoom compensated).
+  // The zone is about 64px from the right edge and the top 120px of the window, in the bar's own pixels (page zoom compensated).
   // The common case (the pointer is elsewhere) costs two comparisons and no layout read.
   function inCorner(x, y) {
     if (y < 0 || y > ZONE_Y * ez) return false;
@@ -1226,12 +1230,12 @@
     }
   }
 
-  // The icon's own place is looked at too: if a site's control touches the edge strip the icon would cover (a button flush with the
-  // right edge), the icon stays away, and the shortcut still opens the bar.
+  // The icon's own place is looked at too: if a site's control sits where the icon would cover it (a button in the top right
+  // corner), the icon stays away, and the shortcut still opens the bar.
   function iconCoversControl() {
     var w = viewportWidth();
-    var xs = [w - 4 * ez, w - 12 * ez];
-    var ys = [(ICON_TOP + 3) * ez, (ICON_TOP + ICON_H / 2) * ez, (ICON_TOP + ICON_H - 3) * ez];
+    var xs = [w - (ICON_RIGHT + 5) * ez, w - (ICON_RIGHT + ICON_W / 2) * ez, w - (ICON_RIGHT + ICON_W - 5) * ez];
+    var ys = [(ICON_TOP + 5) * ez, (ICON_TOP + ICON_H / 2) * ez, (ICON_TOP + ICON_H - 5) * ez];
     for (var i = 0; i < xs.length; i++) {
       for (var j = 0; j < ys.length; j++) {
         if (overInteractive(xs[i], ys[j])) return true;
@@ -1303,18 +1307,32 @@
     if (anim) { try { anim.cancel(); } catch (e) {} }
   }
 
-  // The bar grows out of the icon: a small box at the top right, scaled up from that corner, with opacity and a blur that
-  // clears. With reduced motion it is a plain fade.
+  // The bar grows out of the icon: it starts as the round icon in its place, scaled up from the bar's top right corner, with
+  // opacity and a blur that clears. The corner radius is worked out per step against the scale, so the shape goes from the
+  // round icon to the rounded card without stretched corners. With reduced motion it is a plain fade.
+  var BAR_STEPS = 6;
   function barFrames() {
     if (reducedMotion()) return [{ opacity: 0 }, { opacity: 1 }];
-    var w = Math.max(1, viewportWidth());
-    var sx = Math.max(0.02, Math.min(0.5, (ICON_W * ez) / w));
-    var sy = ICON_H / BAR_H;
-    return [
-      { transform: "translateY(" + ICON_TOP + "px) scale(" + sx + ", " + sy + ")", opacity: 0, filter: "blur(8px)", offset: 0 },
-      { opacity: 1, offset: 0.5 },
-      { transform: "none", opacity: 1, filter: "none", offset: 1 }
-    ];
+    var w = Math.max(1, viewportWidth() / ez - 2 * BAR_GAP);   // the bar's width, in its own units
+    var sx0 = Math.max(0.02, Math.min(0.5, ICON_W / w));
+    var sy0 = ICON_H / BAR_H;
+    var tx0 = BAR_GAP - ICON_RIGHT;   // from the bar's top right corner to the icon's
+    var ty0 = ICON_TOP - BAR_GAP;
+    var frames = [];
+    for (var i = 0; i <= BAR_STEPS; i++) {
+      var k = i / BAR_STEPS;
+      var sx = sx0 + (1 - sx0) * k;
+      var sy = sy0 + (1 - sy0) * k;
+      var r = ICON_H / 2 + (BAR_RADIUS - ICON_H / 2) * k;   // the corner radius as it is seen
+      frames.push({
+        transform: i === BAR_STEPS ? "none" : "translate(" + tx0 * (1 - k) + "px, " + ty0 * (1 - k) + "px) scale(" + sx + ", " + sy + ")",
+        borderRadius: i === BAR_STEPS ? BAR_RADIUS + "px" : Math.round((r / sx) * 100) / 100 + "px / " + Math.round((r / sy) * 100) / 100 + "px",
+        opacity: Math.min(1, k * 2),
+        filter: i === BAR_STEPS ? "none" : "blur(" + Math.round(8 * (1 - k) * 100) / 100 + "px)",
+        offset: k
+      });
+    }
+    return frames;
   }
 
   // The chips come in one after the other, the ones near the corner first.
