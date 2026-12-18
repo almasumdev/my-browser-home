@@ -489,7 +489,18 @@ function orderIds(items, scopeField, scope) {
     ];
     prune.context.markSyncDirty('bookmarks');
     await prune.context.fbSaveAll();
-    assert('a tombstone older than the TTL stays pruned', prune.tombstones('bookmarks').stale === undefined);
+    assert('a tombstone older than the TTL that no remote write confirmed is kept', prune.tombstones('bookmarks').stale === 1);
+
+    const confirmed = createContext();
+    confirmed.localStorageData._syncDeletedState = JSON.stringify({ shortcuts: {}, bookmarks: { stale: 1 }, bookmarkFolders: {} });
+    confirmed.chromeLocal.bookmarks = [bookmark('local', 'Local', null, 1024)];
+    confirmed.remoteCollections.bookmarks = [
+        { id: 'stale', deletedAt: 1, rev: 1 },
+        { id: 'remote', name: 'Remote', url: 'https://remote.test/', folderId: null, orderKey: '2048', updatedAt: 1000, rev: 1000, deletedAt: null }
+    ];
+    confirmed.context.markSyncDirty('bookmarks');
+    await confirmed.context.fbSaveAll();
+    assert('a tombstone older than the TTL that the remote has is pruned', confirmed.tombstones('bookmarks').stale === undefined);
 
     // --- Dirty flags are cleared only up to the time the sync started ---
     const stamp = createContext();

@@ -57,7 +57,7 @@ async function initSync() {
 // The AI tools (ai-rails-store.js) sync only on pages that load that file. Elsewhere they are left alone.
 function syncAiRailsLoaded() {
     return typeof aiRailsToSyncItems === "function" && typeof aiRailsFromSyncItems === "function" &&
-        typeof sanitizeAiRails === "function";
+        typeof sanitizeAiRailsAll === "function";
 }
 
 // Merges the AI tools like any other collection, on flat items with a side. Items that lost to another one
@@ -66,17 +66,32 @@ function buildAiRailsMergeState(localValue, remoteDocs, localDeleted) {
     if (!syncAiRailsLoaded()) {
         return { loaded: false, local: null, merged: null, state: { remoteItems: [], mergedItems: [], mergedDeleted: localDeleted || {} } };
     }
-    var local = sanitizeAiRails(localValue);
+    // The whole list, never cut to six: the limit is for adding and for showing, not for sync (a cut here
+    // would delete an item on one computer while sync says it succeeded).
+    var local = sanitizeAiRailsAll(localValue);
     var state = mergeRemoteSyncCollection("aiRails", aiRailsToSyncItems(local), remoteDocs || [], localDeleted || {});
     var back = aiRailsFromSyncItems(state.mergedItems);
     if (back.dropped.length) {
         var now = Date.now();
         for (var i = 0; i < back.dropped.length; i++) {
-            if (state.mergedDeleted[back.dropped[i]] === undefined) state.mergedDeleted[back.dropped[i]] = now;
+            if (!Object.prototype.hasOwnProperty.call(state.mergedDeleted, back.dropped[i])) state.mergedDeleted[back.dropped[i]] = now;
         }
     }
     state.mergedItems = aiRailsToSyncItems(back.rails);
     return { loaded: true, local: local, merged: back.rails, state: state };
+}
+
+function localSyncRevision(shortcuts, bookmarks, folders, bg, aiRailsRaw) {
+    return JSON.stringify([shortcuts, bookmarks, folders, bg === undefined ? null : bg, aiRailsRaw === undefined ? null : aiRailsRaw]);
+}
+
+async function readLocalSyncRevision(withAiRails) {
+    var shortcuts = (await syncGet("shortcuts")) || [];
+    var bookmarks = (await syncGet("bookmarks")) || [];
+    var folders = (await syncGet("bookmarkFolders")) || [];
+    var bg = await syncGet("customBg");
+    var aiRailsRaw = withAiRails ? await syncGet("aiRails") : null;
+    return localSyncRevision(shortcuts, bookmarks, folders, bg, aiRailsRaw);
 }
 
 async function buildSyncMergeState(remoteSnapshot, source) {
@@ -91,6 +106,9 @@ async function buildSyncMergeState(remoteSnapshot, source) {
     if (localBg === undefined) localBg = null;
     var localAiRailsRaw = syncAiRailsLoaded() ? await syncGet("aiRails") : null;
     var localDeletedState = getDeletedSyncTombstoneState();
+    // What was read, as text, before the merge changes any of it (the merge fixes up items in place).
+    // applyMergedSyncState compares it with storage again just before it writes.
+    var localRevision = localSyncRevision(localShortcuts, localBookmarks, localFolders, localBg, localAiRailsRaw);
 
     var shortcutState = mergeRemoteSyncCollection("shortcuts", localShortcuts, remoteSnapshot.shortcuts || [], localDeletedState.shortcuts || {});
     var bookmarkState = mergeRemoteSyncCollection("bookmarks", localBookmarks, remoteSnapshot.bookmarks || [], localDeletedState.bookmarks || {});
@@ -121,6 +139,7 @@ async function buildSyncMergeState(remoteSnapshot, source) {
     });
 
     return {
+        localRevision: localRevision,
         localShortcuts: localShortcuts,
         localBookmarks: localBookmarks,
         localFolders: localFolders,
@@ -152,7 +171,6 @@ function unionTombstonesAddedSinceSnapshot(snapshotState, mergedState, currentSt
     for (var i = 0; i < SYNC_COLLECTION_KEYS.length; i++) {
         var collectionKey = SYNC_COLLECTION_KEYS[i];
         for (var id in current[collectionKey]) {
-            if (!current[collectionKey].hasOwnProperty(id)) continue;
             var stamp = current[collectionKey][id];
             var isNew = snapshot[collectionKey][id] === undefined || stamp > snapshot[collectionKey][id];
             if (isNew && (result[collectionKey][id] === undefined || stamp > result[collectionKey][id])) {
@@ -209,6 +227,16 @@ async function applyMergedSyncState(mergeState, source) {
         };
     }
 
+    // Something was saved after this merge read its snapshot (a quick edit in the panel or another tab).
+    // Writing the merge now would put the old value back over it, so write nothing and let the caller merge again.
+    if (typeof mergeState.localRevision === "string") {
+        var currentRevision = await readLocalSyncRevision(mergeState.aiRailsLoaded);
+        if (currentRevision !== mergeState.localRevision) {
+            logSyncEvent(source, "stale", { reason: "local-changed-during-merge" });
+            return { changed: false, stale: true, summary: mergedSummary, uiRefresh: uiRefresh };
+        }
+    }
+
     var mergedWrite = {
         shortcuts: mergeState.mergedShortcuts,
         bookmarks: mergeState.mergedBookmarks,
@@ -247,18 +275,43 @@ function syncClearableDirtyKeys(mergeState) {
     return keys;
 }
 
+// Merges the remote snapshot into local storage. When local data was saved while the merge ran, the merge is
+// done again on the new local data (a few tries) instead of overwriting it. Resolves to null when the signed-in
+// account changed meanwhile: nothing is written then.
+var SYNC_MERGE_ATTEMPTS = 3;
+
+async function mergeAndApplyRemoteSnapshot(remoteSnapshot, source, uid) {
+    for (var attempt = 0; attempt < SYNC_MERGE_ATTEMPTS; attempt++) {
+        if (getSyncId() !== uid) return null;
+        var mergeState = await buildSyncMergeState(remoteSnapshot, source);
+        if (getSyncId() !== uid) return null;
+        var applied = await applyMergedSyncState(mergeState, source);
+        if (!applied.stale) return { mergeState: mergeState, applied: applied };
+    }
+    throw new Error("Your data kept changing while syncing. It will try again.");
+}
+
 async function fbSaveAll() {
-    if (!getSyncId()) return;
+    var uid = getSyncId();
+    if (!uid) return;
     if (typeof commitAllDeferredSyncChanges === "function") commitAllDeferredSyncChanges();
     var dirtySnapshotAt = Date.now();
+    var iconBefore = "";
+    try { iconBefore = localStorage.getItem("_syncState") || ""; } catch (e) {}
     setSyncIcon("syncing");
     try {
-        syncId = getSyncId();
+        syncId = uid;
         docPath = getLegacySyncDocPath(syncId);
 
         var remoteSnapshot = await loadRemoteSyncSnapshot(syncId);
-        var mergeState = await buildSyncMergeState(remoteSnapshot, "push");
-        var applied = await applyMergedSyncState(mergeState, "push");
+        var merged = await mergeAndApplyRemoteSnapshot(remoteSnapshot, "push", uid);
+        // Signed out, or another account, while this ran (in another tab): nothing is uploaded.
+        if (!merged || getSyncId() !== uid) {
+            if (iconBefore) setSyncIcon(iconBefore);
+            return;
+        }
+        var mergeState = merged.mergeState;
+        var applied = merged.applied;
         var shortcutWrites = getCollectionRemoteWrites("shortcuts", mergeState.mergedShortcuts, mergeState.shortcutState.mergedDeleted, remoteSnapshot.shortcuts || []);
         var bookmarkWrites = getCollectionRemoteWrites("bookmarks", mergeState.mergedBookmarks, mergeState.bookmarkState.mergedDeleted, remoteSnapshot.bookmarks || []);
         var folderWrites = getCollectionRemoteWrites("bookmarkFolders", mergeState.mergedFolders, mergeState.folderState.mergedDeleted, remoteSnapshot.bookmarkFolders || []);
@@ -278,7 +331,7 @@ async function fbSaveAll() {
         };
 
         for (var collectionKey in collectionWrites) {
-            if (!collectionWrites.hasOwnProperty(collectionKey)) continue;
+            if (!Object.prototype.hasOwnProperty.call(collectionWrites, collectionKey)) continue;
             var collectionWrite = collectionWrites[collectionKey];
             for (var i = 0; i < collectionWrite.upserts.length; i++) {
                 writeOps.push(fbSet(getSyncItemDocPath(syncId, collectionKey, collectionWrite.upserts[i].id), collectionWrite.upserts[i]));
@@ -333,8 +386,9 @@ async function fbSaveAll() {
 }
 
 async function fbLoadAll() {
-    if (!getSyncId()) return;
-    syncId = getSyncId();
+    var uid = getSyncId();
+    if (!uid) return;
+    syncId = uid;
     docPath = getLegacySyncDocPath(syncId);
     if (hasDirtySyncState()) {
         logSyncEvent("pull", "skip", { reason: "local-dirty" });
@@ -343,8 +397,9 @@ async function fbLoadAll() {
     var dirtySnapshotAt = Date.now();
     try {
         var remoteSnapshot = await loadRemoteSyncSnapshot(syncId);
-        var mergeState = await buildSyncMergeState(remoteSnapshot, "pull");
-        await applyMergedSyncState(mergeState, "pull");
+        var merged = await mergeAndApplyRemoteSnapshot(remoteSnapshot, "pull", uid);
+        if (!merged) return;
+        var mergeState = merged.mergeState;
         clearSyncDirty(syncClearableDirtyKeys(mergeState), dirtySnapshotAt);
         setSyncIcon("synced");
     } catch (e) {
@@ -465,7 +520,10 @@ async function pullFromRemote() {
 // rerender. Debounced so a burst of writes triggers one render.
 var _onChangedTimer = null;
 var _pendingOnChangedRefresh = createSyncUiRefreshDetail();
-var _SYNCED_KEYS = ["shortcuts", "bookmarks", "bookmarkFolders", "customBg"];
+// aiRails is here so the pending-write note that storage.js keeps for every write is used up by the change
+// event. The refresh it may cause ("syncdataloaded" with the key aiRails) is ignored by the bookmark,
+// shortcut and theme listeners, which look for their own keys; the AI tools redraw from storage.onChanged.
+var _SYNCED_KEYS = ["shortcuts", "bookmarks", "bookmarkFolders", "customBg", "aiRails"];
 if (chrome && chrome.storage && chrome.storage.onChanged) {
     chrome.storage.onChanged.addListener(function (changes, areaName) {
         if (areaName !== "local") return;

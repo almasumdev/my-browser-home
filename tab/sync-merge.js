@@ -1,13 +1,23 @@
+// Plain-object lookups must not see inherited properties: an id like "constructor" or "hasOwnProperty" is
+// just an id. Maps built here have no prototype, and every other lookup goes through syncHasOwn.
+function syncHasOwn(obj, key) {
+    return obj !== null && obj !== undefined && Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+function newSyncMap() {
+    return Object.create(null);
+}
+
 function getMergedDeleteMap(localDeleted, remoteDeleted) {
-    var tombstones = {};
+    var tombstones = newSyncMap();
     if (localDeleted) {
         for (var k in localDeleted) {
-            if (localDeleted.hasOwnProperty(k)) tombstones[k] = localDeleted[k];
+            if (syncHasOwn(localDeleted, k)) tombstones[k] = localDeleted[k];
         }
     }
     if (remoteDeleted) {
         for (var key in remoteDeleted) {
-            if (remoteDeleted.hasOwnProperty(key)) {
+            if (syncHasOwn(remoteDeleted, key)) {
                 if (!tombstones[key] || remoteDeleted[key] > tombstones[key]) {
                     tombstones[key] = remoteDeleted[key];
                 }
@@ -22,7 +32,7 @@ function mergeLatestItems(local, remote, tombstones, isValidItem) {
     if (!Array.isArray(remote)) remote = [];
     if (typeof isValidItem !== "function") isValidItem = isUrlSyncItem;
 
-    var byId = {};
+    var byId = newSyncMap();
     for (var i = 0; i < local.length; i++) {
         var localItem = ensureSyncItem(local[i], i);
         if (!localItem || !isValidItem(localItem)) continue;
@@ -42,7 +52,7 @@ function mergeLatestItems(local, remote, tombstones, isValidItem) {
 
     var merged = [];
     for (var id in byId) {
-        if (byId.hasOwnProperty(id)) merged.push(byId[id]);
+        merged.push(byId[id]);
     }
     return merged;
 }
@@ -108,26 +118,29 @@ function mergeScopedItems(local, remote, localDeleted, remoteDeleted, isValidIte
     return normalizeScopedPositions(mergeLatestItems(local, remote, tombstones, isValidItem), scopeKeyFn, isValidItem);
 }
 
-// Get merged tombstones (local + remote, keep latest, prune old)
+// Get merged tombstones (local + remote, keep latest, prune old).
+// A local tombstone that no successful remote write has confirmed yet (the remote has no tombstone for it,
+// or an older one) never expires, however old: an offline delete must still win when the computer is back
+// online. Only a confirmed one is pruned after the age limit.
 var TOMBSTONE_TTL = 7 * 24 * 60 * 60 * 1000; // 7 days
 
 // NOTE: syncId/docPath are declared once above near ensureSyncItem; the
 // duplicate `var` declarations that used to sit here were removed in 1.3.0.
 
 function getMergedTombstones(localDeleted, remoteDeleted) {
-    var merged = {};
+    var merged = newSyncMap();
     var cutoff = Date.now() - TOMBSTONE_TTL;
     if (localDeleted) {
         for (var k in localDeleted) {
-            if (localDeleted.hasOwnProperty(k) && localDeleted[k] > cutoff) {
-                merged[k] = localDeleted[k];
-            }
+            if (!syncHasOwn(localDeleted, k)) continue;
+            var confirmed = syncHasOwn(remoteDeleted, k) && remoteDeleted[k] >= localDeleted[k];
+            if (localDeleted[k] > cutoff || !confirmed) merged[k] = localDeleted[k];
         }
     }
     if (remoteDeleted) {
-        for (var k in remoteDeleted) {
-            if (remoteDeleted.hasOwnProperty(k) && remoteDeleted[k] > cutoff) {
-                if (!merged[k] || remoteDeleted[k] > merged[k]) merged[k] = remoteDeleted[k];
+        for (var key in remoteDeleted) {
+            if (syncHasOwn(remoteDeleted, key) && remoteDeleted[key] > cutoff) {
+                if (!merged[key] || remoteDeleted[key] > merged[key]) merged[key] = remoteDeleted[key];
             }
         }
     }
@@ -151,7 +164,7 @@ function applyLocalOnlySyncFields(collectionKey, localItems, mergedItems) {
         return mergedItems;
     }
 
-    var localOnlyFieldsById = {};
+    var localOnlyFieldsById = newSyncMap();
     if (Array.isArray(localItems)) {
         for (var i = 0; i < localItems.length; i++) {
             var localItem = localItems[i];
@@ -170,11 +183,11 @@ function applyLocalOnlySyncFields(collectionKey, localItems, mergedItems) {
 
     for (var k = 0; k < mergedItems.length; k++) {
         var mergedItem = mergedItems[k];
-        if (!mergedItem || !mergedItem.id || !localOnlyFieldsById[mergedItem.id]) continue;
+        if (!mergedItem || !mergedItem.id || !syncHasOwn(localOnlyFieldsById, mergedItem.id)) continue;
 
         var localOnly = localOnlyFieldsById[mergedItem.id];
         for (var key in localOnly) {
-            if (!localOnly.hasOwnProperty(key)) continue;
+            if (!syncHasOwn(localOnly, key)) continue;
             mergedItem[key] = localOnly[key];
         }
     }
@@ -218,9 +231,22 @@ function getSyncCollectionConfig(collectionKey) {
 }
 
 // One AI tool on a side of the new tab: a web link and a side.
+// A record that ai-rails-store.js would discard later (a link like "https://", a bad id) must not take part in
+// the merge at all: it could win on updatedAt and erase a good link. So when the store is loaded it decides.
 function isAiRailSyncItem(item) {
-    return !!(item && typeof item.url === "string" && /^https?:\/\//i.test(item.url) &&
-        (item.side === "left" || item.side === "right"));
+    if (!(item && typeof item.url === "string" && /^https?:\/\//i.test(item.url) &&
+        (item.side === "left" || item.side === "right"))) return false;
+    if (typeof sanitizeAiRailItem === "function") return !!sanitizeAiRailItem(item, 0, 1);
+    return true;
+}
+
+// Ids become the last part of a Firestore path (users/{uid}/{collection}/{id}). Anything that could point
+// elsewhere is refused: no slash, no "." or "..", nothing like the reserved __name__ form. The AI tools
+// keep the stricter rule of ai-rails-store.js (letters, digits, "_" and "-").
+function isSafeSyncDocId(collectionKey, id) {
+    if (typeof id !== "string" || id.length === 0 || id.length > 100) return false;
+    if (/^__.*__$/.test(id) || id === "." || id === "..") return false;
+    return collectionKey === "aiRails" ? /^[A-Za-z0-9_-]+$/.test(id) : /^[A-Za-z0-9._-]+$/.test(id);
 }
 
 function getSyncUserRoot(uid) {
@@ -311,7 +337,7 @@ function buildSyncSettingsDocument(customBg, updatedAt) {
 function projectSyncDocLike(source, template) {
     var projected = {};
     for (var key in template) {
-        if (!template.hasOwnProperty(key)) continue;
+        if (!syncHasOwn(template, key)) continue;
         if (source && Object.prototype.hasOwnProperty.call(source, key)) {
             projected[key] = cloneSyncValue(source[key]);
         } else {
@@ -351,7 +377,10 @@ async function fbListCollection(path, retry, pageToken) {
             for (var i = 0; i < payload.documents.length; i++) {
                 var doc = payload.documents[i];
                 var value = doc && doc.fields ? unmap(doc) : {};
-                if (!value.id && doc && doc.name) value.id = String(doc.name).split("/").pop();
+                var pathId = doc && doc.name ? String(doc.name).split("/").pop() : "";
+                // The id inside the document must be the id in its path, or it is not a record of ours.
+                if (value.id && pathId && value.id !== pathId) continue;
+                if (!value.id && pathId) value.id = pathId;
                 documents.push(value);
             }
         }
@@ -446,6 +475,7 @@ function getRemoteVisibleSyncItems(remoteDocs, collectionKey) {
     for (var i = 0; i < remoteDocs.length; i++) {
         var doc = cloneSyncValue(remoteDocs[i]);
         if (!doc || !doc.id || doc.deletedAt) continue;
+        if (!isSafeSyncDocId(collectionKey, doc.id)) continue;
         var normalized = cloneSyncDocForCollection(collectionKey, doc);
         if (!config.isValidItem(normalized)) continue;
         items.push(normalized);
@@ -453,12 +483,14 @@ function getRemoteVisibleSyncItems(remoteDocs, collectionKey) {
     return items;
 }
 
-function getRemoteDeletedSyncItems(remoteDocs) {
-    var deleted = {};
+function getRemoteDeletedSyncItems(remoteDocs, collectionKey) {
+    var deleted = newSyncMap();
     if (!Array.isArray(remoteDocs)) return deleted;
     for (var i = 0; i < remoteDocs.length; i++) {
         var doc = remoteDocs[i];
         if (!doc || !doc.id || !doc.deletedAt) continue;
+        if (!isSafeSyncDocId(collectionKey, doc.id)) continue;
+        if (typeof doc.deletedAt !== "number" || !isFinite(doc.deletedAt)) continue;
         deleted[doc.id] = doc.deletedAt;
     }
     return deleted;
@@ -467,7 +499,7 @@ function getRemoteDeletedSyncItems(remoteDocs) {
 function mergeRemoteSyncCollection(collectionKey, localItems, remoteDocs, localDeleted) {
     var config = getSyncCollectionConfig(collectionKey);
     var remoteItems = getRemoteVisibleSyncItems(remoteDocs, collectionKey);
-    var remoteDeleted = getRemoteDeletedSyncItems(remoteDocs);
+    var remoteDeleted = getRemoteDeletedSyncItems(remoteDocs, collectionKey);
     var mergedItems = config.scopeKeyFn
         ? mergeScopedItems(localItems, remoteItems, localDeleted, remoteDeleted, config.isValidItem, config.scopeKeyFn)
         : mergeFlatItems(localItems, remoteItems, localDeleted, remoteDeleted, config.isValidItem);
@@ -481,7 +513,7 @@ function mergeRemoteSyncCollection(collectionKey, localItems, remoteDocs, localD
 }
 
 function getCollectionRemoteWrites(collectionKey, mergedItems, mergedDeleted, remoteDocs) {
-    var remoteById = {};
+    var remoteById = newSyncMap();
     var writes = {
         upserts: [],
         tombstones: []
@@ -493,17 +525,18 @@ function getCollectionRemoteWrites(collectionKey, mergedItems, mergedDeleted, re
         }
     }
 
-    var mergedById = {};
+    var mergedById = newSyncMap();
     if (Array.isArray(mergedItems)) {
         for (var j = 0; j < mergedItems.length; j++) {
             var activeDoc = buildActiveSyncItemDocument(collectionKey, mergedItems[j]);
+            if (!isSafeSyncDocId(collectionKey, activeDoc.id)) continue;
             mergedById[activeDoc.id] = true;
             if (!syncDocMatches(remoteById[activeDoc.id], activeDoc)) writes.upserts.push(activeDoc);
         }
     }
 
     for (var id in mergedDeleted) {
-        if (!mergedDeleted.hasOwnProperty(id) || mergedById[id]) continue;
+        if (!syncHasOwn(mergedDeleted, id) || mergedById[id] || !isSafeSyncDocId(collectionKey, id)) continue;
         var deletedDoc = buildDeletedSyncItemDocument(id, mergedDeleted[id]);
         if (!syncDocMatches(remoteById[id], deletedDoc)) writes.tombstones.push(deletedDoc);
     }
@@ -587,6 +620,7 @@ async function probeRemoteRevision() {
 
 async function fbSet(path, obj, retry) {
     if (retry === undefined) retry = true;
+    if (typeof assertSyncAccount === "function") assertSyncAccount(path);
     try {
         var r = await fetch(FB_BASE + "/" + path, {
             method: "PATCH",

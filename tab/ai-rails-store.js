@@ -1,7 +1,10 @@
 // AI rails data layer: the AI tools shown as round icons on both sides of the new tab.
 // No DOM access and no UI state in this file.
 //
-// Stored under one key, aiRails: { left: [Item], right: [Item] }, at most AI_RAILS_MAX_PER_SIDE per side.
+// Stored under one key, aiRails: { left: [Item], right: [Item] }. AI_RAILS_MAX_PER_SIDE (6) is a limit for
+// adding an item and for showing items, never for storing or syncing: two computers that each add a sixth
+// item must not lose one. sanitizeAiRails gives the shown part (the first six per side),
+// sanitizeAiRailsAll gives everything and is what every write and the sync merge use.
 //   Item = { id, url, name, orderKey, addedAt, updatedAt }
 // The site's hostname (without "www.") is its identity: one site shows once, on one side.
 // Everything read from storage or from sync goes through sanitizeAiRails first.
@@ -112,8 +115,10 @@ function aiRailsDefaultName(url) {
 
 function aiRailsCleanId(raw) {
   if (typeof raw !== "string") return "";
-  // Used as a Firestore document id: no slash, no dots, nothing that could reach another path.
-  return raw.length > 0 && raw.length <= AI_RAILS_ID_MAX && /^[A-Za-z0-9_-]+$/.test(raw) ? raw : "";
+  // Used as a Firestore document id: no slash, no dots, nothing that could reach another path, and not the
+  // reserved __name__ form (Firestore refuses it).
+  if (raw.length === 0 || raw.length > AI_RAILS_ID_MAX || !/^[A-Za-z0-9_-]+$/.test(raw)) return "";
+  return /^__.*__$/.test(raw) ? "" : raw;
 }
 
 function aiRailsCleanStamp(raw) {
@@ -162,8 +167,8 @@ function aiRailsKeeps(a, b) {
 }
 
 // Cleans a stored or synced value. Returns { rails: {left, right}, dropped: [ids] }. dropped lists the ids
-// that lost to another item for the same site or the same id (sync tombstones them). Items past the
-// per-side limit are left out but not dropped, so they come back once there is room.
+// that lost to another item for the same site or the same id (sync tombstones them). Keeps every item, also
+// past the per-side limit (see the top of the file).
 function sanitizeAiRailsDetailed(value, now) {
   var stamp = typeof now === "number" ? now : Date.now();
   var src = value && typeof value === "object" ? value : {};
@@ -176,13 +181,15 @@ function sanitizeAiRailsDetailed(value, now) {
     }
   });
 
-  var byHost = {};
-  var byId = {};
+  // Maps, not plain objects: a host or id like "constructor" must not find an inherited property.
+  var byHost = new Map();
+  var byId = new Map();
   var dropped = [];
   cands.forEach(function (c) {
     var host = aiRailsHostKey(c.item.url);
-    var prev = (byHost[host] && !byHost[host].lost ? byHost[host] : null) ||
-      (byId[c.item.id] && !byId[c.item.id].lost ? byId[c.item.id] : null);
+    var hostHit = byHost.get(host);
+    var idHit = byId.get(c.item.id);
+    var prev = (hostHit && !hostHit.lost ? hostHit : null) || (idHit && !idHit.lost ? idHit : null);
     if (prev) {
       if (aiRailsKeeps(c.item, prev.item)) {
         prev.lost = true;
@@ -193,8 +200,8 @@ function sanitizeAiRailsDetailed(value, now) {
         return;
       }
     }
-    byHost[host] = c;
-    byId[c.item.id] = c;
+    byHost.set(host, c);
+    byId.set(c.item.id, c);
   });
 
   var rails = aiRailsEmpty();
@@ -203,13 +210,26 @@ function sanitizeAiRailsDetailed(value, now) {
   });
   AI_RAILS_SIDES.forEach(function (side) {
     rails[side].sort(aiRailsCompare);
-    if (rails[side].length > AI_RAILS_MAX_PER_SIDE) rails[side] = rails[side].slice(0, AI_RAILS_MAX_PER_SIDE);
   });
   return { rails: rails, dropped: dropped };
 }
 
-function sanitizeAiRails(value, now) {
+// Everything, in order. What storage and sync work with.
+function sanitizeAiRailsAll(value, now) {
   return sanitizeAiRailsDetailed(value, now).rails;
+}
+
+// The part that is shown: the first AI_RAILS_MAX_PER_SIDE per side. The rest stays stored and syncs on.
+function aiRailsDisplay(rails) {
+  var out = aiRailsEmpty();
+  AI_RAILS_SIDES.forEach(function (side) {
+    out[side] = (rails && Array.isArray(rails[side]) ? rails[side] : []).slice(0, AI_RAILS_MAX_PER_SIDE);
+  });
+  return out;
+}
+
+function sanitizeAiRails(value, now) {
+  return aiRailsDisplay(sanitizeAiRailsAll(value, now));
 }
 
 function aiRailsCount(rails) {
@@ -255,7 +275,7 @@ function aiRailsRenumber(list, now) {
 
 // Flat sync items (one per item, with its side) for the shared merge in sync-merge.js.
 function aiRailsToSyncItems(rails) {
-  var clean = sanitizeAiRails(rails);
+  var clean = sanitizeAiRailsAll(rails);
   var out = [];
   AI_RAILS_SIDES.forEach(function (side) {
     clean[side].forEach(function (item, i) {
@@ -286,7 +306,7 @@ function aiRailsFromSyncItems(items) {
 /* ===== Pure edits (return a new value, throw an Error with a message for the person) ===== */
 
 function aiRailsCloneValue(rails) {
-  return sanitizeAiRails(JSON.parse(JSON.stringify(rails || aiRailsEmpty())));
+  return sanitizeAiRailsAll(JSON.parse(JSON.stringify(rails || aiRailsEmpty())));
 }
 
 // opts: { url, name, side }. Returns { rails, item }.
@@ -362,12 +382,18 @@ function aiRailsWithSwitchedSide(rails, id, now) {
 
 /* ===== Storage ===== */
 
+// What to show: the first six per side.
 async function getAiRails() {
   return sanitizeAiRails(await syncGet(AI_RAILS_KEY));
 }
 
+// Everything that is stored. Every change reads this, so an edit never writes back a cut list.
+async function getAiRailsAll() {
+  return sanitizeAiRailsAll(await syncGet(AI_RAILS_KEY));
+}
+
 async function setAiRails(val) {
-  var clean = sanitizeAiRails(val);
+  var clean = sanitizeAiRailsAll(val);
   var obj = {};
   obj[AI_RAILS_KEY] = clean;
   await syncSet(obj);
@@ -378,7 +404,7 @@ async function setAiRails(val) {
 
 async function setAiRailsLocalOnly(val) {
   var obj = {};
-  obj[AI_RAILS_KEY] = sanitizeAiRails(val);
+  obj[AI_RAILS_KEY] = sanitizeAiRailsAll(val);
   await syncSet(obj);
 }
 
@@ -396,7 +422,7 @@ function addAiRail(opts) {
   return aiRailsQueue(async function () {
     var now = Date.now();
     var id = typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : "";
-    var result = aiRailsWithAdded(await getAiRails(), opts, now, id);
+    var result = aiRailsWithAdded(await getAiRailsAll(), opts, now, id);
     await setAiRails(result.rails);
     return result.item;
   });
@@ -405,7 +431,7 @@ function addAiRail(opts) {
 // Resolves to true, or false when the item was removed meanwhile.
 function updateAiRail(id, changes) {
   return aiRailsQueue(async function () {
-    var next = aiRailsWithEdited(await getAiRails(), id, changes, Date.now());
+    var next = aiRailsWithEdited(await getAiRailsAll(), id, changes, Date.now());
     if (!next) return false;
     await setAiRails(next);
     return true;
@@ -414,7 +440,7 @@ function updateAiRail(id, changes) {
 
 function moveAiRail(id, delta) {
   return aiRailsQueue(async function () {
-    var next = aiRailsWithMoved(await getAiRails(), id, delta, Date.now());
+    var next = aiRailsWithMoved(await getAiRailsAll(), id, delta, Date.now());
     if (!next) return false;
     await setAiRails(next);
     return true;
@@ -423,7 +449,7 @@ function moveAiRail(id, delta) {
 
 function switchAiRailSide(id) {
   return aiRailsQueue(async function () {
-    var next = aiRailsWithSwitchedSide(await getAiRails(), id, Date.now());
+    var next = aiRailsWithSwitchedSide(await getAiRailsAll(), id, Date.now());
     if (!next) return false;
     await setAiRails(next);
     return true;
@@ -434,7 +460,7 @@ function switchAiRailSide(id) {
 // handle commits (after the undo window). Resolves to a handle (handle.label is the name), or null.
 function softDeleteAiRail(id) {
   return aiRailsQueue(async function () {
-    var current = await getAiRails();
+    var current = await getAiRailsAll();
     var found = aiRailsFind(current, id);
     if (!found) return null;
     var side = found.side;
@@ -450,7 +476,7 @@ function softDeleteAiRail(id) {
       },
       commitLater: async function () {
         // A merge may have brought it back before the tombstone existed.
-        var now = await getAiRails();
+        var now = await getAiRailsAll();
         var f = aiRailsFind(now, id);
         if (f) {
           now[f.side].splice(f.index, 1);
@@ -460,7 +486,7 @@ function softDeleteAiRail(id) {
       revert: async function () {
         return aiRailsQueue(async function () {
           if (isSyncIdTombstoned(AI_RAILS_KEY, id)) return false;
-          var now = await getAiRails();
+          var now = await getAiRailsAll();
           if (aiRailsFind(now, id)) return true;
           // The site was added again meanwhile, or the side filled up: it cannot come back.
           if (aiRailsFindHost(now, snapshot.url, null) || now[side].length >= AI_RAILS_MAX_PER_SIDE) return false;

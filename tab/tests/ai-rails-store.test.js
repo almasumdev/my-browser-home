@@ -68,8 +68,11 @@ function aiCount(r) { return r.left.length + r.right.length; }
     const many = [];
     for (let i = 0; i < 9; i++) many.push(item('m' + i, 'https://site' + i + '.example/', { orderKey: String((i + 1) * 1024) }));
     const r = c.sanitizeAiRailsDetailed({ left: many });
-    assert('at most six per side', r.rails.left.length === 6 && r.rails.left[5].id === 'm5');
-    assert('items past six are left out, not tombstoned', r.dropped.length === 0);
+    assert('storage and sync keep every item, also past six', r.rails.left.length === 9 && r.rails.left[8].id === 'm8');
+    assert('nothing past six is tombstoned', r.dropped.length === 0);
+    const shown = c.sanitizeAiRails({ left: many });
+    assert('at most six per side are shown', shown.left.length === 6 && shown.left[5].id === 'm5');
+    assert('the shown ones are the first six in order', c.aiRailsDisplay(r.rails).left.map(function (x) { return x.id; }).join(',') === 'm0,m1,m2,m3,m4,m5');
     let full = c.sanitizeAiRails({ left: many.slice(0, 6) });
     let threw = '';
     try { c.aiRailsWithAdded(full, { url: 'https://new.example', side: 'left' }, 9000, 'n1'); } catch (e) { threw = e.message; }

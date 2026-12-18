@@ -84,10 +84,18 @@ function signOut() {
     if (typeof updateSyncUI === "function") updateSyncUI(null);
 }
 
+// Another extension page signed in, out or switched account: follow it now, not at the next sync.
+if (typeof window !== "undefined" && window && typeof window.addEventListener === "function") {
+    window.addEventListener("storage", function (e) {
+        if (e && e.key !== null && e.key !== "_fbu") return;
+        if (typeof reconcileSyncUser === "function") reconcileSyncUser();
+    });
+}
+
 function map(o) {
     var f = {};
     for (var k in o) {
-        if (o.hasOwnProperty(k)) {
+        if (Object.prototype.hasOwnProperty.call(o, k)) {
             if (Array.isArray(o[k])) f[k] = { arrayValue: { values: o[k].map(m) } };
             else f[k] = m(o[k]);
         }
@@ -141,13 +149,13 @@ function assignScopedSyncPositions(items, scopeField, scopeValues) {
     var scopeSet = null;
     if (scopeValues !== undefined) {
         var list = Array.isArray(scopeValues) ? scopeValues : [scopeValues];
-        scopeSet = {};
+        scopeSet = Object.create(null);
         for (var i = 0; i < list.length; i++) {
             scopeSet[getScopeKey(list[i])] = true;
         }
     }
 
-    var groups = {};
+    var groups = Object.create(null);
     for (var j = 0; j < items.length; j++) {
         var item = items[j];
         if (!item) continue;
@@ -158,7 +166,6 @@ function assignScopedSyncPositions(items, scopeField, scopeValues) {
     }
 
     for (var key in groups) {
-        if (!groups.hasOwnProperty(key)) continue;
         assignSyncPositions(groups[key]);
     }
     return items;
@@ -296,7 +303,7 @@ function cloneSyncUiComparableItem(item, ignoreFavicon) {
 
     var next = {};
     for (var key in item) {
-        if (!item.hasOwnProperty(key)) continue;
+        if (!Object.prototype.hasOwnProperty.call(item, key)) continue;
         if (key === "updatedAt") continue;
         if (ignoreFavicon && key === "favicon") continue;
         next[key] = item[key];
@@ -383,7 +390,7 @@ function buildStorageSyncUiRefreshDetail(changes) {
     var detail = createSyncUiRefreshDetail();
 
     for (var key in changes) {
-        if (!changes.hasOwnProperty(key) || _SYNCED_KEYS.indexOf(key) === -1) continue;
+        if (!Object.prototype.hasOwnProperty.call(changes, key) || _SYNCED_KEYS.indexOf(key) === -1) continue;
 
         var change = changes[key];
         if (!change) continue;

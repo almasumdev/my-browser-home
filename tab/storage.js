@@ -20,10 +20,14 @@ function serializeLocalSyncWriteValue(value) {
 
 function rememberLocalSyncWrite(obj) {
     if (!obj || typeof obj !== "object") return;
-    var expiresAt = Date.now() + LOCAL_SYNC_WRITE_TTL_MS;
+    var now = Date.now();
+    var expiresAt = now + LOCAL_SYNC_WRITE_TTL_MS;
     for (var key in obj) {
-        if (!obj.hasOwnProperty(key) || !isAppSyncDataKey(key)) continue;
-        if (!Array.isArray(pendingLocalSyncWrites[key])) pendingLocalSyncWrites[key] = [];
+        if (!Object.prototype.hasOwnProperty.call(obj, key) || !isAppSyncDataKey(key)) continue;
+        // A write that changes nothing raises no change event, so its note is never used up there. Drop
+        // the expired ones here so the list cannot grow.
+        pendingLocalSyncWrites[key] = (Array.isArray(pendingLocalSyncWrites[key]) ? pendingLocalSyncWrites[key] : [])
+            .filter(function (entry) { return entry && entry.expiresAt >= now; });
         pendingLocalSyncWrites[key].push({
             valueHash: serializeLocalSyncWriteValue(obj[key]),
             expiresAt: expiresAt
@@ -92,7 +96,7 @@ function syncSet(obj) {
         chrome.storage.local.set(obj, function () {
             if (chrome.runtime.lastError) console.warn("storage.local.set failed:", chrome.runtime.lastError.message);
             for (var k in obj) {
-                if (obj.hasOwnProperty(k)) {
+                if (Object.prototype.hasOwnProperty.call(obj, k)) {
                     try { localStorage.setItem(k, JSON.stringify(obj[k])); } catch (e) {}
                 }
             }

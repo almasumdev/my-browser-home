@@ -43,12 +43,14 @@ function setPersistedSyncDirtyMap(map) {
     localStorage.setItem(SYNC_DIRTY_STORAGE_KEY, JSON.stringify(map || {}));
 }
 
+// The maps have no prototype, so a lookup by id ("constructor", "hasOwnProperty") never finds an inherited
+// property: map[id] !== undefined means the id really is a tombstone.
 function createEmptySyncTombstoneState() {
     return {
-        shortcuts: {},
-        bookmarks: {},
-        bookmarkFolders: {},
-        aiRails: {}
+        shortcuts: Object.create(null),
+        bookmarks: Object.create(null),
+        bookmarkFolders: Object.create(null),
+        aiRails: Object.create(null)
     };
 }
 
@@ -60,7 +62,7 @@ function normalizeSyncTombstoneState(state) {
         var source = state[collectionKey];
         if (!source || typeof source !== "object") continue;
         for (var key in source) {
-            if (!source.hasOwnProperty(key)) continue;
+            if (!Object.prototype.hasOwnProperty.call(source, key)) continue;
             normalized[collectionKey][key] = source[key];
         }
     }
@@ -78,12 +80,12 @@ function getDeletedSyncTombstoneState() {
     try {
         var legacyParsed = JSON.parse(localStorage.getItem("_deleted") || "{}");
         if (legacyParsed && typeof legacyParsed === "object") {
-            return {
-                shortcuts: cloneSyncValue(legacyParsed),
-                bookmarks: cloneSyncValue(legacyParsed),
-                bookmarkFolders: cloneSyncValue(legacyParsed),
+            return normalizeSyncTombstoneState({
+                shortcuts: legacyParsed,
+                bookmarks: legacyParsed,
+                bookmarkFolders: legacyParsed,
                 aiRails: {}
-            };
+            });
         }
     } catch (e) {
         return createEmptySyncTombstoneState();
@@ -127,14 +129,14 @@ function getDirtySyncKeys() {
     var keys = [];
     var seen = {};
     for (var key in syncDirty) {
-        if (syncDirty.hasOwnProperty(key) && !seen[key]) {
+        if (Object.prototype.hasOwnProperty.call(syncDirty, key) && !seen[key]) {
             keys.push(key);
             seen[key] = true;
         }
     }
     var persisted = getPersistedSyncDirtyMap();
     for (var persistedKey in persisted) {
-        if (persisted.hasOwnProperty(persistedKey) && !seen[persistedKey]) {
+        if (Object.prototype.hasOwnProperty.call(persisted, persistedKey) && !seen[persistedKey]) {
             keys.push(persistedKey);
             seen[persistedKey] = true;
         }
@@ -181,8 +183,45 @@ async function waitForSyncReady() {
     return syncInitialized;
 }
 
+// The sign-in is kept in localStorage ("_fbu"), which every extension page shares, but each page keeps its
+// own copy in memory (currentUser). A page that stays open (the side panel) must not go on using an account
+// that was signed out or switched in another tab. This brings the copy in line with the stored sign-in:
+// signed out there means signed out here, another account there means that account here.
+function reconcileSyncUser() {
+    if (!currentUser || typeof localStorage === "undefined") return currentUser;
+    var stored = null;
+    try { stored = JSON.parse(localStorage.getItem("_fbu") || "null"); } catch (e) { stored = null; }
+    if (stored && stored.token && stored.uid) {
+        if (stored.uid !== currentUser.uid) {
+            stopRealtimeDocumentListener();
+            lastSeenRemoteRevision = null;
+            currentUser = stored;
+            syncId = stored.uid;
+            docPath = "users/" + stored.uid + "/data/main";
+            if (typeof updateSyncUI === "function") updateSyncUI(currentUser);
+        } else if (stored.token !== currentUser.token) {
+            currentUser = stored;
+        }
+        return currentUser;
+    }
+    stopRealtimeDocumentListener();
+    lastSeenRemoteRevision = null;
+    currentUser = null;
+    syncId = null;
+    docPath = null;
+    if (typeof updateSyncUI === "function") updateSyncUI(null);
+    return null;
+}
+
 function getSyncId() {
+    reconcileSyncUser();
     return currentUser ? currentUser.uid : null;
+}
+
+// Every write goes to users/{uid}/...: refuse it when that is not the account signed in right now.
+function assertSyncAccount(path) {
+    var m = /^users\/([^\/]+)\//.exec(String(path));
+    if (m && getSyncId() !== m[1]) throw new Error("The signed-in account changed. Sync stopped.");
 }
 
 function cloneSyncValue(value) {
