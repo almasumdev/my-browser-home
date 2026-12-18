@@ -708,12 +708,27 @@ function signInAs(shared, uid, gen) {
         assert('the other collections are cleared as usual', !page.context.isSyncDirty('bookmarks') && wrotePaths.indexOf('users/u1/bookmarks/b1') !== -1);
         assert('the sync is reported as incomplete (the error state)', shared.localStorageData._syncState === 'error');
 
-        // A pull with nothing dirty reports it the same way.
+        // A pull with nothing dirty: a refused record that this computer has too is reported as incomplete.
         const pull = createShared();
         pull.remoteCollections.shortcuts = [futureDoc];
+        pull.chromeLocal.shortcuts = [shortcut('ahead', { name: 'older local' })];
         const pullPage = createPage(pull);
         await pullPage.context.fbLoadAll();
-        assert('a pull that left a refused record alone is not "synced"', pull.localStorageData._syncState === 'error' && pull.remoteWrites.length === 0);
+        assert('a pull that left a refused record of a local item alone is not "synced"', pull.localStorageData._syncState === 'error' && pull.remoteWrites.length === 0);
+        // A refused record this computer knows nothing about does not hold the sync back (and is still left alone).
+        const unknown = createShared();
+        unknown.remoteCollections.shortcuts = [futureDoc, { id: 'fine2', url: 'https://fine2.test/', name: 'fine2', orderKey: '2048', updatedAt: 1000, deletedAt: null, rev: 1000 }];
+        unknown.chromeLocal.shortcuts = [shortcut('x1')];
+        const unknownPage = createPage(unknown);
+        unknownPage.context.markSyncDirty('shortcuts');
+        await unknownPage.context.fbSaveAll();
+        assert('an unknown refused remote record does not keep the sync incomplete', unknown.localStorageData._syncState === 'synced' && !unknownPage.context.isSyncDirty('shortcuts'));
+        assert('it is never written over or deleted, and not taken into the local list', !unknown.remoteWrites.some(function (w) { return w.path === 'users/u1/shortcuts/ahead'; }) &&
+            unknown.remoteCollections.shortcuts.some(function (d) { return d.id === 'ahead' && d.name === 'ahead'; }) && !unknown.chromeLocal.shortcuts.some(function (x) { return x.id === 'ahead'; }));
+        const unknownPull = createShared();
+        unknownPull.remoteCollections.shortcuts = [futureDoc];
+        await createPage(unknownPull).context.fbLoadAll();
+        assert('a pull with only an unknown refused record is "synced"', unknownPull.localStorageData._syncState !== 'error' && unknownPull.remoteWrites.length === 0);
 
         // Without refused records the status is the normal one.
         const fine = createShared();

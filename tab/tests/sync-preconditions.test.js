@@ -592,6 +592,21 @@ function remoteName(page, firestore, path) {
         const before = fire.requests.length;
         await page.runTimeout(5000);
         assert('the retry runs the sync again', fire.requests.length > before);
+        // The retry itself keeps going when it is incomplete again (nothing dirty, only the settings).
+        const noisy = H.createShared();
+        const fire2 = createFirestore();
+        const page2 = createRemotePage(noisy, fire2);
+        seedMeta(page2);
+        noisy.chromeLocal.customBg = 'bg-local';
+        page2.seed('users/u1/settings/main', { customBg: 'bg-remote' });
+        fire2.onPatch = async function (path) {
+            if (path === 'users/u1/settings/main') fire2.put(path, page2.context.map({ customBg: 'bg-remote-' + fire2.requests.length }));
+        };
+        await page2.context.fbSaveAll();
+        assert('the first retry is scheduled', await page2.runTimeout(5000));
+        assert('and when it is incomplete again, the next one is scheduled (nothing is dirty)', page2.hasTimeout(3000) && !page2.context.isSyncDirty('shortcuts'));
+        await page2.runTimeout(3000);
+        assert('and the one after that', page2.hasTimeout(6000));
     }
 
     console.log('sync-preconditions tests passed');
