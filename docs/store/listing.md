@@ -1,4 +1,4 @@
-# Chrome Web Store listing: My Chrome Tab (v2.7.x)
+# Chrome Web Store listing: My Chrome Tab (v2.8.0)
 
 Draft for the owner. Nothing here has been submitted. Items marked CHECK need a decision or a look before submitting.
 Facts below were checked against manifest.json and the code in the repo (branch glass-redesign).

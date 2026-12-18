@@ -34,7 +34,7 @@ After sign-in, these items are copied to Google Firebase (Cloud Firestore) under
 - Your selected background (the photo link).
 - Technical sync information, such as change times and which items were deleted.
 
-Firestore security rules allow only the signed-in user with that same id to read or write that data. We do not read it or use it. Site icons, your Google accounts list, and the bookmarks bar settings are not synced. They stay on the device.
+Items on this computer are only uploaded to the account they belong to, or to another account only when you choose "Add them to this account". Firestore security rules allow only the signed-in user with that same id to read or write that data. We do not read it or use it. Site icons, your Google accounts list, and the bookmarks bar settings are not synced. They stay on the device.
 
 Sync data is stored on Google's servers (Firebase, a Google service) and is kept until you delete it or ask us to (see section 8).
 
