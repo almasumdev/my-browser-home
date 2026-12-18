@@ -155,12 +155,12 @@ function pageBarUpdateSettings(change) {
 var pageBarWriteChain = Promise.resolve();
 var PAGE_BAR_WRITE_KEYS = [
     "bookmarks", "bookmarkFolders", BOOKMARK_LOCAL_LINKS_STORAGE_KEY,
-    SYNC_OUTBOX_KEY, SYNC_OUTBOX_ACK_KEY, PAGE_BAR_LAST_FOLDER_KEY
+    SYNC_OUTBOX_KEY, SYNC_OUTBOX_ACK_KEY, SYNC_OWNER_KEY, PAGE_BAR_LAST_FOLDER_KEY
 ];
 
 // Writes run one after another. Each one reads what it needs from storage.local fresh (never the cache),
 // so it works on what the new tab page and the side panel last saved. change(data) gets
-// { bookmarks, folders, localLinks, outbox, ack, lastFolder } (a missing list is []) and returns
+// { bookmarks, folders, localLinks, outbox, ack, owner, lastFolder } (a missing list is []) and returns
 // { set, result }. set is everything to store, written in ONE storage.local.set() (bookmarks and the
 // sync outbox together), or null to write nothing. Resolves to result.
 // The read, change and write happen inside the "mct-local" lock (withLocalDataLock from tab/sync-auth.js), so a
@@ -176,6 +176,7 @@ function pageBarWrite(change) {
                     localLinks: stored[BOOKMARK_LOCAL_LINKS_STORAGE_KEY],
                     outbox: stored[SYNC_OUTBOX_KEY],
                     ack: stored[SYNC_OUTBOX_ACK_KEY],
+                    owner: typeof stored[SYNC_OWNER_KEY] === "string" ? stored[SYNC_OWNER_KEY] : "",
                     lastFolder: stored[PAGE_BAR_LAST_FOLDER_KEY]
                 }) || {};
                 if (!out.set || Object.keys(out.set).length === 0) return { result: out.result, wrote: false };
@@ -1043,7 +1044,7 @@ function handlePageBarMessage(request, sender, sendResponse) {
                 }, now);
                 data.bookmarks.push(record);
                 var set = { bookmarks: data.bookmarks };
-                set[SYNC_OUTBOX_KEY] = syncOutboxAdd(data.outbox, data.ack, { keys: ["bookmarks"] }, now);
+                set[SYNC_OUTBOX_KEY] = syncOutboxAdd(data.outbox, data.ack, { keys: ["bookmarks"] }, now, data.owner);
                 return { set: set, result: { ok: true, created: true, saved: pageBarSavedView(record, data.folders, saveUrl) } };
             }).then(function (result) {
                 if (result && result.saved) pageBarGrant(sender, result.saved.id);
@@ -1077,7 +1078,7 @@ function handlePageBarMessage(request, sender, sendResponse) {
                 var now = Date.now();
                 var changed = applyBookmarkEdit(data.bookmarks, updateId, { folderId: updateFolder }, now);
                 var set = { bookmarks: data.bookmarks };
-                set[SYNC_OUTBOX_KEY] = syncOutboxAdd(data.outbox, data.ack, { keys: ["bookmarks"] }, now);
+                set[SYNC_OUTBOX_KEY] = syncOutboxAdd(data.outbox, data.ack, { keys: ["bookmarks"] }, now, data.owner);
                 set[PAGE_BAR_LAST_FOLDER_KEY] = updateFolder;
                 return { set: set, result: { ok: true, saved: pageBarSavedView(changed, data.folders, pageBarPageUrl(sender)) } };
             }).then(reply);
@@ -1107,7 +1108,7 @@ function handlePageBarMessage(request, sender, sendResponse) {
                     delete links[removeId];
                     set[BOOKMARK_LOCAL_LINKS_STORAGE_KEY] = links;
                 }
-                set[SYNC_OUTBOX_KEY] = syncOutboxAdd(data.outbox, data.ack, { keys: ["bookmarks"], tombstones: { bookmarks: [removeId] } }, now);
+                set[SYNC_OUTBOX_KEY] = syncOutboxAdd(data.outbox, data.ack, { keys: ["bookmarks"], tombstones: { bookmarks: [removeId] } }, now, data.owner);
                 return { set: set, result: { ok: true } };
             }).then(function (result) {
                 if (result && result.ok) pageBarUngrant(sender, removeId);
