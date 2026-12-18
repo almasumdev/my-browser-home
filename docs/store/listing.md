@@ -1,4 +1,4 @@
-# Chrome Web Store listing: My Chrome Tab (v2.2.0)
+# Chrome Web Store listing: My Chrome Tab (v2.7.x)
 
 Draft for the owner. Nothing here has been submitted. Items marked CHECK need a decision or a look before submitting.
 Facts below were checked against manifest.json and the code in the repo (branch glass-redesign).
@@ -29,7 +29,8 @@ WHAT YOU GET
 - Round shortcut tiles for the sites you use most. Add, rename, reorder and remove them.
 - 20 background photos in four groups: Landscapes, Water, Sky and space, and City and objects. The bar and menus use light or dark glass to match the photo, so text stays easy to read.
 - A glass bookmarks bar and a bookmarks popup on the new tab page, with folders.
-- A side panel with three tabs: Bookmarks, Backgrounds and Accounts. Open it from the toolbar button or with Alt+B.
+- AI icons: add the AI tools you use (ChatGPT, Claude, Gemini, Perplexity, Copilot, Grok, Mistral, DeepSeek, or any https site) and they appear as round icons on both sides of the new tab. Click one to open it.
+- A side panel with four tabs: Bookmarks, Backgrounds, Accounts and AI. Open it from the toolbar button, with Alt+B, or from the gear in the corner of the new tab.
 - In the side panel, save the page you are on with one click, or search all your bookmarks.
 - A list of the Google accounts you are signed in to in Chrome, with quick links to each account's Google apps.
 
@@ -41,7 +42,7 @@ You are in control. Hide it on a single site, or turn it off on all sites. The b
 
 SYNC (OPTIONAL)
 
-Sign in with Google to keep your shortcuts, bookmarks and background the same on every computer. If you never sign in, everything stays on your device.
+Sign in with Google to keep your shortcuts, bookmarks, AI icons and background the same on every computer. If you never sign in, everything stays on your device.
 
 SITE ICONS
 
@@ -64,7 +65,7 @@ My Chrome Tab replaces the new tab page with a personal start page and keeps you
 
 How each part serves that purpose (use this in the "Single purpose" field, or the second paragraph as support):
 
-The new tab page is the start page: clock, search, shortcut tiles and a background photo. The bookmarks bar and bookmarks popup on that page hold your saved sites. The side panel is the same start page's tools in a panel that can sit beside any tab: it saves the current page to your bookmarks, searches them, changes the background and lists your Google accounts. The optional bar on web pages shows the same bookmarks at the top of other pages, so you do not have to return to the new tab to reach them. Sync keeps the same shortcuts, bookmarks and background on each of your computers. All of these work on one set of data: your shortcuts, bookmarks and settings.
+The new tab page is the start page: clock, search, shortcut tiles and a background photo. The bookmarks bar and bookmarks popup on that page hold your saved sites. The side panel is the same start page's tools in a panel that can sit beside any tab: it saves the current page to your bookmarks, searches them, changes the background, lists your Google accounts and manages the AI icons shown on both sides of the new tab. The optional bar on web pages shows the same bookmarks at the top of other pages, so you do not have to return to the new tab to reach them. Sync keeps the same shortcuts, bookmarks and background on each of your computers. All of these work on one set of data: your shortcuts, bookmarks and settings.
 
 CHECK: the Google accounts list and Google sign-in are the parts most likely to be questioned as a second purpose. They are framed as links on your start page and as sync for the same data. If a reviewer pushes back, the accounts list is the easiest piece to remove.
 
@@ -73,7 +74,7 @@ CHECK: the Google accounts list and Google sign-in are the parts most likely to 
 Paste each paragraph into its field on the Privacy practices tab.
 
 **storage**
-Stores your shortcuts, bookmarks, folders, chosen background, Google accounts list, bar settings and a small cache of site icons in chrome.storage.local on your device. The extension needs this to remember your start page between tabs and restarts.
+Stores your shortcuts, bookmarks, folders, AI icons, chosen background, Google accounts list, bar settings and a small cache of site icons in chrome.storage.local on your device. The extension needs this to remember your start page between tabs and restarts.
 
 **unlimitedStorage**
 Stores the chosen background photo, small previews of the photo choices and the site icon cache as local data. These are images and can exceed the default 10 MB local storage limit. They are stored only on the device.
@@ -85,13 +86,13 @@ Reads site icons from Chrome's own icon store (the _favicon API) to draw shortcu
 Uses chrome.identity.launchWebAuthFlow to open the Google sign-in page when the user chooses "Sign in with Google" for optional sync. It requests only the openid, email and profile scopes. If the user does not sign in, this is never used.
 
 **sidePanel**
-Provides the extension's side panel (Bookmarks, Backgrounds, Accounts). The toolbar button, the Alt+B shortcut and the bookmarks bar button on web pages open it.
+Provides the extension's side panel (Bookmarks, Backgrounds, Accounts, AI). The toolbar button, the Alt+B shortcut, the settings gear on the new tab and the corner icon on web pages open it.
 
 **Host permission: <all_urls>**
 This is used for four things.
 1. The optional bookmarks bar on web pages is a content script that runs on http and https pages. It needs access to those pages to draw the corner icon and the bar. It does not read, collect or send page content. It does not change the page. The bar can be turned off or hidden per site.
 2. The side panel "save this page" feature reads the title and address of the active tab, only to show and save the page when the user chooses to.
-3. When Chrome has no icon for a site, the extension fetches that site's home page and icon, without cookies, to show its icon. This can be any site the user has a shortcut or bookmark for.
+3. When Chrome has no icon for a site, the extension fetches that site's home page and icon, without cookies, to show its icon. This can be any site the user has a shortcut, bookmark or AI icon for.
 4. The extension fetches background photos (images.unsplash.com), reads Google's account chooser page (accounts.google.com) to list the user's signed-in accounts, and talks to Google and Firebase sign-in and sync services.
 No other use. No page content is read or collected.
 
@@ -131,7 +132,7 @@ The form asks what the extension collects or handles. Recommended answers:
 | Authentication information | Yes | A Google ID token and Firebase session tokens kept on the device (localStorage "_fbu") and sent to Google and Firebase to sign in and sync. |
 | Personal communications | No | |
 | Location | No | |
-| Web history | Yes (CHECK) | The addresses and titles of the user's shortcuts and bookmarks sync to Firestore. The side panel reads the active tab's address and title to offer "save this page". These are saved links and a page the user chooses to save, not a record of browsing. Ticking it is the cautious answer. Leaving it unticked is defensible. Pick one and match the privacy policy. |
+| Web history | Yes (CHECK) | The addresses and titles of the user's shortcuts, bookmarks and AI icons (aiRails) sync to Firestore. The side panel reads the active tab's address and title to offer "save this page". These are saved links and a page the user chooses to save, not a record of browsing. Ticking it is the cautious answer. Leaving it unticked is defensible. Pick one and match the privacy policy. |
 | User activity | No (CHECK) | The bar watches the pointer position near the top right corner of a page on the device only, to show its corner icon. The position is never stored or sent, and the bar does not record or send clicks, keystrokes or scrolling. Data that stays on the device is not collected. If you prefer to be cautious, tick it and say so in the policy. |
 | Website content | No | The content script never reads page text, images or links. |
 

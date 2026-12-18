@@ -1,17 +1,18 @@
 # Privacy Policy for My Chrome Tab
 
-Effective date: 13 December 2026
+Effective date: 19 December 2026
 Contact: nam.cse.ruet@gmail.com
 
 My Chrome Tab is a Chrome extension that replaces the new tab page with a personal start page and keeps your bookmarks at hand. This policy explains what the extension stores, what leaves your device, and who it goes to.
 
-The short version: your data stays in your browser. If you choose to sign in for sync, your shortcuts, bookmarks and background choice are also stored in your own private area of a Google Firebase database. We have no ads, no analytics and no tracking. We never sell your data.
+The short version: your data stays in your browser. If you choose to sign in for sync, your shortcuts, bookmarks, AI icons and background choice are also stored in your own private area of a Google Firebase database. We have no ads, no analytics and no tracking. We never sell your data.
 
 ## 1. What is stored on your device
 
 The extension keeps the following in your browser (chrome.storage.local and the browser's local storage). It does not leave your device unless a section below says so.
 
 - Your shortcut tiles and bookmarks: names, web addresses, folders and order.
+- Your AI icons (the AI tab in the side panel): the web address and name of each AI tool you add, which side of the new tab it sits on, and their order.
 - Your chosen background photo, small previews of the photo choices, and a copy used to paint the page quickly.
 - Site icons: small copies of icons so the page loads fast.
 - Your settings, including the bookmarks bar on web pages (on or off) and the list of sites where you hid the bar.
@@ -29,6 +30,7 @@ When you sign in, the extension uses Google sign-in with the scopes openid, emai
 After sign-in, these items are copied to Google Firebase (Cloud Firestore) under a path that belongs only to your user id:
 
 - Your shortcuts and bookmarks (names, addresses, folders and order).
+- Your AI icons, in a separate collection called "aiRails" (the web address and name of each AI tool you added, which side of the new tab it is on, its order, and the times it was added and last changed).
 - Your selected background (the photo link).
 - Technical sync information, such as change times and which items were deleted.
 
@@ -44,7 +46,7 @@ The extension finds these by loading Google's account chooser page (accounts.goo
 
 ## 4. Site icons
 
-To draw icons for your shortcuts and bookmarks, the extension first asks Chrome for the icon it already has. If Chrome has none, the extension requests the site's home page and icon directly from that site, without cookies, and saves a small copy on your device. The site you have a shortcut or bookmark for can see a normal request from your IP address, the same as when you visit its home page. If the site has no icon, a letter is shown. No icon is sent to us.
+To draw icons for your shortcuts, bookmarks and AI icons, the extension first asks Chrome for the icon it already has. If Chrome has none, the extension requests the site's home page and icon directly from that site, without cookies, and saves a small copy on your device. The site you have a shortcut, bookmark or AI icon for can see a normal request from your IP address, the same as when you visit its home page. If the site has no icon, a letter is shown. No icon is sent to us. The suggested AI tools in the AI tab (such as ChatGPT or Claude) use icons built into the extension. Nothing is fetched from the network for them until you add one.
 
 ## 5. Background photos
 
@@ -71,15 +73,15 @@ If you leave it on, the extension adds a small script to web pages (http and htt
 ## 8. Your choices and deleting data
 
 - Sign out: use the sync button on the new tab page and choose "Sign out". This removes your sign-in from the device and stops syncing. Your data stays on the device and in the cloud.
-- Delete data on the device: remove the extension. You can also remove individual shortcuts, bookmarks and hidden sites in the extension.
+- Delete data on the device: remove the extension. You can also remove individual shortcuts, bookmarks, AI icons and hidden sites in the extension. If you are signed in for sync, removing a shortcut, bookmark or AI icon also marks it as deleted in your cloud data, so it disappears on your other computers.
 - Delete your cloud data: write to nam.cse.ruet@gmail.com from the Google account you used to sign in, and ask us to delete your cloud data. We will delete it and confirm within 30 days.
 - Turn off the page bar: side panel, Bookmarks tab, "Bar on web pages", choose Off.
 
 ## 9. Who receives data
 
-- Google (sign-in, account chooser page, search, Firebase and Cloud Firestore storage).
+- Google (sign-in, account chooser page, search, Firebase and Cloud Firestore storage). Your synced AI icons go to the same Firebase and Cloud Firestore storage as your other synced data.
 - Unsplash (background photo requests).
-- The sites you have shortcuts or bookmarks for (icon requests).
+- The sites you have shortcuts, bookmarks or AI icons for (icon requests).
 
 We do not share your data with any other third party. We do not sell your data. We do not use it for advertising, for credit decisions, or for anything outside the features described here.
 

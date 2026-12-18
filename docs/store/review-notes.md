@@ -12,12 +12,13 @@ My Chrome Tab replaces the new tab page with a personal start page and keeps the
 
 1. Install the extension and open a new tab. You see a clock, a Google search box, round shortcut tiles and a bookmarks bar in glass style over a photo.
 2. Click the plus tile to add a shortcut (for example https://example.com). The icon comes from Chrome's icon store, or a letter if none is available.
-3. Click the toolbar icon (or press Alt+B). The side panel opens with three tabs: Bookmarks, Backgrounds, Accounts.
+3. Click the toolbar icon (or press Alt+B). The side panel opens with four tabs: Bookmarks, Backgrounds, Accounts, AI. The gear button in the corner of the new tab also opens and closes it.
 4. Bookmarks tab: open any normal web page, then the panel shows a "This page" card. Click Save to save it. Use the search field to find it.
 5. Backgrounds tab: pick a photo. It downloads from images.unsplash.com and the bar changes to light or dark glass to match.
 6. Accounts tab: lists the Google accounts the browser is signed in to (read from Google's account chooser page on the device, stored locally). It shows an empty or "none found" state if the browser has no Google account.
+   AI tab: add an AI tool such as ChatGPT or Claude from the suggestions, or any https address. It appears as a round icon on the left or right side of the new tab, and a click opens that site. Suggestion icons are built into the extension and need no network. Icons for sites you add are fetched the same way as shortcut icons.
 7. Bookmarks bar on web pages: open any https page. Move the pointer to the top right corner and rest it there for a moment. A small bookmark icon slides in at the right edge. Click it and the bookmarks bar opens over the top of the page (the page itself does not move or change). Press Esc, click outside the bar, or click the close button to close it. Alt+Shift+M also opens and closes it. Click the "..." button: "Hide on this site" and "Turn off on all sites" are there. The same setting (On or Off) is in the side panel under Bookmarks, "Bar on web pages".
-8. Sync (optional): click the sync button on the new tab page and choose "Sign in with Google". Any Google account works. This uses chrome.identity.launchWebAuthFlow with scopes openid, email and profile. After sign-in, shortcuts, bookmarks and the background sync to the user's own private Firestore path. Use "Sign out" in the same popup to stop.
+8. Sync (optional): click the sync button on the new tab page and choose "Sign in with Google". Any Google account works. This uses chrome.identity.launchWebAuthFlow with scopes openid, email and profile. After sign-in, shortcuts, bookmarks, AI icons and the background sync to the user's own private Firestore path. Use "Sign out" in the same popup to stop.
 
 **Why <all_urls> host permission is needed**
 
@@ -43,7 +44,7 @@ Contact for the reviewer: [contact email]
 ### 1. Before building
 - [ ] Update manifest "description" to the short summary from listing.md (it is still "A customizable new tab page for Chrome").
 - [ ] Decide on the name (listing.md section 1). Chrome trademark risk is low but not zero. CHECK.
-- [ ] Bump version if you already uploaded one. Current: 2.2.0.
+- [ ] Bump version if you already uploaded one. Last store release: 2.3.0. Current: 2.7.x.
 - [ ] Commit the untracked `scripts/build-store-zip.js` and the modified files (git status showed modified files on branch glass-redesign). Do not commit docs with real personal data.
 - [ ] Build with `node scripts/build-store-zip.js`. It writes dist/my-chrome-tab-<version>.zip and removes the manifest "key" (the store rejects it).
 - [ ] Open the zip and check: no tests, no .md, no firebase.json or firestore.rules, no .env, manifest has no "key".
