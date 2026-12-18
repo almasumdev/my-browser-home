@@ -142,6 +142,7 @@
   var iconGoneTimer = 0;      // the host is taken away once the icon has faded out
   var pointerWatched = false;
   var openBound = false;      // Esc and a click outside close the open bar
+  var pendingBound = false;   // Esc and a click outside cancel an open that still waits for the first model
   var barAnim = null;         // the running open or close animation of the bar
   var barDir = "";            // "open" or "close"
   var fitPending = false;     // a fit was asked for while the bar was moving
@@ -1465,6 +1466,45 @@
     }
   }
 
+  // While the first open waits for the model (the bar is not visible yet), Esc and a click outside cancel it too.
+  // Bound when the wait starts; gone when it is cancelled, answered, failed, or the content script is torn down.
+  function bindPending(on_) {
+    if (on_ === pendingBound) return;
+    pendingBound = on_;
+    if (on_) {
+      on(window, "pointerdown", onPendingPointer, { capture: true, passive: true });
+      on(window, "keydown", onPendingKey, true);
+    } else {
+      off(window, "pointerdown", onPendingPointer, { capture: true, passive: true });
+      off(window, "keydown", onPendingKey, true);
+    }
+  }
+
+  function onPendingPointer(e) {
+    if (!e.isTrusted) return;
+    if (!gate.waiting()) { bindPending(false); return; }
+    if (e.target === host) return;
+    cancelPendingOpen();
+  }
+
+  function onPendingKey(e) {
+    if (!e.isTrusted || e.key !== "Escape" || e.isComposing) return;
+    if (!gate.waiting()) { bindPending(false); return; }
+    if (e.target === host) return;
+    cancelPendingOpen();
+  }
+
+  // Every way the waiting open ends goes through one of these two, so the temporary listeners never stay.
+  function cancelPendingOpen() {
+    bindPending(false);
+    return gate.cancelOpen();
+  }
+
+  function takePendingOpen() {
+    bindPending(false);
+    return gate.take();
+  }
+
   // Opens the full bar. focus: it comes from the keyboard, so the focus goes into it.
   function openBar(focus) {
     if (dead || !armed) return false;
@@ -1474,6 +1514,7 @@
     if (!model) {
       // The first open: the page only knows the mode so far. The whole model is asked for now, and the bar opens when it is here.
       if (gate.wait(focus)) {
+        bindPending(true);
         wantFull = true;
         load(false);
       }
@@ -1508,7 +1549,7 @@
   // Closes the bar: it shrinks back into the corner. restore: the focus goes back to the page. instant: no animation.
   function closeBar(restore, instant) {
     // Any close (the x, Esc, a click outside, hiding) also cancels an open that still waits for the model.
-    gate.cancelOpen();
+    cancelPendingOpen();
     if (!visible) {
       if (instant && closing) finishClose();
       return;
@@ -1556,7 +1597,7 @@
   // Turned off, or hidden on this site: the bar goes at once.
   function disarm() {
     armed = false;
-    gate.cancelOpen();
+    cancelPendingOpen();
     modelSig = "";
     accountInfo = null;
     accountSig = "";
@@ -2216,7 +2257,7 @@
     }
     // An open was waiting for the model.
     if (gate.waiting() && model) {
-      var wanted = gate.take();
+      var wanted = takePendingOpen();
       if (!visible && !closing) openBar(wanted.focus);
     }
   }
@@ -2230,7 +2271,7 @@
       // An older answer never overwrites a newer request, and a request made out of date (hidden tab, new change) is dropped.
       if (dead || !gate.finish(seq)) return;
       if (!res || res.ok !== true) {
-        if (gate.take()) {
+        if (takePendingOpen()) {
           // The model did not come: the open is given up, and the next one asks again.
           showToast("Couldn't load your bookmarks. Try again.");
         }
@@ -2286,7 +2327,7 @@
       return;
     }
     // Pressed again while the first open still waits for the bookmarks: that open is cancelled, nothing shows.
-    if (gate.cancelOpen()) return;
+    if (cancelPendingOpen()) return;
     openBar(true);
   }
 
@@ -2310,7 +2351,7 @@
     if (dead || !e.isTrusted) return;
     if (document.hidden) {
       // A tab that goes to the background opens nothing when the answer comes, and an answer in flight is out of date.
-      gate.cancelOpen();
+      cancelPendingOpen();
       if (gate.invalidate()) dirty = true;
       return;
     }

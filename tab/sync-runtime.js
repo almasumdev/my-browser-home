@@ -169,6 +169,14 @@ async function buildSyncMergeState(remoteSnapshot, source) {
         bookmarkFolders: folderState.mergedDeleted,
         aiRails: aiRails.state.mergedDeleted
     };
+    // Collections where a remote record was refused by the stamp check (a clock far ahead, a bad deletedAt).
+    // Those records are left alone, so the sync is incomplete and these keys stay dirty.
+    var rejectedKeys = [];
+    var rejectCheck = [["shortcuts", shortcutState], ["bookmarks", bookmarkState], ["bookmarkFolders", folderState]];
+    if (aiRails.loaded) rejectCheck.push(["aiRails", aiRails.state]);
+    for (var rc = 0; rc < rejectCheck.length; rc++) {
+        if (rejectCheck[rc][1].rejectedIds && Object.keys(rejectCheck[rc][1].rejectedIds).length > 0) rejectedKeys.push(rejectCheck[rc][0]);
+    }
     var remoteBg = remoteSnapshot.settings && Object.prototype.hasOwnProperty.call(remoteSnapshot.settings, "customBg") ? remoteSnapshot.settings.customBg : null;
     var dirtyBgStamp = isSyncDirty("customBg") ? Date.now() : null;
     var remoteBgUpdatedAt = remoteSnapshot.settings && remoteSnapshot.settings.updatedAt ? remoteSnapshot.settings.updatedAt : null;
@@ -205,7 +213,8 @@ async function buildSyncMergeState(remoteSnapshot, source) {
         aiRailsLoaded: aiRails.loaded,
         localAiRails: aiRails.local,
         mergedAiRails: aiRails.merged,
-        aiRailsState: aiRails.state
+        aiRailsState: aiRails.state,
+        rejectedKeys: rejectedKeys
     };
 }
 
@@ -369,11 +378,26 @@ async function syncKeysSafeToClear(mergeState, applied) {
     var expected = expectedLocalPartsAfterMerge(mergeState, applied);
     var current = await readLocalSyncParts(mergeState.aiRailsLoaded);
     var keys = [];
+    var rejectedKeys = mergeState && Array.isArray(mergeState.rejectedKeys) ? mergeState.rejectedKeys : [];
     for (var i = 0; i < SYNC_REVISION_KEYS.length; i++) {
         if (allowed.indexOf(SYNC_REVISION_KEYS[i]) === -1) continue;
+        // A collection with a refused remote record is not done: its dirty flag stays.
+        if (rejectedKeys.indexOf(SYNC_REVISION_KEYS[i]) !== -1) continue;
         if (JSON.stringify(expected[i]) === JSON.stringify(current[i])) keys.push(SYNC_REVISION_KEYS[i]);
     }
     return keys;
+}
+
+// Ends a sync that went through: "synced", or the error state when a remote record was left alone because its
+// timestamp could not be trusted (the same state a failed write leaves, so the retry button and the retries show).
+function finishSyncStatus(mergeState, source) {
+    if (mergeState && Array.isArray(mergeState.rejectedKeys) && mergeState.rejectedKeys.length > 0) {
+        logSyncEvent(source, "incomplete", { reason: "remote-records-refused", collections: mergeState.rejectedKeys });
+        setSyncIcon("error");
+        return false;
+    }
+    setSyncIcon("synced");
+    return true;
 }
 
 // Runs the remote writes a few at a time. The signed-in session is checked before every batch: when it
@@ -383,7 +407,9 @@ var SYNC_WRITE_BATCH = 20;
 async function runSyncWriteBatches(jobs, session) {
     for (var i = 0; i < jobs.length; i += SYNC_WRITE_BATCH) {
         if (!syncSessionMatches(session)) return false;
-        await Promise.all(jobs.slice(i, i + SYNC_WRITE_BATCH).map(function (job) {
+        // Every write of the batch settles before an error goes up: the caller releases the sync lock after
+        // this, and a write still on its way would land after the next sync pushed something newer.
+        await syncSettleAll(jobs.slice(i, i + SYNC_WRITE_BATCH).map(function (job) {
             return fbSet(job.path, job.obj);
         }));
     }
@@ -419,11 +445,11 @@ async function fbSaveAllLocked(session) {
         }
         var mergeState = merged.mergeState;
         var applied = merged.applied;
-        var shortcutWrites = getCollectionRemoteWrites("shortcuts", mergeState.mergedShortcuts, mergeState.shortcutState.mergedDeleted, remoteSnapshot.shortcuts || []);
-        var bookmarkWrites = getCollectionRemoteWrites("bookmarks", mergeState.mergedBookmarks, mergeState.bookmarkState.mergedDeleted, remoteSnapshot.bookmarks || []);
-        var folderWrites = getCollectionRemoteWrites("bookmarkFolders", mergeState.mergedFolders, mergeState.folderState.mergedDeleted, remoteSnapshot.bookmarkFolders || []);
+        var shortcutWrites = getCollectionRemoteWrites("shortcuts", mergeState.mergedShortcuts, mergeState.shortcutState.mergedDeleted, remoteSnapshot.shortcuts || [], mergeState.shortcutState.rejectedIds);
+        var bookmarkWrites = getCollectionRemoteWrites("bookmarks", mergeState.mergedBookmarks, mergeState.bookmarkState.mergedDeleted, remoteSnapshot.bookmarks || [], mergeState.bookmarkState.rejectedIds);
+        var folderWrites = getCollectionRemoteWrites("bookmarkFolders", mergeState.mergedFolders, mergeState.folderState.mergedDeleted, remoteSnapshot.bookmarkFolders || [], mergeState.folderState.rejectedIds);
         var aiRailWrites = mergeState.aiRailsLoaded
-            ? getCollectionRemoteWrites("aiRails", mergeState.aiRailsState.mergedItems, mergeState.aiRailsState.mergedDeleted, remoteSnapshot.aiRails || [])
+            ? getCollectionRemoteWrites("aiRails", mergeState.aiRailsState.mergedItems, mergeState.aiRailsState.mergedDeleted, remoteSnapshot.aiRails || [], mergeState.aiRailsState.rejectedIds)
             : { upserts: [], tombstones: [] };
         var settingsUpdatedAt = mergeState.mergedBg === mergeState.remoteBg && remoteSnapshot.settings && remoteSnapshot.settings.updatedAt
             ? remoteSnapshot.settings.updatedAt
@@ -455,7 +481,7 @@ async function fbSaveAllLocked(session) {
         if (writeJobs.length === 0 && !applied.changed) {
             logSyncEvent("push", "noop", { reason: "no-item-writes" });
             clearSyncDirty(await syncKeysSafeToClear(mergeState, applied), dirtySnapshotAt);
-            setSyncIcon("synced");
+            finishSyncStatus(mergeState, "push");
             return;
         }
 
@@ -483,7 +509,7 @@ async function fbSaveAllLocked(session) {
                 aiRails: aiRailWrites.upserts.length + aiRailWrites.tombstones.length
             });
             clearSyncDirty(await syncKeysSafeToClear(mergeState, applied), dirtySnapshotAt);
-            setSyncIcon("synced");
+            finishSyncStatus(mergeState, "push");
         } catch (e) {
             logSyncEvent("push", "error", {
                 message: e && e.message ? e.message : String(e)
@@ -522,7 +548,7 @@ async function fbLoadAllLocked(session) {
         var merged = await mergeAndApplyRemoteSnapshot(remoteSnapshot, "pull", session);
         if (!merged) return;
         clearSyncDirty(await syncKeysSafeToClear(merged.mergeState, merged.applied), dirtySnapshotAt);
-        setSyncIcon("synced");
+        finishSyncStatus(merged.mergeState, "pull");
     } catch (e) {
         logSyncEvent("pull", "error", { docPath: docPath, message: e && e.message ? e.message : String(e) });
         setSyncIcon("error");

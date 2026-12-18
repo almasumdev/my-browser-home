@@ -19,7 +19,7 @@ async function signIn() {
     var googleIdToken = response.idToken;
     var redirectUri = response.redirectUri;
 
-    var r = await fetch(FB_IDTK + "/accounts:signInWithIdp?key=" + FB_KEY, {
+    var r = await syncFetch(FB_IDTK + "/accounts:signInWithIdp?key=" + FB_KEY, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

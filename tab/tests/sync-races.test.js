@@ -525,6 +525,196 @@ function signInAs(shared, uid, gen) {
         assert('a pull saves the id too', typeof pull.chromeLocal.shortcuts[0].id === 'string');
     }
 
+    // --- L. Every request of the sync and sign-in path has a 30 second timeout ---
+    {
+        // The original reading and writing functions (createPage puts test doubles over some of them).
+        function rawPage(shared) {
+            const page = createPage(shared);
+            vm.runInContext(fs.readFileSync('tab/sync-merge.js', 'utf8'), page.context);
+            return page;
+        }
+        const shared = createShared();
+        signInAs(shared, 'u1', 'g1');
+        const page = rawPage(shared);
+        const asked = [];
+        page.context.AbortSignal = { timeout: function (ms) { asked.push(ms); return { timeoutAfter: ms }; } };
+        const signals = [];
+        page.hooks.fetch = async function (url, init) {
+            signals.push(init && init.signal);
+            if (init && init.method === 'PATCH') return { ok: true, status: 200, json: async function () { return {}; } };
+            if (url.indexOf('securetoken') !== -1) return { ok: true, status: 200, json: async function () { return { id_token: 'fresh', refresh_token: 'r2' }; } };
+            if (url.indexOf('signInWithIdp') !== -1) return { ok: true, status: 200, json: async function () { return {}; } };
+            if (url.indexOf('mask.fieldPaths') !== -1) return { ok: true, status: 200, json: async function () { return { fields: {} }; } };
+            return { ok: true, status: 200, json: async function () { return { documents: [] }; } };
+        };
+        await page.context.fbGet('users/u1/meta/sync');
+        await page.context.fbGetMasked('users/u1/data/main', ['_syncMeta']);
+        await page.context.fbListCollection('users/u1/shortcuts');
+        await page.context.fbSet('users/u1/shortcuts/a', { id: 'a' });
+        await page.context.refreshToken();
+        page.context.sendToServiceWorker = async function () { return { idToken: 'g', redirectUri: 'r' }; };
+        try { await page.context.signIn(); } catch (e) {}
+        assert('all six requests (read, masked read, list, write, token refresh, sign-in) carry a signal', signals.length === 6 && signals.every(function (sig) { return sig && sig.timeoutAfter === 30000; }));
+        assert('the timeout is 30 seconds', asked.length === 6 && asked.every(function (ms) { return ms === 30000; }));
+
+        // Without AbortSignal.timeout the request still runs, without a signal.
+        const old = createShared();
+        const oldPage = rawPage(old);
+        let sawSignal = 'none';
+        oldPage.hooks.fetch = async function (url, init) { sawSignal = init && init.signal; return { ok: true, status: 404, json: async function () { return {}; } }; };
+        const missing = await oldPage.context.fbGet('users/u1/meta/sync');
+        assert('an old browser without AbortSignal.timeout still reads', missing === null && sawSignal === undefined);
+
+        // A timeout is a normal failure: one retry, then the error goes up.
+        const slow = createShared();
+        const slowPage = rawPage(slow);
+        let calls = 0;
+        slowPage.hooks.fetch = async function () { calls++; const err = new Error('timed out'); err.name = 'TimeoutError'; throw err; };
+        let failed = '';
+        try { await slowPage.context.fbGet('users/u1/data/main'); } catch (e) { failed = e.message; }
+        assert('a timed out read is retried once and then fails', failed === 'timed out' && calls === 2);
+        calls = 0;
+        failed = '';
+        try { await slowPage.context.fbSet('users/u1/shortcuts/a', { id: 'a' }); } catch (e) { failed = e.message; }
+        assert('a timed out write is retried once and then fails', failed === 'timed out' && calls === 2);
+
+        // A migration read that fails is an error, not "no document": nothing is written, nothing is marked migrated.
+        const mig = createShared();
+        const migPage = rawPage(mig);
+        const sent = [];
+        migPage.hooks.fetch = async function (url, init) {
+            sent.push((init && init.method) || 'GET');
+            const err = new Error('timed out'); err.name = 'TimeoutError'; throw err;
+        };
+        let migFailed = '';
+        try { await migPage.context.ensureSyncSchemaMigrated('u1'); } catch (e) { migFailed = e.message; }
+        assert('a migration whose read times out fails', migFailed === 'timed out');
+        assert('and writes nothing (no "migrated" mark)', sent.indexOf('PATCH') === -1);
+        const mig2 = createShared();
+        const migPage2 = rawPage(mig2);
+        const sent2 = [];
+        migPage2.hooks.fetch = async function (url, init) {
+            sent2.push((init && init.method) || 'GET');
+            return { ok: false, status: 500, json: async function () { return { error: { message: 'server broke' } }; } };
+        };
+        let migFailed2 = '';
+        try { await migPage2.context.ensureSyncSchemaMigrated('u1'); } catch (e) { migFailed2 = e.message; }
+        assert('a migration read that answers 500 fails too, and writes nothing', migFailed2 !== '' && sent2.indexOf('PATCH') === -1);
+    }
+
+    // --- M. Every write of a batch settles before an error goes up ---
+    {
+        const shared = createShared();
+        const page = createPage(shared);
+        let open = null;
+        const gate = new Promise(function (resolve) { open = resolve; });
+        let slowDone = false;
+        page.context.fbSet = async function (path) {
+            if (path.indexOf('/bad') !== -1) throw new Error('boom');
+            await gate;
+            slowDone = true;
+        };
+        let outcome = '';
+        const jobs = [{ path: 'users/u1/shortcuts/bad', obj: {} }, { path: 'users/u1/shortcuts/slow', obj: {} }];
+        const run = page.context.runSyncWriteBatches(jobs, page.context.getSyncSession()).then(function () { outcome = 'ok'; }, function (e) { outcome = e.message; });
+        await new Promise(function (resolve) { setTimeout(resolve, 20); });
+        assert('a failed write does not end the batch while another write is still on its way', outcome === '' && !slowDone);
+        open();
+        await run;
+        assert('the error comes after every write settled, and it is the first one', outcome === 'boom' && slowDone);
+
+        // The same for the migration writes, and the "migrated" mark is not written when a write failed.
+        const mig = createShared();
+        const migPage = createPage(mig);
+        const legacy = { shortcuts: [{ id: 'bad', url: 'https://bad.test/', name: 'bad', updatedAt: 1000 }, { id: 'slow', url: 'https://slow.test/', name: 'slow', updatedAt: 1000 }] };
+        let release = null;
+        const migGate = new Promise(function (resolve) { release = resolve; });
+        let slowMigDone = false;
+        const written = [];
+        migPage.context.fbGet = async function (path) { return path === 'users/u1/data/main' ? legacy : null; };
+        migPage.context.fbSet = async function (path) {
+            if (path.indexOf('/bad') !== -1) throw new Error('migration boom');
+            await migGate;
+            if (path.indexOf('/slow') !== -1) slowMigDone = true;
+            written.push(path);
+        };
+        let migOutcome = '';
+        const migRun = migPage.context.ensureSyncSchemaMigrated('u1').then(function () { migOutcome = 'ok'; }, function (e) { migOutcome = e.message; });
+        await new Promise(function (resolve) { setTimeout(resolve, 20); });
+        assert('a failed migration write waits for the others too', migOutcome === '' && !slowMigDone);
+        release();
+        await migRun;
+        assert('then it fails, and the account is not marked as migrated', migOutcome === 'migration boom' && slowMigDone && written.indexOf('users/u1/meta/sync') === -1);
+    }
+
+    // --- N. Remote tombstones go through the same timestamp check ---
+    {
+        const shared = createShared();
+        const page = createPage(shared);
+        const now = Date.now();
+        const docs = [
+            { id: 'neg', deletedAt: -1 },
+            { id: 'frac', deletedAt: 1.5 },
+            { id: 'far', deletedAt: now + 3 * DAY },
+            { id: 'inf', deletedAt: Infinity },
+            { id: 'nan', deletedAt: NaN },
+            { id: 'nanStr', deletedAt: 'NaN' },
+            { id: 'str', deletedAt: String(now) },
+            { id: 'good', deletedAt: now - 1000 },
+            { id: 'soon', deletedAt: now + 1000 }
+        ];
+        const deleted = page.context.getRemoteDeletedSyncItems(docs, 'shortcuts');
+        const ids = Object.keys(deleted).sort();
+        assert('only the valid tombstones are read (-1, 1.5, far future, Infinity, NaN, strings are skipped)', ids.join(',') === 'good,soon');
+        const state = page.context.mergeRemoteSyncCollection('shortcuts', [shortcut('neg'), shortcut('frac'), shortcut('far')], docs, {});
+        assert('a local shortcut survives a remote tombstone with an invalid time', state.mergedItems.length === 3);
+    }
+
+    // --- O. A remote record that was refused is never overwritten or deleted ---
+    {
+        const shared = createShared();
+        const futureDoc = Object.assign({ deletedAt: null, rev: 1 }, shortcut('ahead', { updatedAt: Date.now() + 2 * DAY }));
+        delete futureDoc.position;
+        const badTomb = { id: 'badtomb', deletedAt: -1, rev: -1 };
+        const staleDoc = Object.assign({ deletedAt: null, rev: 1 }, shortcut('gone', { updatedAt: Date.now() + 2 * DAY }));
+        delete staleDoc.position;
+        shared.remoteCollections.shortcuts = [futureDoc, badTomb, staleDoc];
+        shared.chromeLocal.shortcuts = [shortcut('ahead', { name: 'older local' }), shortcut('badtomb'), shortcut('fine')];
+        shared.chromeLocal.bookmarks = [{ id: 'b1', url: 'https://b1.test/', name: 'b1', position: 0, orderKey: '1024', updatedAt: 1000, folderId: null }];
+        shared.localStorageData._syncDeletedState = JSON.stringify({ shortcuts: { gone: Date.now() }, bookmarks: {}, bookmarkFolders: {}, aiRails: {} });
+        const page = createPage(shared);
+        page.context.markSyncDirty('shortcuts');
+        page.context.markSyncDirty('bookmarks');
+        await page.context.fbSaveAll();
+        const wrotePaths = shared.remoteWrites.map(function (w) { return w.path; });
+        assert('nothing is written over the record with a clock two days ahead', wrotePaths.indexOf('users/u1/shortcuts/ahead') === -1);
+        assert('nothing is written over the record with an invalid deletedAt', wrotePaths.indexOf('users/u1/shortcuts/badtomb') === -1);
+        assert('a local delete does not delete the refused record', wrotePaths.indexOf('users/u1/shortcuts/gone') === -1);
+        assert('the remote records are still as they were', shared.remoteCollections.shortcuts.some(function (d) { return d.id === 'ahead' && d.name === 'ahead'; }) &&
+            shared.remoteCollections.shortcuts.some(function (d) { return d.id === 'badtomb' && d.deletedAt === -1; }));
+        assert('the local items are kept', shared.chromeLocal.shortcuts.some(function (x) { return x.id === 'ahead' && x.name === 'older local'; }) &&
+            shared.chromeLocal.shortcuts.some(function (x) { return x.id === 'badtomb'; }));
+        assert('the other records of that collection are still pushed', wrotePaths.indexOf('users/u1/shortcuts/fine') !== -1);
+        assert('the collection with a refused record stays dirty', page.context.isSyncDirty('shortcuts'));
+        assert('the other collections are cleared as usual', !page.context.isSyncDirty('bookmarks') && wrotePaths.indexOf('users/u1/bookmarks/b1') !== -1);
+        assert('the sync is reported as incomplete (the error state)', shared.localStorageData._syncState === 'error');
+
+        // A pull with nothing dirty reports it the same way.
+        const pull = createShared();
+        pull.remoteCollections.shortcuts = [futureDoc];
+        const pullPage = createPage(pull);
+        await pullPage.context.fbLoadAll();
+        assert('a pull that left a refused record alone is not "synced"', pull.localStorageData._syncState === 'error' && pull.remoteWrites.length === 0);
+
+        // Without refused records the status is the normal one.
+        const fine = createShared();
+        fine.chromeLocal.shortcuts = [shortcut('x1')];
+        const finePage = createPage(fine);
+        finePage.context.markSyncDirty('shortcuts');
+        await finePage.context.fbSaveAll();
+        assert('a normal sync still ends as synced and clean', fine.localStorageData._syncState === 'synced' && !finePage.context.isSyncDirty('shortcuts'));
+    }
+
     console.log('sync-races tests passed');
 })().catch(function (error) {
     console.error('FAIL ' + (error && error.message ? error.message : error));

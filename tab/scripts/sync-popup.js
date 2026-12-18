@@ -355,6 +355,38 @@ function syncPopSignOut() {
     signOut();
 }
 
+/* ===== A "Syncing" whose page is gone ===== */
+
+/* The tab that was syncing can close before it says it is done. The browser frees the sync lock, but the
+   other tabs still show "Syncing" with the button off. When this page shows "Syncing" and is not syncing
+   itself, the lock decides: while "mct-sync" is held or someone waits for it, a sync really runs. Otherwise
+   the normal state comes back: "Try again" when changes are still unsent, else up to date. */
+async function syncPopReconcileStale() {
+    if (_syncPop.live !== "syncing" || _syncPop.manual || _syncPop.signingIn) return;
+    if (typeof syncBusy !== "undefined" && syncBusy) return;
+    var locks = typeof navigator !== "undefined" && navigator ? navigator.locks : null;
+    if (!locks || typeof locks.query !== "function") return;
+    var snapshot = null;
+    try { snapshot = await locks.query(); } catch (e) { return; }
+    if (!snapshot) return;
+    var lists = [snapshot.held, snapshot.pending];
+    for (var i = 0; i < lists.length; i++) {
+        var list = Array.isArray(lists[i]) ? lists[i] : [];
+        for (var j = 0; j < list.length; j++) {
+            if (list[j] && list[j].name === SYNC_LOCK_NAME) return;
+        }
+    }
+    // Something may have changed while the answer was on its way.
+    if (_syncPop.live !== "syncing" || _syncPop.manual || _syncPop.signingIn) return;
+    if (typeof syncBusy !== "undefined" && syncBusy) return;
+    var next = syncPopHasDirty() ? "error" : "synced";
+    // Written here as well, so the other tabs that show the same stale "Syncing" follow (the storage event).
+    try { localStorage.setItem("_syncState", next); } catch (e) {}
+    _syncPop.live = next;
+    syncPopRenderButton();
+    syncPopRenderBody();
+}
+
 /* ===== Open and close ===== */
 
 function syncPopClosed() {
@@ -376,6 +408,8 @@ function openSyncPopup() {
         gCloseSurface("api");
         return;
     }
+
+    syncPopReconcileStale();
 
     var pop = gEl("div", "g-pop sync-pop");
     pop.setAttribute("aria-label", "Sync");
@@ -449,6 +483,11 @@ function showSyncBubble(text, cls) {
         if (st === "syncing" || st === "error") _syncPop.justSynced = false;
         syncPopRenderButton();
         syncPopRenderBody();
+    });
+
+    // Back on this tab: a "Syncing" left behind by a closed tab is cleared.
+    document.addEventListener("visibilitychange", function () {
+        if (document.visibilityState === "visible") syncPopReconcileStale();
     });
 
     // Another tab changed the state.

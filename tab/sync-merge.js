@@ -360,7 +360,7 @@ async function fbListCollection(path, retry, pageToken) {
     var suffix = "?pageSize=500";
     if (pageToken) suffix += "&pageToken=" + encodeURIComponent(pageToken);
     try {
-        var r = await fetch(FB_BASE + "/" + path + suffix, {
+        var r = await syncFetch(FB_BASE + "/" + path + suffix, {
             headers: { Authorization: "Bearer " + (await fbToken()) }
         });
         if (r.status === 404) {
@@ -410,16 +410,12 @@ async function fbListCollectionAll(path) {
 
 async function ensureSyncSchemaMigrated(uid) {
     var metaPath = getSyncMetaDocPath(uid);
-    var meta = null;
-    try {
-        meta = await fbGet(metaPath);
-    } catch (e) {}
+    // A failed read (timeout, server error) must stop the migration: read as "no document" it would mark the
+    // account as migrated without its old data.
+    var meta = await fbGet(metaPath);
     if (meta && meta.schemaVersion >= SYNC_SCHEMA_VERSION) return meta;
 
-    var legacyDoc = null;
-    try {
-        legacyDoc = await fbGet(getLegacySyncDocPath(uid));
-    } catch (e) {}
+    var legacyDoc = await fbGet(getLegacySyncDocPath(uid));
 
     var now = Date.now();
     var writes = [];
@@ -442,11 +438,13 @@ async function ensureSyncSchemaMigrated(uid) {
         }
     }
 
-    writes.push(fbSet(metaPath, {
+    // Every data write settles first (the lock must not be released with one still on its way), and the
+    // "migrated" mark goes last: it is only written when all the data is there.
+    await syncSettleAll(writes);
+    await fbSet(metaPath, {
         schemaVersion: SYNC_SCHEMA_VERSION,
         migratedFromLegacyAt: legacyDoc ? now : null
-    }));
-    await Promise.all(writes);
+    });
     return {
         schemaVersion: SYNC_SCHEMA_VERSION,
         migratedFromLegacyAt: legacyDoc ? now : null
@@ -455,12 +453,12 @@ async function ensureSyncSchemaMigrated(uid) {
 
 async function loadRemoteSyncSnapshot(uid) {
     await ensureSyncSchemaMigrated(uid);
-    var results = await Promise.all([
+    var results = await syncSettleAll([
         fbListCollectionAll(getSyncCollectionPath(uid, "shortcuts")),
         fbListCollectionAll(getSyncCollectionPath(uid, "bookmarks")),
         fbListCollectionAll(getSyncCollectionPath(uid, "bookmarkFolders")),
-        fbGet(getSyncSettingsDocPath(uid)).catch(function () { return null; }),
-        fbGet(getSyncMetaDocPath(uid)).catch(function () { return null; }),
+        fbGet(getSyncSettingsDocPath(uid)),
+        fbGet(getSyncMetaDocPath(uid)),
         fbListCollectionAll(getSyncCollectionPath(uid, "aiRails"))
     ]);
     return {
@@ -491,11 +489,12 @@ function hasValidRemoteSyncStamps(doc, collectionKey, now) {
     return true;
 }
 
-function getRemoteVisibleSyncItems(remoteDocs, collectionKey) {
+// now: one clock reading for the whole merge, so the three readers below agree on every record.
+function getRemoteVisibleSyncItems(remoteDocs, collectionKey, now) {
     var config = getSyncCollectionConfig(collectionKey);
     var items = [];
     if (!Array.isArray(remoteDocs)) return items;
-    var now = Date.now();
+    if (now === undefined) now = Date.now();
     for (var i = 0; i < remoteDocs.length; i++) {
         var doc = cloneSyncValue(remoteDocs[i]);
         if (!doc || !doc.id || doc.deletedAt) continue;
@@ -508,23 +507,43 @@ function getRemoteVisibleSyncItems(remoteDocs, collectionKey) {
     return items;
 }
 
-function getRemoteDeletedSyncItems(remoteDocs, collectionKey) {
+function getRemoteDeletedSyncItems(remoteDocs, collectionKey, now) {
     var deleted = newSyncMap();
     if (!Array.isArray(remoteDocs)) return deleted;
+    if (now === undefined) now = Date.now();
     for (var i = 0; i < remoteDocs.length; i++) {
         var doc = remoteDocs[i];
         if (!doc || !doc.id || !doc.deletedAt) continue;
         if (!isSafeSyncDocId(collectionKey, doc.id)) continue;
-        if (typeof doc.deletedAt !== "number" || !isFinite(doc.deletedAt)) continue;
+        // The same rule as for any remote timestamp: -1, 1.5, a far future date or a string must not delete anything.
+        if (!isValidRemoteSyncStamp(doc.deletedAt, now)) continue;
         deleted[doc.id] = doc.deletedAt;
     }
     return deleted;
 }
 
+// The ids of remote records the stamp check refused (a bad deletedAt, or a bad updatedAt such as a clock more
+// than a day ahead). They are not merged, and they must not be replaced or deleted by this computer either:
+// the write step leaves them alone and the sync is reported as incomplete.
+function getRemoteRejectedSyncIds(remoteDocs, collectionKey, now) {
+    var rejected = newSyncMap();
+    if (!Array.isArray(remoteDocs)) return rejected;
+    if (now === undefined) now = Date.now();
+    for (var i = 0; i < remoteDocs.length; i++) {
+        var doc = remoteDocs[i];
+        if (!doc || !doc.id || !isSafeSyncDocId(collectionKey, doc.id)) continue;
+        var ok = doc.deletedAt ? isValidRemoteSyncStamp(doc.deletedAt, now) : hasValidRemoteSyncStamps(doc, collectionKey, now);
+        if (!ok) rejected[doc.id] = true;
+    }
+    return rejected;
+}
+
 function mergeRemoteSyncCollection(collectionKey, localItems, remoteDocs, localDeleted) {
     var config = getSyncCollectionConfig(collectionKey);
-    var remoteItems = getRemoteVisibleSyncItems(remoteDocs, collectionKey);
-    var remoteDeleted = getRemoteDeletedSyncItems(remoteDocs, collectionKey);
+    var now = Date.now();
+    var remoteItems = getRemoteVisibleSyncItems(remoteDocs, collectionKey, now);
+    var remoteDeleted = getRemoteDeletedSyncItems(remoteDocs, collectionKey, now);
+    var rejectedIds = getRemoteRejectedSyncIds(remoteDocs, collectionKey, now);
     var mergedItems = config.scopeKeyFn
         ? mergeScopedItems(localItems, remoteItems, localDeleted, remoteDeleted, config.isValidItem, config.scopeKeyFn)
         : mergeFlatItems(localItems, remoteItems, localDeleted, remoteDeleted, config.isValidItem);
@@ -532,12 +551,14 @@ function mergeRemoteSyncCollection(collectionKey, localItems, remoteDocs, localD
     return {
         remoteItems: remoteItems,
         remoteDeleted: remoteDeleted,
+        rejectedIds: rejectedIds,
         mergedItems: mergedItems,
         mergedDeleted: getMergedTombstones(localDeleted, remoteDeleted)
     };
 }
 
-function getCollectionRemoteWrites(collectionKey, mergedItems, mergedDeleted, remoteDocs) {
+// rejectedIds (optional): remote records that were refused by the stamp check. Nothing is written for them.
+function getCollectionRemoteWrites(collectionKey, mergedItems, mergedDeleted, remoteDocs, rejectedIds) {
     var remoteById = newSyncMap();
     var writes = {
         upserts: [],
@@ -556,12 +577,14 @@ function getCollectionRemoteWrites(collectionKey, mergedItems, mergedDeleted, re
             var activeDoc = buildActiveSyncItemDocument(collectionKey, mergedItems[j]);
             if (!isSafeSyncDocId(collectionKey, activeDoc.id)) continue;
             mergedById[activeDoc.id] = true;
+            if (syncHasOwn(rejectedIds, activeDoc.id)) continue;
             if (!syncDocMatches(remoteById[activeDoc.id], activeDoc)) writes.upserts.push(activeDoc);
         }
     }
 
     for (var id in mergedDeleted) {
         if (!syncHasOwn(mergedDeleted, id) || mergedById[id] || !isSafeSyncDocId(collectionKey, id)) continue;
+        if (syncHasOwn(rejectedIds, id)) continue;
         var deletedDoc = buildDeletedSyncItemDocument(id, mergedDeleted[id]);
         if (!syncDocMatches(remoteById[id], deletedDoc)) writes.tombstones.push(deletedDoc);
     }
@@ -572,7 +595,7 @@ function getCollectionRemoteWrites(collectionKey, mergedItems, mergedDeleted, re
 async function fbGet(path, retry) {
     if (retry === undefined) retry = true;
     try {
-        var r = await fetch(FB_BASE + "/" + path, {
+        var r = await syncFetch(FB_BASE + "/" + path, {
             headers: { Authorization: "Bearer " + (await fbToken()) }
         });
         if (r.status === 404) return null;
@@ -580,6 +603,7 @@ async function fbGet(path, retry) {
             await refreshToken();
             return fbGet(path, false);
         }
+        if (!r.ok) throw new Error("Read failed");
         var d = await r.json();
         return d.fields ? unmap(d) : null;
     } catch (e) {
@@ -599,7 +623,7 @@ async function fbGetMasked(path, fieldPaths, retry) {
         suffix = "?" + parts.join("&");
     }
     try {
-        var r = await fetch(FB_BASE + "/" + path + suffix, {
+        var r = await syncFetch(FB_BASE + "/" + path + suffix, {
             headers: { Authorization: "Bearer " + (await fbToken()) }
         });
         if (r.status === 404) return null;
@@ -647,7 +671,7 @@ async function fbSet(path, obj, retry) {
     if (retry === undefined) retry = true;
     if (typeof assertSyncAccount === "function") assertSyncAccount(path);
     try {
-        var r = await fetch(FB_BASE + "/" + path, {
+        var r = await syncFetch(FB_BASE + "/" + path, {
             method: "PATCH",
             headers: { Authorization: "Bearer " + (await fbToken()), "Content-Type": "application/json" },
             body: JSON.stringify({ fields: map(obj) })

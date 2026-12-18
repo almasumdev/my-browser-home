@@ -273,6 +273,40 @@ function cloneSyncValue(value) {
     return value == null ? value : JSON.parse(JSON.stringify(value));
 }
 
+// Every request of the sync and sign-in path ends after 30 seconds, the reading of the answer included. A
+// request that hangs would hold the sync lock (and so every other page) for good. A timeout is a normal
+// failure: the existing bounded retries handle it. Without AbortSignal.timeout (an old browser) the request
+// simply runs as before.
+var SYNC_FETCH_TIMEOUT_MS = 30000;
+
+function syncFetch(url, init) {
+    init = init || {};
+    try {
+        if (typeof AbortSignal !== "undefined" && AbortSignal && typeof AbortSignal.timeout === "function") {
+            init = Object.assign({}, init, { signal: AbortSignal.timeout(SYNC_FETCH_TIMEOUT_MS) });
+        }
+    } catch (e) {}
+    return fetch(url, init);
+}
+
+// Waits for every promise to settle, then throws the first error. Promise.all would throw at the first
+// failure while the other writes are still on their way, and the sync lock would be released under them.
+async function syncSettleAll(promises) {
+    var results = await Promise.allSettled(promises);
+    var values = [];
+    var failed = false;
+    var firstError = null;
+    for (var i = 0; i < results.length; i++) {
+        if (results[i].status === "rejected") {
+            if (!failed) { failed = true; firstError = results[i].reason; }
+        } else {
+            values.push(results[i].value);
+        }
+    }
+    if (failed) throw firstError;
+    return values;
+}
+
 async function fbToken() {
     if (currentUser && currentUser.token) return currentUser.token;
     var cached = JSON.parse(localStorage.getItem("_fbu") || "null");
@@ -288,7 +322,7 @@ async function fbToken() {
 async function refreshToken() {
     var started = readStoredSyncSession();
     if (!started || !started.refreshToken) throw new Error("Session expired. Please sign in again.");
-    var r = await fetch("https://securetoken.googleapis.com/v1/token?key=" + FB_KEY, {
+    var r = await syncFetch("https://securetoken.googleapis.com/v1/token?key=" + FB_KEY, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ grant_type: "refresh_token", refresh_token: started.refreshToken })
