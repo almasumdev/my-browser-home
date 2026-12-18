@@ -13,7 +13,8 @@
 //
 // commit() runs once: commitNow, then markSyncDirty for each key, then
 // commitLater, then autoSync. undo() resolves to false once committed, and also
-// when revert() resolves to false (the item was deleted elsewhere meanwhile).
+// when revert() resolves to false (the item was deleted elsewhere meanwhile). A refused Undo puts the
+// handle back to waiting, so the change still commits after the usual time.
 // A timer commits after SYNC_DEFER_MS. commitAllDeferredSyncChanges() commits
 // every open handle at once; it runs on pagehide and at the start of fbSaveAll.
 // Switching tabs does not commit, so Undo survives it.
@@ -114,23 +115,33 @@ function beginDeferredSyncChange(opts) {
                 entry.timer = null;
             }
             removeDeferredSyncEntry(entry);
+            var restored = false;
             try {
-                return (await entry.revert()) !== false;
+                restored = (await entry.revert()) !== false;
             } catch (e) {
                 logDeferredSyncError("revert", e);
-                return false;
             }
+            // A refused Undo must not leave the change open forever (the deletion would never get its
+            // tombstone): the handle goes back to waiting and commits after the usual time.
+            if (!restored) {
+                entry.done = false;
+                arm();
+            }
+            return restored;
         },
         isDone: function () {
             return entry.done;
         }
     };
 
-    deferredSyncEntries.push(entry);
-    entry.timer = setTimeout(function () {
-        entry.timer = null;
-        handle.commit();
-    }, SYNC_DEFER_MS);
+    function arm() {
+        deferredSyncEntries.push(entry);
+        entry.timer = setTimeout(function () {
+            entry.timer = null;
+            handle.commit();
+        }, SYNC_DEFER_MS);
+    }
+    arm();
     return handle;
 }
 

@@ -316,7 +316,7 @@ function aiRailsWithAdded(rails, opts, now, id) {
   var url = aiRailsCleanUrl(aiRailsNormalizeInput(opts && opts.url));
   if (!url) throw new Error(String(opts && opts.url || "").trim() ? AI_RAILS_MSG_BAD_LINK : AI_RAILS_MSG_EMPTY_LINK);
   if (aiRailsFindHost(next, url, null)) throw new Error(AI_RAILS_MSG_DUPLICATE);
-  if (next[side].length >= AI_RAILS_MAX_PER_SIDE) throw new Error(aiRailsFullMessage(side));
+  if (next[side].length >= AI_RAILS_MAX_PER_SIDE) throw new Error(aiRailsFullMessage(side, next[side].length));
   var name = aiRailsCleanName(opts && opts.name) || aiRailsDefaultName(url);
   var last = next[side].length ? Number(next[side][next[side].length - 1].orderKey) : 0;
   var item = {
@@ -331,8 +331,16 @@ function aiRailsWithAdded(rails, opts, now, id) {
   return { rails: next, item: item };
 }
 
-function aiRailsFullMessage(side) {
-  return "The " + side + " side is full. Remove one first, or add to the " + aiRailsOtherSide(side) + " side.";
+// storedCount is what is stored on that side (hidden items included): with seven stored, two must go before
+// one can be added. Without it, one.
+function aiRailsRemoveToAdd(storedCount) {
+  var n = typeof storedCount === "number" ? storedCount - AI_RAILS_MAX_PER_SIDE + 1 : 1;
+  if (n < 1) n = 1;
+  return n === 1 ? "one" : n === 2 ? "two" : String(n);
+}
+
+function aiRailsFullMessage(side, storedCount) {
+  return "The " + side + " side is full. Remove " + aiRailsRemoveToAdd(storedCount) + " first, or add to the " + aiRailsOtherSide(side) + " side.";
 }
 
 // changes: { name, url }. Returns the new value, or null when the id is gone.
@@ -371,7 +379,7 @@ function aiRailsWithSwitchedSide(rails, id, now) {
   var found = aiRailsFind(next, id);
   if (!found) return null;
   var target = aiRailsOtherSide(found.side);
-  if (next[target].length >= AI_RAILS_MAX_PER_SIDE) throw new Error(aiRailsFullMessage(target));
+  if (next[target].length >= AI_RAILS_MAX_PER_SIDE) throw new Error(aiRailsFullMessage(target, next[target].length));
   var moved = next[found.side].splice(found.index, 1)[0];
   var last = next[target].length ? Number(next[target][next[target].length - 1].orderKey) : 0;
   moved.orderKey = String(last + AI_RAILS_ORDER_GAP);
@@ -488,8 +496,9 @@ function softDeleteAiRail(id) {
           if (isSyncIdTombstoned(AI_RAILS_KEY, id)) return false;
           var now = await getAiRailsAll();
           if (aiRailsFind(now, id)) return true;
-          // The site was added again meanwhile, or the side filled up: it cannot come back.
-          if (aiRailsFindHost(now, snapshot.url, null) || now[side].length >= AI_RAILS_MAX_PER_SIDE) return false;
+          // The site was added again meanwhile: it cannot come back (one site shows once). The six per side
+          // limit is for adding, not for this: the item was stored before, and may sit beside hidden ones.
+          if (aiRailsFindHost(now, snapshot.url, null)) return false;
           var restored = JSON.parse(JSON.stringify(snapshot));
           restored.updatedAt = Date.now();
           now[side].splice(Math.min(index, now[side].length), 0, restored);

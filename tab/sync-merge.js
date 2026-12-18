@@ -76,12 +76,13 @@ function normalizeScopedPositions(items, scopeKeyFn, isValidItem) {
     if (typeof isValidItem !== "function") isValidItem = isUrlSyncItem;
     if (typeof scopeKeyFn !== "function") scopeKeyFn = function () { return "__root__"; };
 
-    var groups = {};
+    // A map without a prototype: a folder id like "constructor" must not find an inherited property.
+    var groups = newSyncMap();
     var groupKeys = [];
     for (var i = 0; i < items.length; i++) {
         if (!isValidItem(items[i])) continue;
         var scopeKey = getScopeKey(scopeKeyFn(items[i]));
-        if (!groups[scopeKey]) {
+        if (!syncHasOwn(groups, scopeKey)) {
             groups[scopeKey] = [];
             groupKeys.push(scopeKey);
         }
@@ -261,7 +262,9 @@ function getSyncCollectionPath(uid, collectionKey) {
     return getSyncUserRoot(uid) + "/" + collectionKey;
 }
 
+// Every caller is covered here: an id that could point elsewhere in Firestore never becomes a path.
 function getSyncItemDocPath(uid, collectionKey, itemId) {
+    if (!isSafeSyncDocId(collectionKey, itemId)) throw new Error("Unsafe sync id for " + collectionKey);
     return getSyncCollectionPath(uid, collectionKey) + "/" + itemId;
 }
 
@@ -428,6 +431,8 @@ async function ensureSyncSchemaMigrated(uid) {
             for (var j = 0; j < items.length; j++) {
                 var item = cloneSyncDocForCollection(collectionKey, items[j]);
                 if (!config.isValidItem(item)) continue;
+                // A legacy record with an id that cannot be a document id stays local only.
+                if (!isSafeSyncDocId(collectionKey, item.id)) continue;
                 writes.push(fbSet(getSyncItemDocPath(uid, collectionKey, item.id), buildActiveSyncItemDocument(collectionKey, item)));
             }
         }
@@ -468,14 +473,34 @@ async function loadRemoteSyncSnapshot(uid) {
     };
 }
 
+// A remote timestamp that may take part in conflict resolution: a whole number above zero, not more than a
+// day ahead of this computer's clock. Anything else (a string, 1e15, a missing value) is not trusted: the
+// record is ignored, and no stand-in such as Date.now() is made up for it.
+var SYNC_FUTURE_STAMP_SLACK_MS = 24 * 60 * 60 * 1000;
+
+function isValidRemoteSyncStamp(value, now) {
+    return typeof value === "number" && isFinite(value) && Math.floor(value) === value &&
+        value > 0 && value <= now + SYNC_FUTURE_STAMP_SLACK_MS;
+}
+
+function hasValidRemoteSyncStamps(doc, collectionKey, now) {
+    if (!isValidRemoteSyncStamp(doc.updatedAt, now)) return false;
+    // addedAt only exists on AI tools; when it is there it must be valid too.
+    if (collectionKey === "aiRails" && doc.addedAt !== undefined && doc.addedAt !== null &&
+        !isValidRemoteSyncStamp(doc.addedAt, now)) return false;
+    return true;
+}
+
 function getRemoteVisibleSyncItems(remoteDocs, collectionKey) {
     var config = getSyncCollectionConfig(collectionKey);
     var items = [];
     if (!Array.isArray(remoteDocs)) return items;
+    var now = Date.now();
     for (var i = 0; i < remoteDocs.length; i++) {
         var doc = cloneSyncValue(remoteDocs[i]);
         if (!doc || !doc.id || doc.deletedAt) continue;
         if (!isSafeSyncDocId(collectionKey, doc.id)) continue;
+        if (!hasValidRemoteSyncStamps(doc, collectionKey, now)) continue;
         var normalized = cloneSyncDocForCollection(collectionKey, doc);
         if (!config.isValidItem(normalized)) continue;
         items.push(normalized);

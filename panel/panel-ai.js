@@ -12,7 +12,7 @@
 var PANEL_AI_EMPTY = "Add AI tools here. They show as round icons on the sides of your new tab.";
 var PANEL_AI_SIDE_EMPTY = "Nothing on this side yet.";
 var PANEL_AI_HINT_OTHER = "Uses the site's own icon.";
-var PANEL_AI_MSG_NO_UNDO = "Couldn't undo. The site is back already, or that side is full.";
+var PANEL_AI_MSG_NO_UNDO = "Couldn't undo. The site is back already.";
 var PANEL_AI_MSG_SAVE_FAILED = "Couldn't save. Try again.";
 // Letter circle colours for the suggestions (white letter on each, so all are dark enough to read).
 var PANEL_AI_MONO_COLORS = {
@@ -43,6 +43,9 @@ var panelAi = {
   seg: null,
   side: "left",
   rails: aiRailsEmpty(),
+  // Everything that is stored (hidden items too). rails is only the shown part. Duplicate checks and the
+  // limit for adding use all.
+  all: aiRailsEmpty(),
   sig: null,
   editingId: null,
   editRow: null,
@@ -102,16 +105,18 @@ function panelAiReadMirror() {
 }
 
 function panelAiLoad() {
-  return getAiRails().then(panelAiRender).catch(function () { panelAiRender(null); });
+  return getAiRailsAll().then(panelAiRender).catch(function () { panelAiRender(null); });
 }
 
 /* ===== The two lists ===== */
 
 function panelAiRender(value) {
   if (!panelAi.built) return;
-  var rails = sanitizeAiRails(value);
-  var sig = JSON.stringify(rails);
+  var all = sanitizeAiRailsAll(value);
+  var rails = aiRailsDisplay(all);
+  var sig = JSON.stringify(all);
   panelAi.rails = rails;
+  panelAi.all = all;
   panelAiRenderGrid();
   if (sig === panelAi.sig) return;
   panelAi.sig = sig;
@@ -135,7 +140,7 @@ function panelAiRender(value) {
     empty.appendChild(gEl("p", "pai-empty-text", PANEL_AI_EMPTY));
     body.appendChild(empty);
   } else {
-    ["left", "right"].forEach(function (side) { body.appendChild(panelAiGroup(side, rails[side])); });
+    ["left", "right"].forEach(function (side) { body.appendChild(panelAiGroup(side, rails[side], all[side].length - rails[side].length)); });
   }
 
   // The focus stays where it was (the edit form is moved, not rebuilt), else it goes to the same row.
@@ -148,14 +153,21 @@ function panelAiRender(value) {
   panelAiRestoreFocus(true);
 }
 
-function panelAiGroup(side, items) {
+function panelAiGroup(side, items, hidden) {
   var group = gEl("div", "pai-group");
   var head = gEl("div", "pai-group-head");
   var label = gEl("h3", "g-section-label pai-group-label", PANEL_AI_SIDE_LABEL[side]);
   label.id = "pai-group-" + side;
   head.appendChild(label);
-  var count = gEl("span", "pai-count", items.length + " of " + AI_RAILS_MAX_PER_SIDE);
-  count.setAttribute("aria-label", items.length + " of " + AI_RAILS_MAX_PER_SIDE + " used");
+  // "6 of 6", and " · 1 hidden" when more are stored than shown (two computers each added a sixth one).
+  var countText = items.length + " of " + AI_RAILS_MAX_PER_SIDE;
+  var countLabel = items.length + " of " + AI_RAILS_MAX_PER_SIDE + " used";
+  if (hidden > 0) {
+    countText += " \u00b7 " + hidden + " hidden";
+    countLabel += ", " + hidden + " hidden";
+  }
+  var count = gEl("span", "pai-count", countText);
+  count.setAttribute("aria-label", countLabel);
   head.appendChild(count);
   group.appendChild(head);
 
@@ -290,7 +302,7 @@ function panelAiStartEdit(id) {
   panelAi.editingId = id;
   panelAi.editRow = panelAiEditRow(found.item);
   panelAi.sig = null;
-  panelAiRender(panelAi.rails);
+  panelAiRender(panelAi.all);
   var name = panelAi.editRow.querySelector("input");
   if (name) { name.focus(); name.select(); }
 }
@@ -300,7 +312,7 @@ function panelAiEndEdit(id) {
   panelAi.editRow = null;
   panelAi.focusId = id;
   panelAi.sig = null;
-  panelAiRender(panelAi.rails);
+  panelAiRender(panelAi.all);
   panelAiRestoreFocus(true);
 }
 
@@ -506,7 +518,7 @@ function panelAiPick(p) {
 // Marks the providers that are already added (a check) and greys all of them when the side is full.
 function panelAiRenderGrid() {
   if (!panelAi.grid) return;
-  var rails = panelAi.rails;
+  var rails = panelAi.all;
   var full = rails[panelAi.side].length >= AI_RAILS_MAX_PER_SIDE;
   Array.prototype.forEach.call(panelAi.grid.children, function (b) {
     var p = null;
@@ -521,7 +533,7 @@ function panelAiRenderGrid() {
     b.setAttribute("aria-label", added ? p.name + ", already added" : "Add " + p.name + " to the " + panelAi.side + " side");
   });
   panelAi.fullHint.hidden = !full;
-  if (full) panelAi.fullHint.textContent = aiRailsFullMessage(panelAi.side);
+  if (full) panelAi.fullHint.textContent = aiRailsFullMessage(panelAi.side, rails[panelAi.side].length);
   if (panelAi.addBtn) panelAi.addBtn.disabled = full;
 }
 
@@ -554,7 +566,7 @@ function panelAiShowOtherError(message) {
 function panelAiAddOther() {
   var check = panelAiCheckLink(panelAi.input.value);
   if (!check.ok) { panelAiShowOtherError(check.message); return; }
-  if (aiRailsFindHost(panelAi.rails, check.url, null)) { panelAiShowOtherError(AI_RAILS_MSG_DUPLICATE); return; }
+  if (aiRailsFindHost(panelAi.all, check.url, null)) { panelAiShowOtherError(AI_RAILS_MSG_DUPLICATE); return; }
   panelAi.addBtn.disabled = true;
   addAiRail({ url: check.url, name: aiRailsDefaultName(check.url), side: panelAi.side }).then(function (item) {
     panelAi.addBtn.disabled = false;

@@ -41,7 +41,9 @@ async function signIn() {
         email: d.email,
         displayName: d.displayName || "",
         token: d.idToken,
-        refreshToken: d.refreshToken || ""
+        refreshToken: d.refreshToken || "",
+        // New on every sign-in, gone with the sign-out (see reconcileSyncUser in sync.js).
+        gen: newSyncSessionId()
     };
 
     localStorage.setItem("_fbu", JSON.stringify(currentUser));

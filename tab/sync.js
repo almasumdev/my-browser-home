@@ -186,24 +186,58 @@ async function waitForSyncReady() {
 // The sign-in is kept in localStorage ("_fbu"), which every extension page shares, but each page keeps its
 // own copy in memory (currentUser). A page that stays open (the side panel) must not go on using an account
 // that was signed out or switched in another tab. This brings the copy in line with the stored sign-in:
-// signed out there means signed out here, another account there means that account here.
-function reconcileSyncUser() {
-    if (!currentUser || typeof localStorage === "undefined") return currentUser;
+// signed out there means signed out here, another account there means that account here, and a sign-in there
+// while this page is signed out means signed in here.
+//
+// A sign-in also carries a session id ("gen"), new on every sign-in and gone with the sign-out. A uid alone
+// cannot tell "still the same session" from "signed out and in again", so work that runs for a while (a token
+// refresh, a sync) remembers { uid, gen } and checks it again before it stores or uploads anything.
+function newSyncSessionId() {
+    try {
+        if (typeof crypto !== "undefined" && crypto && typeof crypto.randomUUID === "function") return crypto.randomUUID();
+    } catch (e) {}
+    return "s" + Date.now().toString(36) + Math.random().toString(36).slice(2, 12);
+}
+
+function readStoredSyncSession() {
+    if (typeof localStorage === "undefined") return null;
     var stored = null;
     try { stored = JSON.parse(localStorage.getItem("_fbu") || "null"); } catch (e) { stored = null; }
+    return stored && typeof stored === "object" ? stored : null;
+}
+
+function sameSyncSession(a, b) {
+    return !!(a && b && a.uid && a.uid === b.uid && String(a.gen || "") === String(b.gen || ""));
+}
+
+function reconcileSyncUser() {
+    if (typeof localStorage === "undefined") return currentUser;
+    var stored = readStoredSyncSession();
     if (stored && stored.token && stored.uid) {
-        if (stored.uid !== currentUser.uid) {
+        if (!currentUser) {
+            // Signed in from another tab while this page was signed out.
             stopRealtimeDocumentListener();
             lastSeenRemoteRevision = null;
             currentUser = stored;
             syncId = stored.uid;
             docPath = "users/" + stored.uid + "/data/main";
             if (typeof updateSyncUI === "function") updateSyncUI(currentUser);
-        } else if (stored.token !== currentUser.token) {
+            if (typeof autoSync === "function" && typeof hasDirtySyncState === "function" && hasDirtySyncState()) {
+                autoSync({ reason: "signin-resume" });
+            }
+        } else if (stored.uid !== currentUser.uid) {
+            stopRealtimeDocumentListener();
+            lastSeenRemoteRevision = null;
+            currentUser = stored;
+            syncId = stored.uid;
+            docPath = "users/" + stored.uid + "/data/main";
+            if (typeof updateSyncUI === "function") updateSyncUI(currentUser);
+        } else if (stored.token !== currentUser.token || String(stored.gen || "") !== String(currentUser.gen || "")) {
             currentUser = stored;
         }
         return currentUser;
     }
+    if (!currentUser) return null;
     stopRealtimeDocumentListener();
     lastSeenRemoteRevision = null;
     currentUser = null;
@@ -216,6 +250,17 @@ function reconcileSyncUser() {
 function getSyncId() {
     reconcileSyncUser();
     return currentUser ? currentUser.uid : null;
+}
+
+// The signed-in session right now, { uid, gen }, or null.
+function getSyncSession() {
+    reconcileSyncUser();
+    return currentUser ? { uid: currentUser.uid, gen: currentUser.gen || "" } : null;
+}
+
+// True while the signed-in session is still the one that was captured with getSyncSession().
+function syncSessionMatches(session) {
+    return sameSyncSession(getSyncSession(), session);
 }
 
 // Every write goes to users/{uid}/...: refuse it when that is not the account signed in right now.
@@ -238,21 +283,36 @@ async function fbToken() {
     throw new Error("Not signed in. Click the sync button.");
 }
 
+// A refresh that finishes after a sign-out (or after another sign-in) must not bring the old account back:
+// the result is stored only if the stored session is still the one the refresh started with.
 async function refreshToken() {
-    var cached = JSON.parse(localStorage.getItem("_fbu") || "null");
-    if (!cached || !cached.refreshToken) throw new Error("Session expired. Please sign in again.");
+    var started = readStoredSyncSession();
+    if (!started || !started.refreshToken) throw new Error("Session expired. Please sign in again.");
     var r = await fetch("https://securetoken.googleapis.com/v1/token?key=" + FB_KEY, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ grant_type: "refresh_token", refresh_token: cached.refreshToken })
+        body: JSON.stringify({ grant_type: "refresh_token", refresh_token: started.refreshToken })
     });
     var d = await r.json();
     if (!d.id_token) throw new Error("Session expired. Please sign in again.");
-    cached.token = d.id_token;
-    cached.refreshToken = d.refresh_token || cached.refreshToken;
-    currentUser = cached;
-    localStorage.setItem("_fbu", JSON.stringify(currentUser));
-    return cached.token;
+    var stored = readStoredSyncSession();
+    if (!sameSyncSession(stored, started)) throw new Error("The signed-in account changed. Sync stopped.");
+    stored.token = d.id_token;
+    stored.refreshToken = d.refresh_token || stored.refreshToken;
+    currentUser = stored;
+    localStorage.setItem("_fbu", JSON.stringify(stored));
+    return stored.token;
+}
+
+// One lock for the whole extension: a merge and the push that follows it run alone, across the new tab pages
+// and the side panel, so two pages never merge and upload at the same time. Without Web Locks (very old
+// browser) the work simply runs, as it did before.
+var SYNC_LOCK_NAME = "mct-sync";
+
+function withSyncLock(work) {
+    var locks = typeof navigator !== "undefined" && navigator ? navigator.locks : null;
+    if (!locks || typeof locks.request !== "function") return Promise.resolve().then(work);
+    return locks.request(SYNC_LOCK_NAME, work);
 }
 
 function sendToServiceWorker(msg, retries) {

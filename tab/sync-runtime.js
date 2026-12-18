@@ -85,13 +85,60 @@ function localSyncRevision(shortcuts, bookmarks, folders, bg, aiRailsRaw) {
     return JSON.stringify([shortcuts, bookmarks, folders, bg === undefined ? null : bg, aiRailsRaw === undefined ? null : aiRailsRaw]);
 }
 
+// The five stored values a merge reads, in the order of SYNC_REVISION_KEYS, from one read of the storage so
+// they all belong to the same moment. aiRails only on a page that merges it (withAiRails).
+var SYNC_REVISION_KEYS = ["shortcuts", "bookmarks", "bookmarkFolders", "customBg", "aiRails"];
+
+async function readLocalSyncParts(withAiRails) {
+    var keys = SYNC_REVISION_KEYS.slice(0, withAiRails ? 5 : 4);
+    var got = {};
+    if (typeof syncGetMany === "function") {
+        got = await syncGetMany(keys);
+    } else {
+        for (var i = 0; i < keys.length; i++) got[keys[i]] = await syncGet(keys[i]);
+    }
+    return [
+        got.shortcuts || [],
+        got.bookmarks || [],
+        got.bookmarkFolders || [],
+        got.customBg === undefined ? null : got.customBg,
+        withAiRails && got.aiRails !== undefined ? got.aiRails : null
+    ];
+}
+
 async function readLocalSyncRevision(withAiRails) {
-    var shortcuts = (await syncGet("shortcuts")) || [];
-    var bookmarks = (await syncGet("bookmarks")) || [];
-    var folders = (await syncGet("bookmarkFolders")) || [];
-    var bg = await syncGet("customBg");
-    var aiRailsRaw = withAiRails ? await syncGet("aiRails") : null;
-    return localSyncRevision(shortcuts, bookmarks, folders, bg, aiRailsRaw);
+    var parts = await readLocalSyncParts(withAiRails);
+    return localSyncRevision(parts[0], parts[1], parts[2], parts[3], parts[4]);
+}
+
+// Shortcuts from the first versions have no id. The merge gives them one, but only in memory, and a merge
+// that changes nothing else never saved it: the next sync made another id and the shortcut was there twice.
+// The ids are saved once here, before anything is merged (the caller holds the sync lock).
+async function persistMissingSyncItemIds() {
+    var keys = ["shortcuts", "bookmarks", "bookmarkFolders"];
+    var got = {};
+    if (typeof syncGetMany === "function") {
+        got = await syncGetMany(keys);
+    } else {
+        for (var k = 0; k < keys.length; k++) got[keys[k]] = await syncGet(keys[k]);
+    }
+    var write = null;
+    for (var i = 0; i < keys.length; i++) {
+        var list = got[keys[i]];
+        if (!Array.isArray(list)) continue;
+        var changed = false;
+        for (var j = 0; j < list.length; j++) {
+            if (list[j] && typeof list[j] === "object" && !list[j].id) {
+                list[j].id = crypto.randomUUID();
+                changed = true;
+            }
+        }
+        if (changed) {
+            if (!write) write = {};
+            write[keys[i]] = list;
+        }
+    }
+    if (write) await syncSet(write);
 }
 
 async function buildSyncMergeState(remoteSnapshot, source) {
@@ -99,6 +146,7 @@ async function buildSyncMergeState(remoteSnapshot, source) {
     if (typeof drainSyncOutbox === "function") {
         try { await drainSyncOutbox(); } catch (e) {}
     }
+    await persistMissingSyncItemIds();
     var localShortcuts = (await syncGet("shortcuts")) || [];
     var localBookmarks = (await syncGet("bookmarks")) || [];
     var localFolders = (await syncGet("bookmarkFolders")) || [];
@@ -181,8 +229,12 @@ function unionTombstonesAddedSinceSnapshot(snapshotState, mergedState, currentSt
     return result;
 }
 
-async function applyMergedSyncState(mergeState, source) {
+// session ({ uid, gen } from getSyncSession) is the sign-in the merge was made for. It is checked again right
+// before the local write: another account's data must never be written while the person has switched. When it
+// no longer matches, nothing is written (the result has aborted: true) and every dirty flag stays.
+async function applyMergedSyncState(mergeState, source, session) {
     source = source || "sync";
+    if (session && !syncSessionMatches(session)) return { aborted: true, changed: false };
     var uiRefresh = buildSyncUiRefreshDetail({
         shortcuts: mergeState.localShortcuts,
         bookmarks: mergeState.localBookmarks,
@@ -236,6 +288,11 @@ async function applyMergedSyncState(mergeState, source) {
             return { changed: false, stale: true, summary: mergedSummary, uiRefresh: uiRefresh };
         }
     }
+    // No await between this check and the write below.
+    if (session && !syncSessionMatches(session)) {
+        logSyncEvent(source, "aborted", { reason: "account-changed" });
+        return { aborted: true, changed: false };
+    }
 
     var mergedWrite = {
         shortcuts: mergeState.mergedShortcuts,
@@ -277,36 +334,86 @@ function syncClearableDirtyKeys(mergeState) {
 
 // Merges the remote snapshot into local storage. When local data was saved while the merge ran, the merge is
 // done again on the new local data (a few tries) instead of overwriting it. Resolves to null when the signed-in
-// account changed meanwhile: nothing is written then.
+// session (uid and sign-in id) changed meanwhile: nothing is written then.
 var SYNC_MERGE_ATTEMPTS = 3;
 
-async function mergeAndApplyRemoteSnapshot(remoteSnapshot, source, uid) {
+async function mergeAndApplyRemoteSnapshot(remoteSnapshot, source, session) {
     for (var attempt = 0; attempt < SYNC_MERGE_ATTEMPTS; attempt++) {
-        if (getSyncId() !== uid) return null;
+        if (!syncSessionMatches(session)) return null;
         var mergeState = await buildSyncMergeState(remoteSnapshot, source);
-        if (getSyncId() !== uid) return null;
-        var applied = await applyMergedSyncState(mergeState, source);
+        if (!syncSessionMatches(session)) return null;
+        var applied = await applyMergedSyncState(mergeState, source, session);
+        if (applied.aborted) return null;
         if (!applied.stale) return { mergeState: mergeState, applied: applied };
     }
     throw new Error("Your data kept changing while syncing. It will try again.");
 }
 
+// What local storage holds right after a finished merge: the merged values when it wrote them, else what it read.
+function expectedLocalPartsAfterMerge(mergeState, applied) {
+    if (!applied.changed) return JSON.parse(mergeState.localRevision);
+    return [
+        mergeState.mergedShortcuts,
+        mergeState.mergedBookmarks,
+        mergeState.mergedFolders,
+        mergeState.mergedBg === undefined ? null : mergeState.mergedBg,
+        mergeState.aiRailsLoaded ? mergeState.mergedAiRails : null
+    ];
+}
+
+// The dirty keys that may be cleared once a sync has pushed (or found nothing to push): only those whose value
+// in local storage is still the one that was merged and pushed. A key that was saved again meanwhile (in this
+// page or another) stays dirty, so its newer value is pushed by the next sync.
+async function syncKeysSafeToClear(mergeState, applied) {
+    var allowed = syncClearableDirtyKeys(mergeState);
+    var expected = expectedLocalPartsAfterMerge(mergeState, applied);
+    var current = await readLocalSyncParts(mergeState.aiRailsLoaded);
+    var keys = [];
+    for (var i = 0; i < SYNC_REVISION_KEYS.length; i++) {
+        if (allowed.indexOf(SYNC_REVISION_KEYS[i]) === -1) continue;
+        if (JSON.stringify(expected[i]) === JSON.stringify(current[i])) keys.push(SYNC_REVISION_KEYS[i]);
+    }
+    return keys;
+}
+
+// Runs the remote writes a few at a time. The signed-in session is checked before every batch: when it
+// changed, the rest is not sent (returns false) and nothing is marked as synced.
+var SYNC_WRITE_BATCH = 20;
+
+async function runSyncWriteBatches(jobs, session) {
+    for (var i = 0; i < jobs.length; i += SYNC_WRITE_BATCH) {
+        if (!syncSessionMatches(session)) return false;
+        await Promise.all(jobs.slice(i, i + SYNC_WRITE_BATCH).map(function (job) {
+            return fbSet(job.path, job.obj);
+        }));
+    }
+    return true;
+}
+
+// The whole push (merge, local write, remote writes, dirty flags) runs under the sync lock, so two pages of
+// the extension never push at once.
 async function fbSaveAll() {
-    var uid = getSyncId();
-    if (!uid) return;
+    var session = getSyncSession();
+    if (!session) return;
+    return withSyncLock(function () { return fbSaveAllLocked(session); });
+}
+
+async function fbSaveAllLocked(session) {
+    // Waiting for the lock can take a while: the sign-in may have changed.
+    if (!syncSessionMatches(session)) return;
     if (typeof commitAllDeferredSyncChanges === "function") commitAllDeferredSyncChanges();
     var dirtySnapshotAt = Date.now();
     var iconBefore = "";
     try { iconBefore = localStorage.getItem("_syncState") || ""; } catch (e) {}
     setSyncIcon("syncing");
     try {
-        syncId = uid;
+        syncId = session.uid;
         docPath = getLegacySyncDocPath(syncId);
 
         var remoteSnapshot = await loadRemoteSyncSnapshot(syncId);
-        var merged = await mergeAndApplyRemoteSnapshot(remoteSnapshot, "push", uid);
+        var merged = await mergeAndApplyRemoteSnapshot(remoteSnapshot, "push", session);
         // Signed out, or another account, while this ran (in another tab): nothing is uploaded.
-        if (!merged || getSyncId() !== uid) {
+        if (!merged || !syncSessionMatches(session)) {
             if (iconBefore) setSyncIcon(iconBefore);
             return;
         }
@@ -322,7 +429,7 @@ async function fbSaveAll() {
             ? remoteSnapshot.settings.updatedAt
             : (isSyncDirty("customBg") ? Date.now() : (remoteSnapshot.settings && remoteSnapshot.settings.updatedAt ? remoteSnapshot.settings.updatedAt : Date.now()));
         var expectedSettings = buildSyncSettingsDocument(mergeState.mergedBg, settingsUpdatedAt);
-        var writeOps = [];
+        var writeJobs = [];
         var collectionWrites = {
             shortcuts: shortcutWrites,
             bookmarks: bookmarkWrites,
@@ -334,26 +441,31 @@ async function fbSaveAll() {
             if (!Object.prototype.hasOwnProperty.call(collectionWrites, collectionKey)) continue;
             var collectionWrite = collectionWrites[collectionKey];
             for (var i = 0; i < collectionWrite.upserts.length; i++) {
-                writeOps.push(fbSet(getSyncItemDocPath(syncId, collectionKey, collectionWrite.upserts[i].id), collectionWrite.upserts[i]));
+                writeJobs.push({ path: getSyncItemDocPath(syncId, collectionKey, collectionWrite.upserts[i].id), obj: collectionWrite.upserts[i] });
             }
             for (var j = 0; j < collectionWrite.tombstones.length; j++) {
-                writeOps.push(fbSet(getSyncItemDocPath(syncId, collectionKey, collectionWrite.tombstones[j].id), collectionWrite.tombstones[j]));
+                writeJobs.push({ path: getSyncItemDocPath(syncId, collectionKey, collectionWrite.tombstones[j].id), obj: collectionWrite.tombstones[j] });
             }
         }
 
         if (!syncDocMatches(remoteSnapshot.settings, expectedSettings)) {
-            writeOps.push(fbSet(getSyncSettingsDocPath(syncId), expectedSettings));
+            writeJobs.push({ path: getSyncSettingsDocPath(syncId), obj: expectedSettings });
         }
 
-        if (writeOps.length === 0 && !applied.changed) {
+        if (writeJobs.length === 0 && !applied.changed) {
             logSyncEvent("push", "noop", { reason: "no-item-writes" });
-            clearSyncDirty(syncClearableDirtyKeys(mergeState), dirtySnapshotAt);
+            clearSyncDirty(await syncKeysSafeToClear(mergeState, applied), dirtySnapshotAt);
             setSyncIcon("synced");
             return;
         }
 
         try {
-            await Promise.all(writeOps);
+            var sent = await runSyncWriteBatches(writeJobs, session);
+            if (!sent) {
+                logSyncEvent("push", "aborted", { reason: "account-changed" });
+                if (iconBefore) setSyncIcon(iconBefore);
+                return;
+            }
             lastWrittenHash = JSON.stringify({
                 shortcuts: mergeState.mergedShortcuts,
                 bookmarks: mergeState.mergedBookmarks,
@@ -364,13 +476,13 @@ async function fbSaveAll() {
             });
             lastSeenRemoteRevision = settingsUpdatedAt;
             logSyncEvent("push", "success", {
-                writes: writeOps.length,
+                writes: writeJobs.length,
                 shortcuts: shortcutWrites.upserts.length + shortcutWrites.tombstones.length,
                 bookmarks: bookmarkWrites.upserts.length + bookmarkWrites.tombstones.length,
                 bookmarkFolders: folderWrites.upserts.length + folderWrites.tombstones.length,
                 aiRails: aiRailWrites.upserts.length + aiRailWrites.tombstones.length
             });
-            clearSyncDirty(syncClearableDirtyKeys(mergeState), dirtySnapshotAt);
+            clearSyncDirty(await syncKeysSafeToClear(mergeState, applied), dirtySnapshotAt);
             setSyncIcon("synced");
         } catch (e) {
             logSyncEvent("push", "error", {
@@ -386,21 +498,30 @@ async function fbSaveAll() {
 }
 
 async function fbLoadAll() {
-    var uid = getSyncId();
-    if (!uid) return;
-    syncId = uid;
+    var session = getSyncSession();
+    if (!session) return;
+    syncId = session.uid;
     docPath = getLegacySyncDocPath(syncId);
+    if (hasDirtySyncState()) {
+        logSyncEvent("pull", "skip", { reason: "local-dirty" });
+        return;
+    }
+    return withSyncLock(function () { return fbLoadAllLocked(session); });
+}
+
+async function fbLoadAllLocked(session) {
+    if (!syncSessionMatches(session)) return;
+    // Another page may have saved something while this one waited for the lock.
     if (hasDirtySyncState()) {
         logSyncEvent("pull", "skip", { reason: "local-dirty" });
         return;
     }
     var dirtySnapshotAt = Date.now();
     try {
-        var remoteSnapshot = await loadRemoteSyncSnapshot(syncId);
-        var merged = await mergeAndApplyRemoteSnapshot(remoteSnapshot, "pull", uid);
+        var remoteSnapshot = await loadRemoteSyncSnapshot(session.uid);
+        var merged = await mergeAndApplyRemoteSnapshot(remoteSnapshot, "pull", session);
         if (!merged) return;
-        var mergeState = merged.mergeState;
-        clearSyncDirty(syncClearableDirtyKeys(mergeState), dirtySnapshotAt);
+        clearSyncDirty(await syncKeysSafeToClear(merged.mergeState, merged.applied), dirtySnapshotAt);
         setSyncIcon("synced");
     } catch (e) {
         logSyncEvent("pull", "error", { docPath: docPath, message: e && e.message ? e.message : String(e) });

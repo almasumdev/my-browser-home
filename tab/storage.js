@@ -90,6 +90,26 @@ function syncGet(key) {
     });
 }
 
+// Several keys in one read, so they all come from the same moment (separate reads can see a save made by
+// another page in between). The app's own data keys fall back to the localStorage mirror like syncGet.
+function syncGetMany(keys) {
+    return new Promise(function (resolve) {
+        chrome.storage.local.get(keys, function (result) {
+            var out = {};
+            for (var i = 0; i < keys.length; i++) {
+                var key = keys[i];
+                if (result && result[key] !== undefined) {
+                    out[key] = result[key];
+                } else if (isAppSyncDataKey(key)) {
+                    var localRaw = localStorage.getItem(key);
+                    try { out[key] = localRaw ? JSON.parse(localRaw) : localRaw; } catch (e) { out[key] = localRaw; }
+                }
+            }
+            resolve(out);
+        });
+    });
+}
+
 function syncSet(obj) {
     return new Promise(function (resolve) {
         rememberLocalSyncWrite(obj);
