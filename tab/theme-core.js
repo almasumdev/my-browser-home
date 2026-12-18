@@ -554,17 +554,56 @@ var READ_TONE_NO_PHOTO = "dark";           // the navy page: one dark tone for t
 // 10th percentile: the darkest (or brightest) tenth of the area still has to read.
 function lowPercentile(values, p) {
   if (!values.length) return 21;
-  var v = values.slice().sort(function (a, b) { return a - b; });
-  return v[Math.min(v.length - 1, Math.floor(p * v.length))];
+  // A selection on a typed copy gives the same value as a full sort, without the sort.
+  return kthSmallest(Float64Array.from(values), Math.min(values.length - 1, Math.floor(p * values.length)));
+}
+
+// The value at index k once arr is sorted ascending. Reorders arr (quickselect).
+function kthSmallest(arr, k) {
+  var lo = 0, hi = arr.length - 1;
+  while (lo < hi) {
+    var pivot = arr[(lo + hi) >> 1], i = lo, j = hi;
+    while (i <= j) {
+      while (arr[i] < pivot) i++;
+      while (arr[j] > pivot) j--;
+      if (i <= j) { var t = arr[i]; arr[i] = arr[j]; arr[j] = t; i++; j--; }
+    }
+    if (k <= j) hi = j;
+    else if (k >= i) lo = i;
+    else return arr[k];
+  }
+  return arr[k];
+}
+
+// Luminance of each pixel of a sample set, worked out once per set (the same pixels are measured many
+// times, with every ink and veil step).
+var pixelLumCache = typeof WeakMap === "function" ? new WeakMap() : null;
+function pixelLuminances(pixels) {
+  var hit = pixelLumCache && pixelLumCache.get(pixels);
+  if (hit && hit.length === pixels.length) return hit;
+  var lum = new Float64Array(pixels.length);
+  for (var i = 0; i < pixels.length; i++) lum[i] = rgbLuminance(pixels[i]);
+  if (pixelLumCache) pixelLumCache.set(pixels, lum);
+  return lum;
 }
 
 // Contrast of the ink on the area at its 10th percentile, with a veil of strength a over it.
 function inkContrastWithVeil(pixels, ink, a) {
-  var il = rgbLuminance(READ_INK_RGB[ink]), veil = READ_VEIL_RGB[ink], out = new Array(pixels.length);
-  for (var i = 0; i < pixels.length; i++) {
-    out[i] = luminanceContrast(il, rgbLuminance(a ? mixRgb(pixels[i], veil, a) : pixels[i]));
+  var il = rgbLuminance(READ_INK_RGB[ink]), veil = READ_VEIL_RGB[ink], out = new Float64Array(pixels.length);
+  var i;
+  if (!out.length) return 21;
+  if (a) {
+    // The same arithmetic as mixRgb, without a colour array per pixel.
+    var k = 1 - a, v0 = veil[0] * a, v1 = veil[1] * a, v2 = veil[2] * a, p;
+    for (i = 0; i < pixels.length; i++) {
+      p = pixels[i];
+      out[i] = luminanceContrast(il, 0.2126 * srgbToLinear(p[0] * k + v0) + 0.7152 * srgbToLinear(p[1] * k + v1) + 0.0722 * srgbToLinear(p[2] * k + v2));
+    }
+  } else {
+    var lum = pixelLuminances(pixels);
+    for (i = 0; i < pixels.length; i++) out[i] = luminanceContrast(il, lum[i]);
   }
-  return lowPercentile(out, 0.1);
+  return kthSmallest(out, Math.min(out.length - 1, Math.floor(0.1 * out.length)));
 }
 
 // The lightest veil (0 to max, steps of .05) that lets ink reach the target. max when nothing does.

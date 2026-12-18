@@ -119,7 +119,8 @@ body[data-tile="light"] {
   transform: var(--tip-at) var(--tip-from);
   transition: opacity .14s var(--ease-out), transform .14s var(--ease-out), visibility 0s linear .14s;
 }
-.ai-tip[data-side="right"] { --tip-from: translateX(4px); }
+/* Right side: placed by its right edge, so the base left: 0 must not pin it to the left of the page. */
+.ai-tip[data-side="right"] { left: auto; --tip-from: translateX(4px); }
 .ai-tip[data-side="below"] { --tip-at: translateX(-50%); --tip-from: translateY(-4px); }
 .ai-tip.is-on {
   opacity: 1; visibility: visible; --tip-from: translate(0, 0);

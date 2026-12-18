@@ -14,7 +14,12 @@ var PANEL_AI_SIDE_EMPTY = "Nothing on this side yet.";
 var PANEL_AI_HINT_OTHER = "Uses the site's own icon.";
 var PANEL_AI_MSG_NO_UNDO = "Couldn't undo. The site is back already, or that side is full.";
 var PANEL_AI_MSG_SAVE_FAILED = "Couldn't save. Try again.";
-var PANEL_AI_SIDE_LABEL = { left: "Left side", right: "Right side" };
+// Letter circle colours for the suggestions (white letter on each, so all are dark enough to read).
+var PANEL_AI_MONO_COLORS = {
+  chatgpt: "#0b7a60", claude: "#b4532f", gemini: "#1a5fd0", perplexity: "#14747f",
+  copilot: "#5b50d6", grok: "#374151", mistral: "#c2410c", deepseek: "#3050c8"
+};
+var PANEL_AI_SIDE_LABEL ={ left: "Left side", right: "Right side" };
 
 // Two more icons from the same Lucide set as tab/glass/icons.js, added here so the shared file stays as it is.
 if (typeof G_ICON_DATA !== "undefined") {
@@ -478,12 +483,13 @@ function panelAiPick(p) {
   b.type = "button";
   b.dataset.key = p.key;
   var circle = gEl("span", "pai-pc");
-  var img = document.createElement("img");
-  img.className = "pai-pick-fav";
-  img.alt = "";
-  img.draggable = false;
-  setFaviconWithFallback(img, p.url, { name: p.name, shape: "circle" });
-  circle.appendChild(img);
+  // A suggestion is only a letter circle: it never asks the provider's site for an icon. The real icon
+  // loads (like a shortcut's) only after the person adds it.
+  var mono = gEl("span", "pai-pick-fav", p.name.charAt(0).toUpperCase());
+  mono.setAttribute("aria-hidden", "true");
+  mono.style.cssText = "display:flex;align-items:center;justify-content:center;width:32px;height:32px;" +
+    "border-radius:50%;color:#fff;font:600 16px/1 var(--font);background:" + (PANEL_AI_MONO_COLORS[p.key] || "#475569");
+  circle.appendChild(mono);
   var check = gEl("span", "pai-chk");
   check.appendChild(gIcon("check", 11));
   check.hidden = true;
