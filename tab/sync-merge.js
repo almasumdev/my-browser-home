@@ -615,10 +615,22 @@ function mergeRemoteSyncCollection(collectionKey, localItems, remoteDocs, localD
         ? mergeScopedItems(localItems, remoteItems, localDeleted, remoteDeleted, config.isValidItem, config.scopeKeyFn)
         : mergeFlatItems(localItems, remoteItems, localDeleted, remoteDeleted, config.isValidItem);
     applyLocalOnlySyncFields(collectionKey, localItems, mergedItems);
+    // A refused remote record only makes the sync incomplete when this computer has the same id (an item or a
+    // tombstone): then its own change cannot be settled against it. A refused record this computer knows nothing
+    // about is left alone (never written over or deleted) and does not hold the sync back.
+    var rejectedLocal = false;
+    var localIds = newSyncMap();
+    for (var li = 0; li < (Array.isArray(localItems) ? localItems.length : 0); li++) {
+        if (localItems[li] && localItems[li].id) localIds[localItems[li].id] = true;
+    }
+    for (var rid in rejectedIds) {
+        if (syncHasOwn(rejectedIds, rid) && (syncHasOwn(localIds, rid) || (localDeleted && syncHasOwn(localDeleted, rid)))) rejectedLocal = true;
+    }
     return {
         remoteItems: remoteItems,
         remoteDeleted: remoteDeleted,
         rejectedIds: rejectedIds,
+        rejectedLocal: rejectedLocal,
         mergedItems: mergedItems,
         mergedDeleted: getMergedTombstones(localDeleted, remoteDeleted)
     };

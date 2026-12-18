@@ -47,7 +47,10 @@ async function copyLocalStorageToStorageLocal() {
 // Reads the owner. REJECTS when the read failed: an unreadable owner is never "no owner".
 async function readSyncOwnerStateLocked() {
     var got = await syncGetMany([SYNC_OWNER_KEY]);
-    return { owner: typeof got[SYNC_OWNER_KEY] === "string" ? got[SYNC_OWNER_KEY] : "" };
+    var owner = typeof got[SYNC_OWNER_KEY] === "string" ? got[SYNC_OWNER_KEY] : "";
+    // What this page knows of the owner (the pagehide commit of a deferred change checks it without a read).
+    if (owner) syncPageOwner = owner;
+    return { owner: owner };
 }
 
 // Upgrade: a computer that was already signed in has no owner mark yet. Its local data belongs to the
@@ -78,15 +81,31 @@ function resetSyncPageState() {
     clearPendingRemoteDoc();
 }
 
+// The upgrade mark of a signed-in computer could not be written at startup (a failed storage read or write):
+// try again every 2 seconds, up to 5 times. Until it is there, claimLocalDataForSignIn gives the items to the
+// account that was signed in before, never to a new one.
+var ADOPT_OWNER_RETRIES = 5;
+var ADOPT_OWNER_RETRY_MS = 2000;
+
+function retryAdoptStoredOwner(attempt) {
+    if (attempt > ADOPT_OWNER_RETRIES) return;
+    setTimeout(function () {
+        return withLocalDataLock(adoptStoredOwnerLocked).catch(function () {
+            retryAdoptStoredOwner(attempt + 1);
+        });
+    }, ADOPT_OWNER_RETRY_MS);
+}
+
 async function initSync() {
     if (initialSyncPromise) return initialSyncPromise;
     initialSyncPromise = (async function () {
     // The copy, the owner mark and the outbox drain all touch local data, so they run under the local data lock.
     // The drain applies what the service worker saved while no page was open (tombstones, dirty flags).
+    var adoptFailed = false;
     try {
         await withLocalDataLock(async function () {
             try { await copyLocalStorageToStorageLocal(); } catch (e) {}
-            try { await adoptStoredOwnerLocked(); } catch (e) {}
+            try { await adoptStoredOwnerLocked(); } catch (e) { adoptFailed = true; }
             try { if (typeof drainSyncOutboxLocked === "function") await drainSyncOutboxLocked(); } catch (e) {}
         });
     } catch (e) {}
@@ -97,6 +116,7 @@ async function initSync() {
         docPath = "users/" + syncId + "/data/main";
     }
     syncInitialized = true;
+    if (adoptFailed) retryAdoptStoredOwner(1);
     if (typeof updateSyncUI === "function") updateSyncUI(currentUser);
     if (currentUser && hasDirtySyncState()) autoSync({ reason: "resume-pending" });
     })();
@@ -116,14 +136,18 @@ async function claimLocalDataForSignIn(next) {
     return withLocalDataLock(async function () {
         var owner = (await readSyncOwnerStateLocked()).owner;
         if (!owner) {
+            // No owner mark. When someone was signed in here before this sign-in (the upgrade mark could not be
+            // written at startup), the items are that account's, not the new one's.
+            var previous = typeof readStoredSyncSession === "function" ? readStoredSyncSession() : null;
+            owner = previous && previous.uid ? previous.uid : next.uid;
             var write = {};
-            write[SYNC_OWNER_KEY] = next.uid;
+            write[SYNC_OWNER_KEY] = owner;
             await syncSetUnlocked(write);
         }
         localStorage.setItem("_fbu", JSON.stringify(next));
-        syncPageOwner = owner || next.uid;
+        syncPageOwner = owner;
         resetSyncPageState();
-        return { mismatch: !!owner && owner !== next.uid };
+        return { mismatch: owner !== next.uid };
     });
 }
 
@@ -151,6 +175,10 @@ async function adoptLocalSyncDataForSignedInAccount() {
         var write = {};
         write[SYNC_OWNER_KEY] = session.uid;
         await syncSetUnlocked(write);
+        // Only the items are added. The other account's deletions and its unsent background are not carried over:
+        // they would delete or overwrite things of this account.
+        setDeletedSyncTombstones(createEmptySyncTombstoneState());
+        clearSyncDirty(["customBg"]);
         syncPageOwner = session.uid;
     });
     resetSyncPageState();
@@ -334,12 +362,13 @@ async function buildSyncMergeState(remoteSnapshot, source) {
         aiRails: aiRails.state.mergedDeleted
     };
     // Collections where a remote record was refused by the stamp check (a clock far ahead, a bad deletedAt).
-    // Those records are left alone, so the sync is incomplete and these keys stay dirty.
+    // Those records are left alone, so the sync is incomplete and these keys stay dirty (only for ids that this
+    // computer has too; see mergeRemoteSyncCollection).
     var rejectedKeys = [];
     var rejectCheck = [["shortcuts", shortcutState], ["bookmarks", bookmarkState], ["bookmarkFolders", folderState]];
     if (aiRails.loaded) rejectCheck.push(["aiRails", aiRails.state]);
     for (var rc = 0; rc < rejectCheck.length; rc++) {
-        if (rejectCheck[rc][1].rejectedIds && Object.keys(rejectCheck[rc][1].rejectedIds).length > 0) rejectedKeys.push(rejectCheck[rc][0]);
+        if (rejectCheck[rc][1].rejectedLocal) rejectedKeys.push(rejectCheck[rc][0]);
     }
     var remoteBg = remoteSnapshot.settings && Object.prototype.hasOwnProperty.call(remoteSnapshot.settings, "customBg") ? remoteSnapshot.settings.customBg : null;
     // The background is one value with one time. A background that is waiting to be uploaded was chosen at the
@@ -754,7 +783,7 @@ async function pushSyncOnce(session, dirtySnapshotAt, iconBefore) {
         setSyncIcon("error");
         return "incomplete";
     }
-    var remoteSnapshot = await loadRemoteSyncSnapshot(syncId, session);
+    var remoteSnapshot = await loadRemoteSyncSnapshot(session.uid, session);
     var merged = await mergeAndApplyRemoteSnapshot(remoteSnapshot, "push", session);
     if (merged && merged.ownerMismatch) {
         setSyncIcon("error");
@@ -793,7 +822,7 @@ async function pushSyncOnce(session, dirtySnapshotAt, iconBefore) {
         for (var i = 0; i < docs.length; i++) {
             writeJobs.push({
                 key: collectionKey,
-                path: getSyncItemDocPath(syncId, collectionKey, docs[i].id),
+                path: getSyncItemDocPath(session.uid, collectionKey, docs[i].id),
                 obj: docs[i],
                 precondition: getSyncWritePrecondition(updateTimes[collectionKey], docs[i].id)
             });
@@ -801,7 +830,7 @@ async function pushSyncOnce(session, dirtySnapshotAt, iconBefore) {
     }
 
     if (!syncDocMatches(remoteSnapshot.settings, expectedSettings)) {
-        writeJobs.push({ path: getSyncSettingsDocPath(syncId), obj: expectedSettings, precondition: getSyncDocPrecondition(updateTimes.settings) });
+        writeJobs.push({ path: getSyncSettingsDocPath(session.uid), obj: expectedSettings, precondition: getSyncDocPrecondition(updateTimes.settings) });
     }
 
     if (writeJobs.length === 0 && !applied.changed) {
@@ -958,13 +987,15 @@ async function doAutoSave() {
     syncBusy = true;
     pendingChanges = false;
     syncAutoSaveActive = true;
+    var saved;
     try {
-        var saved = await fbSaveAll();
+        saved = await fbSaveAll();
         if (saved === "incomplete" || hasDirtySyncState()) throw new Error("Auto sync incomplete");
         autoSyncRetries = 0;
     } catch (e) {
         syncAutoSaveActive = false;
-        pendingChanges = hasDirtySyncState();
+        // An incomplete push with nothing dirty (only the background document) still has to run again.
+        pendingChanges = hasDirtySyncState() || saved === "incomplete";
         autoSyncRetries++;
         if (autoSyncRetries <= 2) {
             // Release the lock during back-off so the realtime listener can

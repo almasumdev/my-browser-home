@@ -108,8 +108,8 @@ function runDeferredSyncCommitLater(entry) {
 // Resolves true when this call did the commit, false when it was already done, the account changed (the
 // computer's items were given to another account on purpose: the change is dropped) or the owner could not be
 // read (the handle waits and tries again).
-// sync (pagehide only): the first part runs at once, without the lock. Nothing on this computer is ever cleared
-// for another account, so the tombstone is simply written: the page cannot wait for a read.
+// sync (pagehide only): the first part runs at once, without the lock. The page cannot wait for a read, so only
+// the owner this page already knows (syncPageOwner) is checked.
 function runDeferredSyncCommit(entry, sync) {
     if (entry.done) return Promise.resolve(false);
     entry.done = true;
@@ -120,6 +120,9 @@ function runDeferredSyncCommit(entry, sync) {
     removeDeferredSyncEntry(entry);
 
     if (sync) {
+        // The owner this page last saw (set at sign-in and by the owner change events): a change that belongs to
+        // another account is dropped, as the locked path does.
+        if (entry.owner && typeof syncPageOwner === "string" && syncPageOwner && syncPageOwner !== entry.owner) return Promise.resolve(false);
         applyDeferredCommitNow(entry);
         return runDeferredSyncCommitLater(entry);
     }
