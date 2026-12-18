@@ -47,7 +47,7 @@ var PANEL_PB_HINTS = {
   off: "The bar is off on all sites."
 };
 var PANEL_PB_LABELS = { always: "On", off: "Off" };
-var PANEL_PB_MORE_MS = 220;
+var PANEL_PB_MORE_MS = 230; // matches .pbm-pb-more in panel.css
 
 // The "info" icon from the same Lucide set as tab/glass/icons.js, added here so the shared file stays as it is.
 if (typeof G_ICON_DATA !== "undefined" && !G_ICON_DATA.info) {
@@ -500,12 +500,18 @@ function panelBmBuildPageBar() {
   var group = gEl("div", "bv-seg");
   group.setAttribute("role", "radiogroup");
   group.setAttribute("aria-label", "Show the bar");
+  // more is the grid that grows and shrinks; clip is its one row and cuts off the hint, gap included.
   var more = gEl("div", "pbm-pb-more");
   more.id = "pbm-pb-more";
   more.hidden = true;
+  var clip = gEl("div", "pbm-pb-clip");
   var hint = gEl("p", "g-hint pbm-pb-hint");
   hint.id = "pbm-pb-hint";
-  more.appendChild(hint);
+  clip.appendChild(hint);
+  more.appendChild(clip);
+  more.addEventListener("transitionend", function (e) {
+    if (e.target === more && e.propertyName === "grid-template-rows") panelBmPbHintSettle();
+  });
   group.setAttribute("aria-describedby", hint.id);
 
   var radios = [];
@@ -548,7 +554,9 @@ function panelBmBuildPageBar() {
   return card;
 }
 
-// Opens or closes the hint with a short expand. With reduced motion it simply shows or hides.
+// Opens or closes the hint. Open and close are the same transition run both ways, so a second click mid-way
+// turns it around from where it is. The box is hidden only once the close has finished.
+// With reduced motion it simply shows or hides.
 function panelBmPbToggleHint() {
   var pb = panelBm.pb;
   if (!pb) return;
@@ -559,18 +567,25 @@ function panelBmPbToggleHint() {
   pb.moreTimer = null;
 
   if (open) {
-    pb.more.hidden = false;
-    if (still) { pb.more.classList.add("is-open"); return; }
-    void pb.more.offsetHeight; // start from the closed height
+    if (pb.more.hidden) {
+      pb.more.hidden = false;
+      if (!still) void pb.more.offsetHeight; // start from the closed height
+    }
     pb.more.classList.add("is-open");
     return;
   }
   pb.more.classList.remove("is-open");
-  if (still) { pb.more.hidden = true; return; }
-  pb.moreTimer = setTimeout(function () {
-    pb.moreTimer = null;
-    if (pb.infoBtn.getAttribute("aria-expanded") !== "true") pb.more.hidden = true;
-  }, PANEL_PB_MORE_MS + 40);
+  if (still) { panelBmPbHintSettle(); return; }
+  pb.moreTimer = setTimeout(panelBmPbHintSettle, PANEL_PB_MORE_MS + 100); // in case transitionend never comes
+}
+
+// After a close: hide the empty box. Does nothing if the hint was opened again meanwhile.
+function panelBmPbHintSettle() {
+  var pb = panelBm.pb;
+  if (!pb) return;
+  clearTimeout(pb.moreTimer);
+  pb.moreTimer = null;
+  if (pb.infoBtn.getAttribute("aria-expanded") !== "true") pb.more.hidden = true;
 }
 
 function panelBmPbSiteBox(labelText, labelId) {

@@ -136,17 +136,21 @@ body[data-glass="light"] { --veil: rgba(244, 247, 251, .42); }
 .pbm-pagebar .pbm-pb-info:hover { color: var(--t1); }
 .pbm-pagebar .pbm-pb-info[aria-expanded="true"] { color: var(--t1); background: var(--hover); }
 .pbm-pb-info:focus-visible { outline: 2px solid var(--ring); outline-offset: 0; }
-/* The hint opens under the control. Closed, the 0fr row and the -10px margin take back the card's gap, so opening
-   and closing never jump. */
+/* The hint opens under the control. The -10px margin takes back the card's gap, and the hint's own 10px top padding
+   sits inside the clip, so the space above the text grows and shrinks with it and nothing is left when closed.
+   Open and close use the same 230ms curve (a gentle, near even ease, so no step looks like a jump) and mirror each
+   other: closing, the text fades out in the first 120ms, before the row is half gone; opening, it fades in over
+   the last 120ms, once there is room for it. */
 .pbm-pb-more {
   display: grid; grid-template-rows: 0fr; margin-top: -10px;
-  transition: grid-template-rows .22s var(--ease-out);
+  transition: grid-template-rows 230ms cubic-bezier(.25, .15, .75, .85);
 }
 .pbm-pb-more.is-open { grid-template-rows: 1fr; }
-.pbm-pb-hint { min-height: 0; overflow: hidden; padding: 10px 4px 0; opacity: 0; transition: opacity .18s var(--ease-out); }
-.pbm-pb-more.is-open .pbm-pb-hint { opacity: 1; }
+.pbm-pb-clip { min-height: 0; overflow: hidden; opacity: 0; transition: opacity 120ms cubic-bezier(.25, .15, .75, .85); }
+.pbm-pb-more.is-open .pbm-pb-clip { opacity: 1; transition-delay: 110ms; }
+.pbm-pb-hint { padding: 10px 4px 0; }
 @media (prefers-reduced-motion: reduce) {
-  .pbm-pb-more, .pbm-pb-hint { transition: none; }
+  .pbm-pb-more, .pbm-pb-clip { transition: none; }
 }
 .pbm-pb-sites { display: flex; flex-direction: column; gap: 2px; margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--line); }
 .pbm-pb-label { padding: 8px 4px 4px; }
