@@ -436,12 +436,17 @@ function legacyMigrationId(collectionKey, item, ordinal) {
 }
 
 // A migration write only creates: when the document exists already (another computer migrated first, and may
-// have edited it since) the existing one stays.
+// have edited it since) the existing one stays. Only a verified ALREADY_EXISTS counts, or a read that shows the
+// document is there. Any other refusal (a 409 ABORTED, a 404) is an error: the migration must not go on to
+// write its marker with this document missing.
 async function fbCreateOnly(path, obj, session) {
     try {
         await fbSet(path, obj, true, { session: session, precondition: { exists: false } });
     } catch (e) {
-        if (e && e.syncConflict) return;
+        if (!(e && e.syncConflict)) throw e;
+        if (e.syncErrorStatus === "ALREADY_EXISTS") return;
+        var there = await fbGet(path);
+        if (there) return;
         throw e;
     }
 }
@@ -800,6 +805,8 @@ async function fbSet(path, obj, retry, opts) {
             if (precondition && isSyncPreconditionFailure(r.status, payload)) {
                 var conflict = new Error("The document changed on another computer.");
                 conflict.syncConflict = true;
+                conflict.syncHttpStatus = r.status;
+                conflict.syncErrorStatus = payload && payload.error && payload.error.status ? payload.error.status : "";
                 throw conflict;
             }
             throw new Error(((payload && payload.error) || {}).message || "Write failed");
