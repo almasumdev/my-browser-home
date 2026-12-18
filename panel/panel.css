@@ -49,29 +49,36 @@ body[data-glass="light"] { --veil: rgba(244, 247, 251, .42); }
 .panel .g-toast--inline { left: 12px; right: 12px; bottom: 12px; }
 .panel .g-toast-text { white-space: normal; overflow: visible; text-overflow: clip; }
 
-/* ===== Tab bar ===== */
-.panel-tabs {
-  flex: none; display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px;
-  padding: 4px; border-radius: var(--r-menu);
+/* ===== Tab bar =====
+   The bar is a glass card and the track of a gSeg segmented control at once: the glass gets the track's tint
+   on top, and the thumb (radius 20 - 4 = 16) sits concentric inside the card's corners. */
+.panel-tabs.g-seg {
+  --seg-h: 34px; --seg-pad: 4px;
+  flex: none;
+  background: linear-gradient(var(--seg-track), var(--seg-track)), var(--g-sheen), var(--g-tint);
+  box-shadow: var(--g-hi), var(--g-shadow);
 }
-.panel-tab {
-  height: 36px; min-width: 0; padding: 0 6px; border: 0; border-radius: 12px;
-  background: transparent; color: var(--t2); cursor: pointer;
-  font: 600 13.5px/20px var(--font); white-space: nowrap;
-  overflow: hidden; text-overflow: ellipsis;
-  transition: background-color var(--t-hover), color var(--t-hover);
-}
-.panel-tab:hover { background: var(--hover); color: var(--t1); }
-.panel-tab[aria-selected="true"] { background: var(--seg-on); color: var(--t1); box-shadow: var(--seg-on-fx); }
-.panel-tab:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.panel-tab { padding: 0 6px; font-size: 13.5px; }
 @media (max-width: 359px) { .panel-tab { font-size: 12.5px; } }
+
+/* The pane that comes in lifts 4px and its cards fade, 150ms. Only the cards fade (not the pane), so each glass
+   card keeps blurring the photo behind it while it fades. */
+.panel-pane--enter { animation: panel-pane-lift 150ms var(--ease-out); }
+.panel-pane--enter > * { animation: g-fade 150ms var(--ease-out); }
+@keyframes panel-pane-lift { from { transform: translateY(4px); } to { transform: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .panel-pane--enter, .panel-pane--enter > * { animation: none; }
+}
 
 /* ===== Bookmarks and Accounts tabs ===== */
 #panel-bookmarks { display: flex; flex-direction: column; gap: 8px; }
 .pbm-card { flex: none; border-radius: var(--r-pop); }
 /* The list and the results fill what is left and scroll inside. A short panel scrolls as a whole instead. */
-.pbm-list, .pbm-results { flex: 1 1 auto; min-height: 220px; display: flex; flex-direction: column; overflow: hidden; }
-.pbm--editing .pbm-list { min-height: 0; }
+/* The bookmarks card: the search row on top, then the list or the search results. The list and the results
+   fill what is left and scroll inside. A short panel scrolls as a whole instead. */
+.pbm-books { flex: 1 1 auto; min-height: 276px; display: flex; flex-direction: column; overflow: hidden; }
+.pbm-list, .pbm-results { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.pbm--editing .pbm-books { min-height: 0; }
 .pbm-list .bv-viewslot { flex: 1 1 auto; }
 
 /* This page */
@@ -96,11 +103,13 @@ body[data-glass="light"] { --veil: rgba(244, 247, 251, .42); }
 .pbm-skel-line--a { width: 60%; margin: 3px 0 7px; }
 .pbm-skel-line--b { width: 35%; }
 
-/* Search field: a pill, with the add button beside it */
-.pbm-searchbar { flex: none; display: flex; align-items: center; gap: 8px; }
+/* Search row at the top of the bookmarks card: an inset pill field and a raised round add button of the same
+   height. 8px in from the card edge, so the pill sits concentric in the card's 20px corner. */
+.pbm-searchbar { flex: none; display: flex; align-items: center; gap: 8px; padding: 8px 8px 0; }
 .pbm-search {
   flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 6px 0 14px;
-  border: 1px solid var(--field-bd); border-radius: 999px; background: var(--field); color: var(--t2);
+  border: 1px solid var(--well-bd); border-radius: 999px; background: var(--well); color: var(--t2);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, .06);
   transition: border-color var(--t-hover), box-shadow var(--t-hover);
 }
 .pbm-search:focus-within { border-color: var(--ring); box-shadow: 0 0 0 3px var(--ring-wash); }
@@ -117,7 +126,14 @@ body[data-glass="light"] { --veil: rgba(244, 247, 251, .42); }
 }
 .pbm-search-clear:hover { background: var(--hover); color: var(--t1); }
 .pbm-search-clear:focus-visible { outline: 2px solid var(--ring); outline-offset: 0; }
-.pbm-add { width: 40px; height: 40px; border-radius: 50%; }
+.pbm-searchbar .pbm-add {
+  flex: none; width: 40px; height: 40px; border: 0; border-radius: 50%;
+  background: var(--seg-on); box-shadow: var(--seg-on-fx); color: var(--t1);
+  transition: background-color var(--t-hover), transform .12s var(--ease-out);
+}
+.pbm-searchbar .pbm-add:hover { background: var(--seg-on-hover); }
+.pbm-searchbar .pbm-add:active { transform: scale(.96); }
+@media (prefers-reduced-motion: reduce) { .pbm-searchbar .pbm-add:active { transform: none; } }
 .pbm-searchbar[hidden], .pbm-add[hidden], .pbm-search-clear[hidden] { display: none; }
 
 /* Search results */
@@ -127,8 +143,6 @@ body[data-glass="light"] { --veil: rgba(244, 247, 251, .42); }
 /* Bar on web pages */
 .pbm-pagebar { display: flex; flex-direction: column; gap: 10px; padding: 14px 12px 12px; }
 .pbm-pagebar .g-title { padding: 0 4px; }
-.pbm-pagebar .bv-seg-btn { min-width: 0; padding: 0 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pbm-pagebar .bv-seg-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
 .pbm-pb-head { display: flex; align-items: center; gap: 2px; min-width: 0; }
 .pbm-pb-head .g-title { flex: 0 1 auto; min-width: 0; }
 /* Small and quiet: a 16px icon in a 28px round hit area. The negative margin keeps the title row at its own height. */

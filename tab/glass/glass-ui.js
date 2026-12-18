@@ -13,6 +13,7 @@
  *   gMenu({...})                   a menu or action sheet built from an items list
  *   gArm(btn, {onConfirm, variant, host}), gDisarmAll()   two-click delete
  *   gToast({text, icon, handle, container}), gClearToast()
+ *   gSeg({root, role, label, items, value, onChange})   segmented control with one sliding thumb (see below)
  *
  * gOpenSurface(el, {trigger, kind:'popup'|'menu'|'dialog', anchorRect, align:'start'|'end'|'beside',
  *                   width, sheet, initialFocus, onClose(reason)})
@@ -77,6 +78,128 @@ function gTimeAgo(ts) {
   var d = Math.floor(h / 24);
   if (d < 7) return d === 1 ? '1 day ago' : d + ' days ago';
   try { return new Date(t).toLocaleDateString(); } catch (e) { return ''; }
+}
+
+/* ===== Segmented control =====
+ * gSeg(o) makes the one segmented control used everywhere (panel tabs, On/Off, Bookmark/Folder).
+ *   o.root      an existing element whose buttons carry data-value; left out, a new div is made from o.items
+ *   o.role      'tablist' (tabs, aria-selected) or 'radiogroup' (radios, aria-checked, the default).
+ *               An existing root keeps its own role.
+ *   o.label     aria-label for the group
+ *   o.items     [{value, text}] when gSeg builds the buttons
+ *   o.value     the value picked at the start (optional)
+ *   o.onChange(value)  called only when the person picks a segment (click, arrow keys, Home, End)
+ * Returns {el, buttons, set(value), value()}. set() picks without motion: use it for the start state and
+ * for changes that come from elsewhere. The thumb slides only on the person's own pick.
+ */
+function gSeg(o) {
+  o = o || {};
+  var root = o.root || gEl('div');
+  var role = root.getAttribute('role') || o.role || 'radiogroup';
+  var tabs = role === 'tablist';
+  var attr = tabs ? 'aria-selected' : 'aria-checked';
+  root.setAttribute('role', role);
+  root.classList.add('g-seg');
+  if (o.label) root.setAttribute('aria-label', o.label);
+  (o.items || []).forEach(function (it) {
+    var b = gEl('button', '', it.text);
+    b.type = 'button';
+    b.dataset.value = it.value;
+    root.appendChild(b);
+  });
+  var buttons = Array.prototype.filter.call(root.children, function (n) {
+    return n.tagName === 'BUTTON' && n.dataset.value !== undefined;
+  });
+  buttons.forEach(function (b) {
+    b.classList.add('g-seg-btn');
+    b.setAttribute('role', tabs ? 'tab' : 'radio');
+    b.setAttribute(attr, 'false');
+    b.tabIndex = -1;
+  });
+  var thumb = gEl('span', 'g-seg-thumb');
+  thumb.setAttribute('aria-hidden', 'true');
+  root.insertBefore(thumb, root.firstChild);
+
+  var value = null;
+  var placed = false;
+
+  function find(v) {
+    for (var i = 0; i < buttons.length; i++) if (buttons[i].dataset.value === String(v)) return buttons[i];
+    return null;
+  }
+  // Moves the thumb under the picked button. A hidden control (no width) is placed once it shows.
+  function place(slide) {
+    var b = value === null ? null : find(value);
+    if (!b || !root.offsetWidth) return;
+    var still = !slide || !placed;
+    if (still) root.classList.add('g-seg--still');
+    thumb.style.width = b.offsetWidth + 'px';
+    thumb.style.transform = 'translateX(' + b.offsetLeft + 'px)';
+    if (still) {
+      void thumb.offsetWidth; // apply the new place before the transitions come back
+      root.classList.remove('g-seg--still');
+    }
+    placed = true;
+    root.classList.add('g-seg--placed');
+  }
+  function set(v, slide) {
+    if (!find(v)) return;
+    v = String(v);
+    if (v === value && placed) return;
+    value = v;
+    // The label colour follows the thumb: it cross-fades only when the thumb slides.
+    if (!slide || !placed) root.classList.add('g-seg--still');
+    buttons.forEach(function (b) {
+      var on = b.dataset.value === v;
+      b.setAttribute(attr, on ? 'true' : 'false');
+      b.classList.toggle('is-on', on);
+      b.tabIndex = on ? 0 : -1;
+    });
+    place(slide);
+    root.classList.remove('g-seg--still');
+  }
+  function pick(b) {
+    if (!b || b.disabled || b.dataset.value === value) return;
+    set(b.dataset.value, true);
+    if (o.onChange) o.onChange(value);
+  }
+
+  root.addEventListener('click', function (e) {
+    var b = e.target && e.target.closest ? e.target.closest('.g-seg-btn') : null;
+    if (b && b.parentNode === root) pick(b);
+  });
+  // No focus ring after a mouse or touch press; the keyboard brings it back.
+  root.addEventListener('pointerdown', function () { root.classList.add('g-seg--pointer'); });
+  root.addEventListener('focusout', function (e) {
+    if (!root.contains(e.relatedTarget)) root.classList.remove('g-seg--pointer');
+  });
+  root.addEventListener('keydown', function (e) {
+    root.classList.remove('g-seg--pointer');
+    var i = buttons.indexOf(document.activeElement);
+    if (i === -1 || e.altKey || e.ctrlKey || e.metaKey) return;
+    var step = 0;
+    if (e.key === 'ArrowRight' || (!tabs && e.key === 'ArrowDown')) step = 1;
+    else if (e.key === 'ArrowLeft' || (!tabs && e.key === 'ArrowUp')) step = -1;
+    else if (e.key !== 'Home' && e.key !== 'End') return;
+    if (getComputedStyle(root).direction === 'rtl') step = -step;
+    var n = e.key === 'Home' ? 0 : e.key === 'End' ? buttons.length - 1 : (i + step + buttons.length) % buttons.length;
+    e.preventDefault();
+    e.stopPropagation();
+    buttons[n].focus();
+    pick(buttons[n]);
+  });
+  // First show, panel resize, font swap: the thumb jumps to its new place with no slide.
+  if (typeof ResizeObserver === 'function') {
+    new ResizeObserver(function () { place(false); }).observe(root);
+  }
+
+  if (o.value !== undefined && o.value !== null) set(o.value, false);
+  return {
+    el: root,
+    buttons: buttons,
+    set: function (v) { set(v, false); },
+    value: function () { return value; }
+  };
 }
 
 /* ===== Layers ===== */

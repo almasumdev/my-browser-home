@@ -110,14 +110,8 @@
 .bv-fields[hidden] { display: none; }
 .bv-optional { font-weight: 400; color: var(--t2); }
 
-.bv-seg { display: flex; gap: 2px; padding: 3px; border-radius: var(--r-row); background: var(--seg-track); }
-.bv-seg-btn {
-  flex: 1 1 0; height: 34px; border: 0; border-radius: 10px; background: transparent;
-  color: var(--t2); font: 600 13px/18px var(--font); cursor: pointer;
-  transition: background-color var(--t-hover), color var(--t-hover);
-}
-.bv-seg-btn:hover { color: var(--t1); background: var(--seg-hover); }
-.bv-seg-btn[aria-checked="true"] { background: var(--seg-on); color: var(--t1); box-shadow: var(--seg-on-fx); }
+/* Bookmark / Folder switch: a gSeg (glass.css), 34px here and 38px on touch-size screens */
+.bv-seg { --seg-h: 34px; }
 
 .bv-use-name { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 .bv-use-name:disabled { opacity: .55; cursor: default; }
@@ -132,7 +126,7 @@
 .bv-foot-del { background: transparent; color: var(--d-t); padding: 0 10px; }
 .bv-foot-del:hover:not(:disabled) { background: var(--d-wash); }
 .bv-foot-del.g-armed-pill { padding: 0 10px; }
-@media (max-width: 900px) { .bv-seg-btn { height: 38px; } }
+@media (max-width: 900px) { .bv-seg { --seg-h: 38px; } }
 
 /* ===== Folder picker ===== */
 .bv-picker { position: relative; }

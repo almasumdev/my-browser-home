@@ -656,29 +656,16 @@ function createBookmarkForm(container, o) {
   form.appendChild(body);
 
   /* Bookmark / Folder switch (add only) */
-  var segBm, segFolder;
+  var seg = null;
   if (mode === 'add') {
-    var seg = gEl('div', 'bv-seg');
-    seg.setAttribute('role', 'radiogroup');
-    seg.setAttribute('aria-label', 'What to add');
-    var mk = function (text, k) {
-      var b = gEl('button', 'bv-seg-btn', text);
-      b.type = 'button';
-      b.setAttribute('role', 'radio');
-      b.addEventListener('click', function () { setKind(k, true); });
-      b.addEventListener('keydown', function (e) {
-        if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowDown') {
-          e.preventDefault();
-          e.stopPropagation();
-          setKind(k === 'bookmark' ? 'folder' : 'bookmark', true);
-        }
-      });
-      seg.appendChild(b);
-      return b;
-    };
-    segBm = mk('Bookmark', 'bookmark');
-    segFolder = mk('Folder', 'folder');
-    body.appendChild(seg);
+    seg = gSeg({
+      role: 'radiogroup',
+      label: 'What to add',
+      items: [{ value: 'bookmark', text: 'Bookmark' }, { value: 'folder', text: 'Folder' }],
+      onChange: function (k) { setKind(k); }
+    });
+    seg.el.classList.add('bv-seg');
+    body.appendChild(seg.el);
   }
 
   /* Bookmark fields */
@@ -776,22 +763,13 @@ function createBookmarkForm(container, o) {
     if (typeof o.onHeader === 'function') o.onHeader(headerMeta());
   }
 
-  function setKind(k, focus) {
+  function setKind(k) {
     kind = k;
-    if (mode === 'add') {
-      [[segBm, 'bookmark'], [segFolder, 'folder']].forEach(function (p) {
-        var on = p[1] === kind;
-        p[0].setAttribute('aria-checked', on ? 'true' : 'false');
-        p[0].tabIndex = on ? 0 : -1;
-      });
-    }
+    if (seg) seg.set(kind);
     bmFields.hidden = kind !== 'bookmark';
     folFields.hidden = kind !== 'folder';
     paintSave();
     sendHeader();
-    if (focus) {
-      if (mode === 'add') (kind === 'folder' ? segFolder : segBm).focus();
-    }
   }
 
   /* ---- data ---- */
@@ -989,7 +967,7 @@ function createBookmarkForm(container, o) {
     nameF.input.value = prefill.name || '';
     localF.input.value = prefill.localUrl || '';
   }
-  setKind(kind, false);
+  setKind(kind);
   if (mode === 'edit') loadExisting();
   else syncFolders();
 

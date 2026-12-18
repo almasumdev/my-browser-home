@@ -42,6 +42,8 @@
   --t-sheet: .28s;
   --t-toast: .2s;
   --t-hover: .12s;
+  --t-seg: 260ms;      /* segmented thumb slide */
+  --ease-seg: cubic-bezier(.3, .7, .2, 1);
   --arm-ms: 3000;      /* two-click delete window */
   --undo-ms: 5000;     /* undo toast */
 }
@@ -74,12 +76,16 @@ body, body[data-glass="dark"] {
   --hover: rgba(255, 255, 255, .10);
   --press: rgba(255, 255, 255, .16);
   --sel: rgba(255, 255, 255, .14);
-  /* Segmented control and panel tabs. The track is darker than the card, the selected segment is a raised
-     light pill with a top highlight, a 1px edge (3:1 against the track) and a shadow. */
-  --seg-track: rgba(0, 0, 0, .24);
-  --seg-on: rgba(255, 255, 255, .20);
-  --seg-on-fx: inset 0 1px 0 rgba(255, 255, 255, .26), inset 0 0 0 1px rgba(255, 255, 255, .24), 0 1px 2px rgba(0, 0, 0, .4), 0 4px 10px -3px rgba(0, 0, 0, .4);
-  --seg-hover: rgba(255, 255, 255, .08);
+  /* Inset well: the fill and hairline of a field or a segmented track sitting on a glass card. */
+  --well: rgba(0, 0, 0, .22);
+  --well-bd: rgba(255, 255, 255, .09);
+  /* Segmented control (gSeg). The track is an inset well, the thumb a raised light pill with a soft shadow and
+     a 1px top highlight, no hard edge. */
+  --seg-track: var(--well);
+  --seg-track-fx: inset 0 0 0 1px var(--well-bd), inset 0 1px 2px rgba(0, 0, 0, .22);
+  --seg-on: rgba(255, 255, 255, .22);
+  --seg-on-fx: inset 0 1px 0 rgba(255, 255, 255, .30), 0 0 0 .5px rgba(0, 0, 0, .30), 0 1px 2px rgba(0, 0, 0, .32), 0 4px 10px -3px rgba(0, 0, 0, .40);
+  --seg-on-hover: rgba(255, 255, 255, .28);
   --line: rgba(255, 255, 255, .12);
   --field: rgba(0, 0, 0, .22);
   --field-bd: rgba(255, 255, 255, .34);
@@ -112,10 +118,13 @@ body[data-glass="light"] {
   --hover: rgba(15, 23, 42, .06);
   --press: rgba(15, 23, 42, .10);
   --sel: rgba(15, 23, 42, .08);
-  --seg-track: var(--sel);
+  --well: rgba(15, 23, 42, .055);
+  --well-bd: rgba(15, 23, 42, .08);
+  --seg-track: var(--well);
+  --seg-track-fx: inset 0 0 0 1px var(--well-bd), inset 0 1px 2px rgba(15, 23, 42, .06);
   --seg-on: #ffffff;
-  --seg-on-fx: 0 1px 2px rgba(0, 0, 0, .18);
-  --seg-hover: transparent;
+  --seg-on-fx: inset 0 1px 0 #ffffff, 0 0 0 .5px rgba(15, 23, 42, .10), 0 1px 2px rgba(15, 23, 42, .10), 0 3px 8px -2px rgba(15, 23, 42, .16);
+  --seg-on-hover: #f6f8fb;
   --line: rgba(15, 23, 42, .10);
   --field: rgba(255, 255, 255, .62);
   --field-bd: rgba(15, 23, 42, .18);

@@ -157,6 +157,43 @@
 .glass input:focus-visible { outline-offset: 0; }
 .glass [tabindex="-1"]:focus { outline: none; }
 
+/* ===== Segmented control (gSeg in glass-ui.js) =====
+   One sliding thumb sits behind equal-width labels. It is placed without motion on the first draw and on
+   resize (.g-seg--still), and slides only when the person picks a segment. A new pick mid-slide turns the
+   running transition around from where the thumb is. Size and padding come from --seg-h and --seg-pad. */
+.g-seg {
+  --seg-h: 32px; --seg-pad: 3px;
+  position: relative; isolation: isolate; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr);
+  padding: var(--seg-pad); border-radius: var(--r-pop);
+  background: var(--seg-track); box-shadow: var(--seg-track-fx);
+}
+.g-seg-thumb {
+  position: absolute; z-index: 0; top: var(--seg-pad); bottom: var(--seg-pad); left: 0; width: 0;
+  border-radius: calc(var(--r-pop) - var(--seg-pad));
+  background: var(--seg-on); box-shadow: var(--seg-on-fx);
+  visibility: hidden; pointer-events: none; will-change: transform;
+  transition: transform var(--t-seg) var(--ease-seg), width var(--t-seg) var(--ease-seg), background-color var(--t-hover);
+}
+.g-seg--placed > .g-seg-thumb { visibility: visible; }
+.g-seg:has(> .g-seg-btn.is-on:hover) > .g-seg-thumb { background-color: var(--seg-on-hover); }
+.g-seg-btn {
+  position: relative; z-index: 1; min-width: 0; min-height: var(--seg-h); margin: 0; padding: 0 8px; border: 0;
+  border-radius: calc(var(--r-pop) - var(--seg-pad)); background: transparent; color: var(--t2);
+  font: 500 13px/18px var(--font); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  cursor: pointer; -webkit-tap-highlight-color: transparent;
+  transition: color var(--t-seg) var(--ease-seg), transform .12s var(--ease-out);
+}
+.g-seg-btn:hover, .g-seg-btn.is-on { color: var(--t1); }
+.g-seg-btn:active { transform: scale(.97); }
+.g-seg-btn:disabled { opacity: .5; cursor: default; }
+.g-seg .g-seg-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.g-seg.g-seg--pointer .g-seg-btn:focus { outline: none; }
+.g-seg--still > .g-seg-thumb, .g-seg--still > .g-seg-btn { transition: none; }
+@media (prefers-reduced-motion: reduce) {
+  .g-seg-thumb, .g-seg-btn { transition: none !important; }
+  .g-seg-btn:active { transform: none; }
+}
+
 /* ===== Armed delete (two-click) =====
    gArm(btn, {variant}) 'item' turns the button solid red, 'pill' turns the button into a red pill and
    washes its row, 'row' washes the row and adds a pill to the end of it. */

@@ -110,16 +110,19 @@ function buildPanelBookmarks() {
   panelBm.page.appendChild(panelBmPageSkeleton());
   pane.appendChild(panelBm.page);
 
-  pane.appendChild(panelBmBuildSearch());
+  // One card for the bookmarks: the search row on top, then the list or the search results under it.
+  var books = gEl("div", "glass pbm-card pbm-books");
+  pane.appendChild(books);
+  books.appendChild(panelBmBuildSearch());
 
-  panelBm.results = gEl("section", "glass pbm-card pbm-results");
+  panelBm.results = gEl("section", "pbm-results");
   panelBm.results.setAttribute("aria-label", "Search results");
   panelBm.results.hidden = true;
-  pane.appendChild(panelBm.results);
+  books.appendChild(panelBm.results);
 
-  panelBm.list = gEl("section", "glass pbm-card pbm-list");
+  panelBm.list = gEl("section", "pbm-list");
   panelBm.list.setAttribute("aria-label", "Bookmarks");
-  pane.appendChild(panelBm.list);
+  books.appendChild(panelBm.list);
   panelBm.browser = createBookmarkBrowser(panelBm.list, {
     host: "panel",
     rootHeader: false,
@@ -497,9 +500,13 @@ function panelBmBuildPageBar() {
   head.appendChild(infoBtn);
   card.appendChild(head);
 
-  var group = gEl("div", "bv-seg");
-  group.setAttribute("role", "radiogroup");
-  group.setAttribute("aria-label", "Show the bar");
+  var seg = gSeg({
+    role: "radiogroup",
+    label: "Show the bar",
+    items: PAGE_BAR_MODES.map(function (mode) { return { value: mode, text: PANEL_PB_LABELS[mode] }; }),
+    onChange: function (mode) { panelBmPbChoose(mode); }
+  });
+  var group = seg.el;
   // more is the grid that grows and shrinks; clip is its one row and cuts off the hint, gap included.
   var more = gEl("div", "pbm-pb-more");
   more.id = "pbm-pb-more";
@@ -514,28 +521,6 @@ function panelBmBuildPageBar() {
   });
   group.setAttribute("aria-describedby", hint.id);
 
-  var radios = [];
-  PAGE_BAR_MODES.forEach(function (mode, i) {
-    var b = gEl("button", "bv-seg-btn", PANEL_PB_LABELS[mode]);
-    b.type = "button";
-    b.setAttribute("role", "radio");
-    b.addEventListener("click", function () { panelBmPbChoose(mode); });
-    b.addEventListener("keydown", function (e) {
-      var step = 0;
-      if (e.key === "ArrowRight" || e.key === "ArrowDown") step = 1;
-      else if (e.key === "ArrowLeft" || e.key === "ArrowUp") step = -1;
-      else if (e.key !== "Home" && e.key !== "End") return;
-      e.preventDefault();
-      e.stopPropagation();
-      var next = e.key === "Home" ? 0
-        : e.key === "End" ? radios.length - 1
-        : (i + step + radios.length) % radios.length;
-      radios[next].focus();
-      panelBmPbChoose(PAGE_BAR_MODES[next]);
-    });
-    radios.push(b);
-    group.appendChild(b);
-  });
   card.appendChild(group);
   card.appendChild(more);
 
@@ -546,7 +531,7 @@ function panelBmBuildPageBar() {
   card.appendChild(floatBox.sites);
 
   panelBm.pb = {
-    card: card, radios: radios, hint: hint, more: more, infoBtn: infoBtn, moreTimer: null,
+    card: card, seg: seg, hint: hint, more: more, infoBtn: infoBtn, moreTimer: null,
     hiddenBox: hiddenBox, floatBox: floatBox,
     settings: pbSanitizeSettings(null)
   };
@@ -706,14 +691,10 @@ function panelBmPbRender(settings) {
   settings = pbSanitizeSettings(settings);
   pb.settings = settings;
 
-  PAGE_BAR_MODES.forEach(function (mode, i) {
-    var on = mode === settings.mode;
-    pb.radios[i].setAttribute("aria-checked", on ? "true" : "false");
-    pb.radios[i].tabIndex = on ? 0 : -1;
-  });
+  pb.seg.set(settings.mode);
   pb.hint.textContent = PANEL_PB_HINTS[settings.mode];
 
-  var fallback = pb.radios[PAGE_BAR_MODES.indexOf(settings.mode)];
+  var fallback = pb.seg.buttons[PAGE_BAR_MODES.indexOf(settings.mode)];
   panelBmPbFill(pb.hiddenBox, settings.hiddenSites, "Show", "Show the bar on ", panelBmPbShow, fallback);
   panelBmPbFill(pb.floatBox, settings.floatSites, "Remove", "Stop floating the bar on ", panelBmPbUnfloat, fallback);
 }

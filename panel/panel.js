@@ -31,25 +31,20 @@ function panelToastContainer() {
 
 /* ===== Tabs ===== */
 
-function panelTabButtons() {
-  return Array.prototype.slice.call(document.querySelectorAll(".panel-tabs [role=tab]"));
-}
+var panelTabsSeg = null;
 
-// Shows one tab. opts.focus moves focus to its button, opts.persist === false skips
+// Shows one tab. opts.animate slides the content in (the person picked the tab), opts.persist === false skips
 // remembering it as the last tab.
 function panelSelectTab(name, opts) {
   opts = opts || {};
   if (!panelIsTab(name)) return;
 
-  panelTabButtons().forEach(function (btn) {
-    var on = btn.dataset.tab === name;
-    btn.setAttribute("aria-selected", on ? "true" : "false");
-    btn.tabIndex = on ? 0 : -1;
-    if (on && opts.focus) btn.focus();
-  });
+  if (panelTabsSeg) panelTabsSeg.set(name);
   PANEL_TABS.forEach(function (tab) {
     var pane = document.getElementById("panel-" + tab);
-    if (pane) pane.hidden = tab !== name;
+    if (!pane) return;
+    pane.hidden = tab !== name;
+    if (tab === name && opts.animate && panelCurrentTab !== name) panelPaneEnter(pane);
   });
 
   if (panelCurrentTab === name) return;
@@ -62,24 +57,25 @@ function panelSelectTab(name, opts) {
   document.dispatchEvent(new CustomEvent("paneltabchange", { detail: { tab: name } }));
 }
 
+// A quick fade and lift for the pane that comes in. The pane moves (transform only) and its cards fade
+// one by one, so no glass card loses its blur to a fading parent.
+function panelPaneEnter(pane) {
+  pane.classList.remove("panel-pane--enter");
+  void pane.offsetWidth;
+  pane.classList.add("panel-pane--enter");
+}
+
 function panelWireTabs() {
   var list = document.querySelector(".panel-tabs");
-  list.addEventListener("click", function (e) {
-    var btn = e.target.closest ? e.target.closest("[role=tab]") : null;
-    if (btn) panelSelectTab(btn.dataset.tab);
+  panelTabsSeg = gSeg({
+    root: list,
+    onChange: function (name) { panelSelectTab(name, { animate: true }); }
   });
-  list.addEventListener("keydown", function (e) {
-    var buttons = panelTabButtons();
-    var index = buttons.indexOf(document.activeElement);
-    if (index === -1) return;
-    var next = -1;
-    if (e.key === "ArrowRight") next = (index + 1) % buttons.length;
-    else if (e.key === "ArrowLeft") next = (index - 1 + buttons.length) % buttons.length;
-    else if (e.key === "Home") next = 0;
-    else if (e.key === "End") next = buttons.length - 1;
-    if (next === -1) return;
-    e.preventDefault();
-    panelSelectTab(buttons[next].dataset.tab, { focus: true });
+  PANEL_TABS.forEach(function (tab) {
+    var pane = document.getElementById("panel-" + tab);
+    if (pane) pane.addEventListener("animationend", function (e) {
+      if (e.target === pane) pane.classList.remove("panel-pane--enter");
+    });
   });
 }
 
