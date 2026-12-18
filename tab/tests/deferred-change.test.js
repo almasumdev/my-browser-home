@@ -84,14 +84,23 @@ function createContext() {
         },
         CustomEvent: function CustomEvent(type, init) { this.type = type; this.detail = init && init.detail; },
         syncGet: async function (key) { return clone(chromeLocal[key]); },
-        syncSet: async function (obj) { Object.assign(chromeLocal, clone(obj)); },
+        syncGetMany: async function (keys) {
+            const out = {};
+            keys.forEach(function (k) { if (chromeLocal[k] !== undefined) out[k] = clone(chromeLocal[k]); });
+            return out;
+        },
+        syncSetUnlocked: async function (obj) { Object.assign(chromeLocal, clone(obj)); },
         updateSyncUI: function () {}
     };
     vm.createContext(context);
+    // storage.js loads before sync-runtime.js so it does not start initSync. Only the three raw storage
+    // functions are replaced by in-memory ones afterwards; syncSet stays the real one.
+    const rawStorage = { syncGet: context.syncGet, syncGetMany: context.syncGetMany, syncSetUnlocked: context.syncSetUnlocked };
     [
         'tab/sync.js',
         'tab/sync-auth.js',
         'tab/sync-merge.js',
+        'tab/storage.js',
         'tab/sync-runtime.js',
         'tab/sync-defer.js',
         'tab/utils.js',
@@ -100,6 +109,7 @@ function createContext() {
     ].forEach(function (filePath) {
         vm.runInContext(fs.readFileSync(filePath, 'utf8'), context);
     });
+    Object.assign(context, rawStorage);
 
     context.fbGet = async function (path) {
         if (path === 'users/u1/meta/sync') return { schemaVersion: 2 };

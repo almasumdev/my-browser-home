@@ -79,18 +79,28 @@ function createSyncContext(options) {
         window: { dispatchEvent: function () {} },
         CustomEvent: function CustomEvent(type) { this.type = type; },
         syncGet: async function (key) { return storage[key]; },
-        syncSet: async function (obj) { Object.assign(storage, JSON.parse(JSON.stringify(obj))); },
+        syncGetMany: async function (keys) {
+            const out = {};
+            keys.forEach(function (k) { if (storage[k] !== undefined) out[k] = storage[k]; });
+            return out;
+        },
+        syncSetUnlocked: async function (obj) { Object.assign(storage, JSON.parse(JSON.stringify(obj))); },
         updateSyncUI: function () {}
     };
     vm.createContext(context);
+    // storage.js loads before sync-runtime.js so it does not start initSync. Only the three raw storage
+    // functions are replaced by in-memory ones afterwards; syncSet stays the real one.
+    const rawStorage = { syncGet: context.syncGet, syncGetMany: context.syncGetMany, syncSetUnlocked: context.syncSetUnlocked };
     [
         'tab/sync.js',
         'tab/sync-auth.js',
         'tab/sync-merge.js',
+        'tab/storage.js',
         'tab/sync-runtime.js'
     ].forEach(function (filePath) {
         vm.runInContext(fs.readFileSync(filePath, 'utf8'), context);
     });
+    Object.assign(context, rawStorage);
     context.fbGet = async function (path) {
         if (initialGetPromise) await initialGetPromise;
         if (path === 'users/u1/data/main') return JSON.parse(JSON.stringify(remoteLegacyDoc));

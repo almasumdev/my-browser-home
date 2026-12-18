@@ -20,19 +20,24 @@ const DAY = 24 * 60 * 60 * 1000;
 // State shared by every "page" of one test: the storage, the sign-in in localStorage and the remote.
 function createShared(options) {
     options = options || {};
-    let tail = Promise.resolve();
+    // Like Web Locks: one queue per lock name, so mct-sync and mct-local can be held together (nested) but
+    // each name is held by one holder at a time. A nested request for a name already held by the caller hangs.
+    const tails = {};
     const locks = {
-        requests: 0,
-        active: 0,
-        maxActive: 0,
+        byName: {},
+        stats: function (name) {
+            if (!locks.byName[name]) locks.byName[name] = { requests: 0, active: 0, maxActive: 0 };
+            return locks.byName[name];
+        },
         request: function (name, cb) {
-            locks.requests++;
-            const run = tail.then(async function () {
-                locks.active++;
-                locks.maxActive = Math.max(locks.maxActive, locks.active);
-                try { return await cb(); } finally { locks.active--; }
+            const stat = locks.stats(name);
+            stat.requests++;
+            const run = (tails[name] || Promise.resolve()).then(async function () {
+                stat.active++;
+                stat.maxActive = Math.max(stat.maxActive, stat.active);
+                try { return await cb(); } finally { stat.active--; }
             });
-            tail = run.catch(function () {});
+            tails[name] = run.catch(function () {});
             return run;
         }
     };
@@ -93,17 +98,21 @@ function createPage(shared) {
             if (hooks.afterReadMany) hooks.afterReadMany(keys);
             return out;
         },
-        syncSet: async function (obj) { Object.assign(shared.chromeLocal, clone(obj)); },
+        syncSetUnlocked: async function (obj) { Object.assign(shared.chromeLocal, clone(obj)); },
         updateSyncUI: function () {}
     };
     if (shared.useLocks) context.navigator = { locks: shared.locks };
     vm.createContext(context);
+    // storage.js loads before sync-runtime.js so it does not start initSync. It brings the real syncSet and
+    // mutateSyncData; only the three raw storage functions are replaced by in-memory ones afterwards.
+    const rawStorage = { syncGet: context.syncGet, syncGetMany: context.syncGetMany, syncSetUnlocked: context.syncSetUnlocked };
     [
-        'tab/sync.js', 'tab/sync-auth.js', 'tab/sync-merge.js', 'tab/sync-runtime.js',
+        'tab/sync.js', 'tab/sync-auth.js', 'tab/sync-merge.js', 'tab/storage.js', 'tab/sync-runtime.js',
         'tab/sync-defer.js', 'tab/utils.js', 'tab/ai-rails-store.js'
     ].forEach(function (filePath) {
         vm.runInContext(fs.readFileSync(filePath, 'utf8'), context);
     });
+    Object.assign(context, rawStorage);
 
     context.fbGet = async function (path) {
         if (path === 'users/u1/meta/sync' || path === 'users/u2/meta/sync') return { schemaVersion: 2 };
@@ -288,7 +297,7 @@ function signInAs(shared, uid, gen) {
     {
         const withLock = await twoPages(true);
         assert('with the lock the newer edit is the one on the remote', withLock.remoteName === 'new');
-        assert('the lock was taken by both pushes, one at a time', withLock.shared.locks.requests >= 2 && withLock.shared.locks.maxActive === 1);
+        assert('the lock was taken by both pushes, one at a time', withLock.shared.locks.stats('mct-sync').requests >= 2 && withLock.shared.locks.stats('mct-sync').maxActive === 1);
         assert('and the local value is the new one', withLock.shared.chromeLocal.aiRails.left[0].name === 'new');
         assert('nothing is left dirty after both pushes', !withLock.second.context.isSyncDirty('aiRails'));
 

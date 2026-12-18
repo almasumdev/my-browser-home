@@ -110,19 +110,87 @@ function syncGetMany(keys) {
     });
 }
 
-function syncSet(obj) {
-    return new Promise(function (resolve) {
+function mirrorSyncValuesToLocalStorage(obj) {
+    for (var k in obj) {
+        if (Object.prototype.hasOwnProperty.call(obj, k)) {
+            try { localStorage.setItem(k, JSON.stringify(obj[k])); } catch (e) {}
+        }
+    }
+}
+
+// Runs work under the local data lock (sync-auth.js). Every page that loads storage.js also loads sync-auth.js
+// first; if one ever does not, the work simply runs, as it did before the lock existed.
+function runUnderLocalDataLock(work) {
+    if (typeof withLocalDataLock === "function") return withLocalDataLock(work);
+    return Promise.resolve().then(work);
+}
+
+// The plain write. Rejects when chrome.storage.local fails. Only call it while the "mct-local" lock is
+// held (inside withLocalDataLock or a mutateSyncData change); anywhere else use syncSet.
+function syncSetUnlocked(obj) {
+    return new Promise(function (resolve, reject) {
         rememberLocalSyncWrite(obj);
         chrome.storage.local.set(obj, function () {
-            if (chrome.runtime.lastError) console.warn("storage.local.set failed:", chrome.runtime.lastError.message);
-            for (var k in obj) {
-                if (Object.prototype.hasOwnProperty.call(obj, k)) {
-                    try { localStorage.setItem(k, JSON.stringify(obj[k])); } catch (e) {}
-                }
+            if (chrome.runtime.lastError) {
+                reject(new Error(chrome.runtime.lastError.message || "storage.local.set failed"));
+                return;
             }
+            mirrorSyncValuesToLocalStorage(obj);
             resolve();
         });
     });
+}
+
+// A blind write that never rejects (a failed write is only a warning). A write of any of the app's data keys
+// takes the local data lock, so it cannot land between another page's read and write. Code that reads and
+// then writes must use mutateSyncData instead.
+function syncSet(obj) {
+    function write() {
+        return syncSetUnlocked(obj).catch(function (e) {
+            console.warn("storage.local.set failed:", e && e.message ? e.message : e);
+            mirrorSyncValuesToLocalStorage(obj);
+        });
+    }
+    var touchesData = false;
+    if (obj && typeof obj === "object") {
+        for (var key in obj) {
+            if (Object.prototype.hasOwnProperty.call(obj, key) && isAppSyncDataKey(key)) { touchesData = true; break; }
+        }
+    }
+    return touchesData ? runUnderLocalDataLock(write) : write();
+}
+
+// Read, change and write the app's data keys as one step under the local data lock, so two pages (or the
+// service worker) cannot overwrite each other's change.
+//   keys    which keys to read, e.g. ["shortcuts"]
+//   change  synchronous: change(got) -> null (write nothing) or { set, dirty, result }
+//           set    object written with one storage write (omit or empty: no write)
+//           dirty  keys to mark dirty after the write
+//           result what mutateSyncData resolves with
+// Rejects, and writes nothing, when change throws or the write fails.
+// Inside change: no await, no syncSet, no mutateSyncData, no message, no fetch. Tombstone and localStorage
+// calls are fine.
+async function mutateSyncData(keys, change) {
+    // initSync takes the lock itself, so wait for it before taking it here.
+    if (typeof waitForSyncReady === "function") await waitForSyncReady();
+    var dirty = [];
+    var result;
+    await runUnderLocalDataLock(async function () {
+        var got = await syncGetMany(keys);
+        var out = await change(got);
+        if (!out) return;
+        result = out.result;
+        var set = out.set;
+        if (set && Object.keys(set).length > 0) {
+            await syncSetUnlocked(set);
+            dirty = Array.isArray(out.dirty) ? out.dirty.slice() : [];
+            if (typeof markSyncDirty === "function") {
+                for (var i = 0; i < dirty.length; i++) markSyncDirty(dirty[i]);
+            }
+        }
+    });
+    if (dirty.length > 0 && typeof autoSync === "function") autoSync();
+    return result;
 }
 
 if (typeof initSync === "function") {

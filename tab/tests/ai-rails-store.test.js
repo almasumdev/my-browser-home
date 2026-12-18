@@ -15,7 +15,7 @@ const context = {
     cloneSyncValue(value) { return value == null ? value : JSON.parse(JSON.stringify(value)); }
 };
 vm.createContext(context);
-['tab/utils.js', 'tab/sync-auth.js', 'tab/sync-merge.js', 'tab/ai-rails-store.js'].forEach(function (file) {
+['tab/utils.js', 'tab/sync-auth.js', 'tab/sync-merge.js', 'tab/storage.js', 'tab/ai-rails-store.js'].forEach(function (file) {
     vm.runInContext(fs.readFileSync(file, 'utf8'), context);
 });
 const c = context;

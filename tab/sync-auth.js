@@ -1,3 +1,14 @@
+// Second lock, held only while local data is read, changed and written (storage.js mutateSyncData and
+// syncSet). Lock order is always mct-sync, then mct-local. Nothing inside it may wait for mct-sync, syncSet,
+// mutateSyncData, waitForSyncReady, a message or a fetch. Without Web Locks the work simply runs.
+var LOCAL_DATA_LOCK_NAME = "mct-local";
+
+function withLocalDataLock(work) {
+    var locks = typeof navigator !== "undefined" && navigator ? navigator.locks : null;
+    if (!locks || typeof locks.request !== "function") return Promise.resolve().then(work);
+    return locks.request(LOCAL_DATA_LOCK_NAME, work);
+}
+
 function setupRealtimeSync() {
     return false;
 }
