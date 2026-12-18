@@ -190,13 +190,12 @@ function setupBackgroundsButton() {
       return;
     }
 
-    // Already showing Backgrounds: this click closes it. On another tab it falls
-    // through and switches to Backgrounds.
-    if (sidePanelTab === "backgrounds") {
-      closeSidePanel(openBackgroundsPanel);
+    // A plain toggle: open on any tab closes it, closed opens it. It never switches tabs.
+    if (sidePanelTab !== null) {
+      closeSidePanel(openSidePanel);
       return;
     }
-    openBackgroundsPanel();
+    openSidePanel();
   });
 }
 
@@ -231,25 +230,17 @@ function closeSidePanel(onStale) {
   }
 }
 
-// Opens the side panel on Backgrounds. If it is already open on another tab, the
-// requested tab makes it switch.
-function openBackgroundsPanel() {
+// Opens the side panel. No tab is requested, so the panel shows the tab the person
+// used last (Bookmarks the first time).
+function openSidePanel() {
   var failed = false;
   function fail() {
     if (failed) return;
     failed = true;
-    try {
-      var removed = chrome.storage.session.remove("panelRequestedTab");
-      if (removed && typeof removed.catch === "function") removed.catch(function () {});
-    } catch (e) {}
     showSidePanelFailure();
   }
 
   try {
-    if (chrome.storage && chrome.storage.session) {
-      var stored = chrome.storage.session.set({ panelRequestedTab: "backgrounds" });
-      if (stored && typeof stored.catch === "function") stored.catch(function () {});
-    }
     var opened = chrome.sidePanel.open({ windowId: backgroundsWindowId });
     if (opened && typeof opened.catch === "function") opened.catch(fail);
   } catch (e) {
@@ -268,7 +259,7 @@ var sidePanelOpenMap = null;
 function applyBackgroundsButtonState() {
   var btn = document.getElementById("open-backgrounds");
   if (!btn) return;
-  var on = sidePanelTab === "backgrounds";
+  var on = sidePanelTab !== null;
   btn.setAttribute("aria-pressed", on ? "true" : "false");
   btn.setAttribute("aria-label", on ? "Close settings" : "Settings");
   btn.title = on ? "Close settings" : "Settings (opens the side panel)";

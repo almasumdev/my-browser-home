@@ -256,7 +256,7 @@ async function testPanelSide() {
   assert('after a disconnect it connects again and posts its state', ports.length === 2 && ports[1].posted.length === 1 && ports[1].posted[0].tab === 'backgrounds');
 }
 
-// The new tab page: close on the second click, switch from another tab, open when closed.
+// The new tab page: a plain toggle. Closed opens, open on any tab closes, never switches tabs.
 async function testNewTabButton() {
   const src = fs.readFileSync('tab/scripts/theme.js', 'utf8');
   function build(options) {
@@ -304,7 +304,7 @@ async function testNewTabButton() {
   let t = build();
   assert('closed: the button reads Settings, not pressed', t.attrs['aria-label'] === 'Settings' && t.attrs['aria-pressed'] === 'false');
   t.button.click();
-  assert('closed: a click opens the panel on Backgrounds in window 5', t.calls.open.length === 1 && t.calls.open[0].windowId === 5 && t.calls.sessionSet[0].panelRequestedTab === 'backgrounds' && t.calls.close.length === 0);
+  assert('closed: a click opens the panel in window 5 without asking for a tab', t.calls.open.length === 1 && t.calls.open[0].windowId === 5 && t.calls.sessionSet.length === 0 && t.calls.close.length === 0);
 
   t.change({ 5: 'backgrounds' });
   assert('open on Backgrounds: pressed, Close settings', t.attrs['aria-pressed'] === 'true' && t.attrs['aria-label'] === 'Close settings');
@@ -314,15 +314,28 @@ async function testNewTabButton() {
 
   t = build();
   t.change({ 5: 'bookmarks' });
-  assert('open on Bookmarks: not pressed', t.attrs['aria-pressed'] === 'false' && t.attrs['aria-label'] === 'Settings');
+  assert('open on Bookmarks: pressed, Close settings', t.attrs['aria-pressed'] === 'true' && t.attrs['aria-label'] === 'Close settings' && t.button.title === 'Close settings');
   t.button.click(); await tick();
-  assert('open on Bookmarks: a click switches to Backgrounds and does not close', t.calls.close.length === 0 && t.calls.open.length === 1 && t.calls.sessionSet[0].panelRequestedTab === 'backgrounds');
+  assert('open on Bookmarks: a click closes the panel, never switches tabs', t.calls.close.length === 1 && t.calls.close[0].windowId === 5 && t.calls.open.length === 0 && t.calls.sessionSet.length === 0);
+
+  for (const name of ['accounts', 'ai']) {
+    t = build({ stored: { panelOpenWindows: { 5: name } } });
+    t.button.click(); await tick();
+    assert('open on ' + name + ': a click closes the panel and does not open', t.calls.close.length === 1 && t.calls.open.length === 0 && t.attrs['aria-pressed'] === 'false' && t.button.title === 'Settings (opens the side panel)');
+  }
+
+  t = build();
+  t.change({ 5: 'ai' });
+  t.change({});
+  assert('closed with the panel X: the button reads Settings again', t.attrs['aria-pressed'] === 'false' && t.attrs['aria-label'] === 'Settings');
+  t.button.click();
+  assert('after the X, a click opens the panel again', t.calls.open.length === 1 && t.calls.close.length === 0);
 
   t = build();
   t.change({ 9: 'backgrounds' });
   assert('open in another window: this window counts as closed', t.attrs['aria-pressed'] === 'false');
   t.button.click();
-  assert('open in another window: a click opens here', t.calls.open.length === 1 && t.calls.close.length === 0);
+  assert('open in another window: a click opens here', t.calls.open.length === 1 && t.calls.close.length === 0 && t.calls.sessionSet.length === 0);
   t.change({});
   assert('a cleared map is closed', t.attrs['aria-pressed'] === 'false');
 
