@@ -173,8 +173,10 @@ function panelStartOpenState() {
 
 /* ===== Backdrop and glass ===== */
 
-// Draws the blurred photo behind the panel and picks the matching glass. entry is a
-// themeCache entry ({dataUrl, glass or brightness}), or null for the plain fallback.
+// Draws the blurred photo behind the panel and takes the page tone, the same one the new tab's bar and
+// shortcut tiles use (getThemeTone: measured by the new tab, else estimated from the photo). entry is a
+// themeCache entry, or null for the plain fallback (dark).
+var panelBackdropEntry = null;
 function applyPanelBackdrop(entry) {
   var backdrop = document.getElementById("panel-backdrop");
   var data = entry && typeof entry.dataUrl === "string" ? entry.dataUrl : "";
@@ -182,7 +184,18 @@ function applyPanelBackdrop(entry) {
   if (data.indexOf("data:") !== 0 || /["\\\r\n]/.test(data)) data = "";
   backdrop.style.backgroundImage = data ? 'url("' + data + '")' : "";
   backdrop.classList.toggle("has-image", !!data);
-  document.body.dataset.glass = entry ? getThemeGlass(entry) : "dark";
+  panelBackdropEntry = entry || null;
+  panelApplyTone();
+  if (entry) {
+    ensureThemeTone(entry).then(function (changed) {
+      if (changed && panelBackdropEntry === entry) panelApplyTone();
+    });
+  }
+}
+
+function panelApplyTone() {
+  var tone = getThemeTone(panelBackdropEntry);
+  if (document.body.dataset.glass !== tone) document.body.dataset.glass = tone;
 }
 
 function panelOnThemeChanged(changes) {
@@ -196,7 +209,7 @@ function panelOnThemeChanged(changes) {
     // computer). Make sure its photo is in themeCache so the backdrop can follow.
     if (typeof url === "string" && getThemeByUrl(url) && !(cachedTheme && cachedTheme.url === url && cachedTheme.dataUrl)) {
       resolveThemeImage(url).then(function (result) {
-        applyPanelBackdrop({ dataUrl: result.dataUrl, brightness: result.brightness, glass: result.glass });
+        applyPanelBackdrop({ url: url, dataUrl: result.dataUrl, brightness: result.brightness, glass: result.glass, tone: result.tone });
       }).catch(function () {});
     }
   }
@@ -213,6 +226,11 @@ chrome.storage.onChanged.addListener(function (changes, areaName) {
   } else if (areaName === "local") {
     panelOnThemeChanged(changes);
   }
+});
+
+// The new tab measured a photo (its tone map in localStorage changed): follow it.
+window.addEventListener("storage", function (e) {
+  if (e.key === THEME_TONES_KEY || e.key === null) panelApplyTone();
 });
 
 panelThemeReady = preloadCache().then(function () {

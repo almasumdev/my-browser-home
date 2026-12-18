@@ -81,7 +81,7 @@ async function showThemePhoto(dataUrl, token) {
 }
 
 async function applyCachedTheme(entry, token) {
-  applyThemeGlass(entry.brightness, getThemeGlass(entry));
+  applyThemeGlass(entry.brightness, getThemeTone(entry));
   await showThemePhoto(entry.dataUrl, token);
 }
 
@@ -122,7 +122,7 @@ async function applyTheme(url, options) {
   try {
     var result = await downloadAndCache(url);
     if (token !== themeApplyToken) return;
-    applyThemeGlass(result.brightness, result.glass);
+    applyThemeGlass(result.brightness, result.tone || result.glass);
     await showThemePhoto(result.dataUrl, token);
     if (token !== themeApplyToken) return;
     activeThemeUrl = url;

@@ -200,4 +200,14 @@ assert('no photo: one dark tone, whatever the icons', pt.tone === 'dark' && pt.b
 assert('pickPrimaryTile still agrees with the row half', c.pickPrimaryTile(FOREST, 0.02, []).tone === c.pickPageTone({ under: FOREST, rowLum: 0.02, barPixels: band([20, 20, 20]) }).tile.tone);
 assert('the cache keeps a stronger bar alpha', c.sanitizeReadableTones({ clock: 'light', search: 'light', grid: 'light', clockVeil: 0, gridVeil: 0, tile: 'dark', tileA: 0.5, barA: 0.7 }).barA === 0.7);
 
+// ---- the page tone estimated from the photo alone (side panel, before the new tab measured it) ----
+function photo(fn) {
+  const w = 64, h = 40, d = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) d.set(fn(x, y).concat(255), (y * w + x) * 4);
+  return d;
+}
+assert('bright sky over a dark row is estimated dark, from the row', c.estimatePageTone(photo((x, y) => (y < 12 ? [214, 224, 236] : [28, 36, 30])), 64, 40) === 'dark');
+assert('a bright photo is estimated light', c.estimatePageTone(photo(() => [235, 232, 228]), 64, 40) === 'light');
+assert('a dark top over a bright row is estimated light', c.estimatePageTone(photo((x, y) => (y < 12 ? [20, 20, 24] : [235, 232, 228])), 64, 40) === 'light');
+
 console.log('All readability tests passed');

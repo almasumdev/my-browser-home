@@ -46,6 +46,11 @@ var THEME_BOOT_STEPS = [[2560, 0.82], [2560, 0.7], [1920, 0.7], [1600, 0.6], [12
 var themeBootWriteToken = 0;
 // The last measured text and tile tones, { url, tones }, so a boot entry written later carries them.
 var themeBootTones = null;
+// The page tone the new tab measured per photo (light or dark), shared with the side panel through
+// localStorage (same origin, so the panel hears changes as a "storage" event). Small: one word per url.
+var THEME_TONES_KEY = "themePageTones";
+var THEME_TONES_MAX = 40;
+var themeToneEstimates = {};               // url -> estimated tone for old cache entries, this page only
 var cachedTheme = null;
 var cachedThemePreviews = {};
 var pendingThemePreviewRequests = {};
@@ -83,6 +88,7 @@ function sanitizeThemeCacheEntry(entry) {
     next.dataUrl = "";
   }
   if (next.glass !== "light" && next.glass !== "dark") delete next.glass;
+  if (next.tone !== "light" && next.tone !== "dark") delete next.tone;
   return next;
 }
 
@@ -201,6 +207,68 @@ function getThemeGlass(entry) {
   return "dark";
 }
 
+// ----- The one page tone (new tab bar, shortcut tiles, menus, dialogs and the side panel) -----
+
+function readMeasuredPageTones() {
+  try {
+    var map = JSON.parse(localStorage.getItem(THEME_TONES_KEY) || "null");
+    return map && typeof map === "object" && !Array.isArray(map) ? map : {};
+  } catch (e) {
+    return {};
+  }
+}
+
+// The tone the new tab measured for the photo at url, or "".
+function getMeasuredPageTone(url) {
+  if (!url) return "";
+  var t = readMeasuredPageTones()[url];
+  return t === "light" || t === "dark" ? t : "";
+}
+
+// Keeps the measured tone for url (the newest last, at most THEME_TONES_MAX). Quiet on any failure.
+function rememberMeasuredPageTone(url, tone) {
+  if (!url || (tone !== "light" && tone !== "dark")) return false;
+  var map = readMeasuredPageTones();
+  if (map[url] === tone) return true;
+  delete map[url];
+  map[url] = tone;
+  var keys = Object.keys(map);
+  for (var i = 0; i < keys.length - THEME_TONES_MAX; i++) delete map[keys[i]];
+  try {
+    localStorage.setItem(THEME_TONES_KEY, JSON.stringify(map));
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+// The page tone for a themeCache entry: what the new tab measured, else the estimate from the photo
+// (saved with the entry, or worked out on this page by ensureThemeTone), else the old top-band glass.
+// No entry (no photo): dark, like the new tab.
+function getThemeTone(entry) {
+  if (!entry) return "dark";
+  var measured = getMeasuredPageTone(entry.url);
+  if (measured) return measured;
+  if (entry.tone === "light" || entry.tone === "dark") return entry.tone;
+  if (entry.url && themeToneEstimates[entry.url]) return themeToneEstimates[entry.url];
+  return getThemeGlass(entry);
+}
+
+// For an entry saved before the estimate existed: works it out from the photo (in memory only, so
+// themeCache listeners are not woken). Resolves to true when getThemeTone(entry) may have changed.
+async function ensureThemeTone(entry) {
+  if (!entry || !entry.url || !entry.dataUrl || getMeasuredPageTone(entry.url) ||
+      entry.tone === "light" || entry.tone === "dark" || themeToneEstimates[entry.url]) return false;
+  try {
+    var result = analyzeImage(await loadImageFromUrl(entry.dataUrl));
+    if (result.tone !== "light" && result.tone !== "dark") return false;
+    themeToneEstimates[entry.url] = result.tone;
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
 // Picks light or dark glass. The bar sits over the top 15 percent of the photo:
 // if that band is 128 or brighter, use light glass even when the whole photo is
 // darker. Otherwise follow the whole-photo brightness.
@@ -219,8 +287,28 @@ function pickGlass(canvas, brightness) {
   return glassFromBrightness(brightness);
 }
 
+// The page tone a photo gets before the new tab has measured it with its real layout and icons:
+// pickPageTone on the analysis canvas (the photo stretched to w x h), with the bar over the top 8% and
+// the shortcut row over 62% to 74% of the height, 20% to 80% of the width, in 8 tiles. No icons, so it
+// comes down to the tile and bar rules and the row's photo luminance. data is RGBA bytes.
+function estimatePageTone(data, w, h) {
+  function px(x, y) { var i = (y * w + x) * 4; return [data[i], data[i + 1], data[i + 2]]; }
+  var bar = [], band = [], under = [];
+  var barRows = Math.max(1, Math.round(h * 0.08));
+  for (var y = 0; y < barRows; y++) for (var x = 0; x < w; x++) bar.push(px(x, y));
+  var y0 = Math.floor(h * 0.62), y1 = Math.max(y0 + 1, Math.ceil(h * 0.74));
+  var x0 = Math.floor(w * 0.2), x1 = Math.max(x0 + 8, Math.ceil(w * 0.8));
+  for (var t = 0; t < 8; t++) {
+    var cx0 = x0 + Math.floor((x1 - x0) * t / 8), cx1 = x0 + Math.floor((x1 - x0) * (t + 1) / 8), tile = [];
+    for (var ty = y0; ty < y1 && ty < h; ty++) for (var tx = cx0; tx < cx1 && tx < w; tx++) { tile.push(px(tx, ty)); band.push(px(tx, ty)); }
+    if (tile.length) under.push(meanRgb(tile));
+  }
+  var rowLum = band.length ? lowPercentile(band.map(rgbLuminance), 0.5) : 0;
+  return pickPageTone({ under: under, rowLum: rowLum, barPixels: bar, tileIcons: [], barIcons: [] }).tone;
+}
+
 // Measures a photo on a small canvas (64 x 40). Returns the whole-photo
-// brightness, the glass to use, and the canvas.
+// brightness, the glass to use (top band only, kept for old readers), the estimated page tone, and the canvas.
 function analyzeImage(img) {
   var canvas = document.createElement("canvas");
   canvas.width = THEME_ANALYSIS_WIDTH;
@@ -235,7 +323,9 @@ function analyzeImage(img) {
   }
   var brightness = total / (data.length / 4);
 
-  return { brightness: brightness, glass: pickGlass(canvas, brightness), canvas: canvas };
+  var tone = "";
+  try { tone = estimatePageTone(data, canvas.width, canvas.height); } catch (e) {}
+  return { brightness: brightness, glass: pickGlass(canvas, brightness), tone: tone, canvas: canvas };
 }
 
 async function downloadAndCache(url) {
@@ -248,13 +338,13 @@ async function downloadAndCache(url) {
     var img = await loadImageFromUrl(objectUrl);
     var result = analyzeImage(img);
     var dataUrl = await blobToDataUrl(blob);
-    cachedTheme = sanitizeThemeCacheEntry({ url: url, dataUrl: dataUrl, brightness: result.brightness, glass: result.glass });
+    cachedTheme = sanitizeThemeCacheEntry({ url: url, dataUrl: dataUrl, brightness: result.brightness, glass: result.glass, tone: result.tone });
     cachedThemePreviews[url] = dataUrl;
     // Two writes: if the preview map ever outgrows the storage quota, the photo
     // itself must still be saved so it shows offline.
     await setThemeStorageValue({ [THEME_CACHE_KEY]: cachedTheme });
     await setThemeStorageValue({ [THEME_PREVIEW_CACHE_KEY]: cachedThemePreviews });
-    return { dataUrl: dataUrl, brightness: result.brightness, glass: result.glass };
+    return { dataUrl: dataUrl, brightness: result.brightness, glass: result.glass, tone: result.tone };
   } finally {
     URL.revokeObjectURL(objectUrl);
   }
@@ -270,7 +360,8 @@ async function resolveThemeImage(url) {
     return {
       dataUrl: cachedTheme.dataUrl,
       brightness: cachedTheme.brightness,
-      glass: getThemeGlass(cachedTheme)
+      glass: getThemeGlass(cachedTheme),
+      tone: cachedTheme.tone
     };
   }
   return downloadAndCache(url);
@@ -339,9 +430,13 @@ async function writeThemeBootCache(url) {
   var token = ++themeBootWriteToken;
   try {
     if (!url || !cachedTheme || cachedTheme.url !== url || !cachedTheme.dataUrl) return false;
-    var glass = getThemeGlass(cachedTheme);
+    var glass = getThemeTone(cachedTheme);
     var existing = readThemeBootEntry();
-    if (existing && existing.url === url && existing.glass === glass && existing.dataUrl) return true;
+    if (existing && existing.url === url && existing.dataUrl) {
+      if (existing.glass === glass) return true;
+      existing.glass = glass;
+      try { localStorage.setItem(THEME_BOOT_KEY, JSON.stringify(existing)); return true; } catch (e) { return false; }
+    }
 
     var image = await buildThemeBootImage(cachedTheme.dataUrl);
     if (token !== themeBootWriteToken) return false;
@@ -647,6 +742,7 @@ function rememberThemeTones(url, tones) {
   var clean = sanitizeReadableTones(tones);
   if (!url || !clean) return false;
   themeBootTones = { url: url, tones: clean };
+  if (clean.tile) rememberMeasuredPageTone(url, clean.tile);
   var existing = readThemeBootEntry();
   if (!existing || existing.url !== url) return false;
   if (JSON.stringify(existing.tones || null) === JSON.stringify(clean)) return true;

@@ -195,5 +195,22 @@ function makeCore(opts) {
   assert('sanitize drops a bad tile only', JSON.stringify(c.context.sanitizeReadableTones(Object.assign({}, TONES, { tile: 'x' }))) ===
     JSON.stringify({ clock: 'dark', search: 'dark', grid: 'light', clockVeil: 0, gridVeil: 0.15 }));
 
+  // One page tone for the new tab and the side panel.
+  c = makeCore({ width: 1920, height: 1080, encoded: () => 1 });
+  const entryA = { url: URL_A, dataUrl: small, glass: 'light', tone: 'dark' };
+  assert('no photo is dark', c.context.getThemeTone(null) === 'dark');
+  assert('the estimate wins over the top-band glass', c.context.getThemeTone(entryA) === 'dark');
+  assert('an old entry falls back to its glass', c.context.getThemeTone({ url: URL_B, glass: 'light' }) === 'light');
+  assert('the cache keeps a valid estimate only', c.context.sanitizeThemeCacheEntry(entryA).tone === 'dark' && c.context.sanitizeThemeCacheEntry(Object.assign({}, entryA, { tone: 'x' })).tone === undefined);
+  c.context.rememberThemeTones(URL_A, Object.assign({}, TONES, { tile: 'light' }));
+  assert('the measured tone is shared per photo', JSON.parse(c.ls.data.themePageTones)[URL_A] === 'light');
+  assert('the measured tone wins over the estimate', c.context.getThemeTone(entryA) === 'light' && c.context.getThemeTone({ url: URL_B, tone: 'dark' }) === 'dark');
+  for (let i = 0; i < 45; i++) c.context.rememberMeasuredPageTone('https://example.test/' + i, 'dark');
+  const map = JSON.parse(c.ls.data.themePageTones);
+  assert('the shared map keeps the newest 40', Object.keys(map).length === 40 && map['https://example.test/44'] === 'dark' && !(URL_A in map));
+  vm.runInContext('cachedTheme = ' + JSON.stringify(entryA) + ';', c.context);
+  await c.context.writeThemeBootCache(URL_A);
+  assert('the first-paint glass is the page tone', JSON.parse(c.ls.data.themeBoot).glass === 'dark');
+
   console.log('All theme boot tests passed');
 })().catch((e) => { console.error(e); process.exit(1); });
