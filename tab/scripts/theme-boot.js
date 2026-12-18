@@ -51,7 +51,7 @@
     if (!ink(t.clock) || !ink(t.search) || !ink(t.grid)) return null;
     if (!num(t.clockVeil, 0, 0.55) || !num(t.gridVeil, 0, 0.55)) return null;
     var out = { clock: t.clock, search: t.search, grid: t.grid, clockVeil: t.clockVeil, gridVeil: t.gridVeil };
-    if (ink(t.tile) && num(t.tileA, 0.5, 0.9)) {
+    if (ink(t.tile) && num(t.tileA, 0.3, 0.9)) {
       out.tile = t.tile; out.tileA = t.tileA;
       if (num(t.barA, 0.5, 0.9)) out.barA = t.barA;
     }

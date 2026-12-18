@@ -280,7 +280,11 @@ function photoPageTone(data, w, h) {
   if (dead) {
     var under = meanRgb(rowPx.length ? rowPx : mix);
     var ul = rgbLuminance(under);
-    var standOut = function (t) { return luminanceContrast(rgbLuminance(tileGlassColor(under, t, TILE_GLASS[t].amin)), ul); };
+    var standOut = function (t) {
+      var p = PHOTO_TONE_PROBE[t];
+      var col = mixRgb([Math.min(under[0] * p.br, 255), Math.min(under[1] * p.br, 255), Math.min(under[2] * p.br, 255)], p.tint, p.a);
+      return luminanceContrast(rgbLuminance(col), ul);
+    };
     tone = standOut("light") > standOut("dark") ? "light" : "dark";
   }
   return { tone: tone, lum: lum, barLum: barLum, rowLum: rowLum, dead: dead };
@@ -500,15 +504,21 @@ var READ_INK_RGB = { light: [255, 255, 255], dark: [14, 20, 32] };
 var READ_FAILED_VEIL = 0.35;
 var READ_HALO_MAX = 0.85;                  // a soft pill right behind one label's text, when the row veil cannot do it
 
-// Layer one: the glass every shortcut tile uses. Alpha steps by .05 from amin up to TILE_ALPHA_MAX.
+// Layer one: the frosted glass every shortcut tile uses (shortcuts.css: the tint at --tile-a over the
+// photo blurred, saturated and brightened by br). The photo shows through; the icons read because of
+// their plates and rings (layer two), not because the tile is opaque. The alpha starts at amin and only
+// rises (steps of .05, up to TILE_GLASS_ALPHA_MAX) until every tile stands apart from the photo right
+// behind it by TILE_SEPARATION. Where even that is not enough (white tile on white snow), the edge
+// highlight and the shadow still draw it.
 var TILE_GLASS = {
-  dark: { tint: [17, 23, 35], br: 0.75, amin: 0.50 },
-  light: { tint: [247, 249, 252], br: 1.15, amin: 0.55 }
+  dark: { tint: [17, 23, 35], br: 0.85, amin: 0.32 },
+  light: { tint: [247, 249, 252], br: 1.08, amin: 0.40 }
 };
-var TILE_ALPHA_MAX = 0.90;
-var TILE_SPREAD_MAX = 1.25;                // brightest tile against darkest tile in the row
-var TILE_DARK_MAX_LUM = 0.06;              // a dark tile must be clearly dark
-var TILE_LIGHT_MIN_LUM = 0.65;             // a light tile must be clearly light
+var TILE_GLASS_ALPHA_MAX = 0.55;
+var TILE_SEPARATION = 1.25;                // tile against its own backdrop
+var TILE_ALPHA_MAX = 0.90;                 // the bar glass may go this far (barCandidate)
+var TILE_DARK_MAX_LUM = 0.06;              // the bar glass must be clearly dark
+var TILE_LIGHT_MIN_LUM = 0.65;             // or clearly light
 
 // The page tone from the photo (photoPageTone). PHOTO_TONE_VERSION changes whenever the rule does, so
 // tones saved by an older rule are worked out again.
@@ -519,6 +529,11 @@ var PHOTO_TONE_ROW_SIDE = 0.15;            // and 15% to 85% of its width
 var PHOTO_TONE_ROW_WEIGHT = 0.75;          // the row counts three times as much as the bar band
 var PHOTO_TONE_LIGHT_FROM = 0.15;          // weighted mean luminance from which the glass is light; on the
                                            // 20 built-in photos the night and black ones stay under it
+// The glass used for the dead-band comparison, frozen here so a change to the tile glass never moves a tone.
+var PHOTO_TONE_PROBE = {
+  dark: { tint: [17, 23, 35], br: 0.75, a: 0.50 },
+  light: { tint: [247, 249, 252], br: 1.15, a: 0.55 }
+};
 var PHOTO_TONE_DEAD = 0.015;               // within this of the line, the glass that stands out more wins
 
 // The bar glass (tokens.css, --g-filter and --g-tint): the photo under the bar brightened or darkened,
@@ -533,7 +548,7 @@ var BAR_INK_TARGET = 4.5;
 
 // Tones when there is no photo (the navy page) and when the photo could not be measured.
 var READ_TONES_NO_PHOTO = { clock: "light", search: "light", grid: "light", clockVeil: 0, gridVeil: 0 };
-var READ_TONES_FAILED = { clock: "light", search: "light", grid: "light", clockVeil: READ_FAILED_VEIL, gridVeil: READ_FAILED_VEIL, tile: "dark", tileA: 0.65 };
+var READ_TONES_FAILED = { clock: "light", search: "light", grid: "light", clockVeil: READ_FAILED_VEIL, gridVeil: READ_FAILED_VEIL, tile: "dark", tileA: 0.45 };
 var READ_TONE_NO_PHOTO = "dark";           // the navy page: one dark tone for the bar and the tiles
 
 // 10th percentile: the darkest (or brightest) tenth of the area still has to read.
@@ -650,15 +665,11 @@ function tileGlassColor(under, tone, alpha) {
   return mixRgb([Math.min(under[0] * g.br, 255), Math.min(under[1] * g.br, 255), Math.min(under[2] * g.br, 255)], g.tint, alpha);
 }
 
-function tileRowFits(cols, tone) {
-  var lo = 1, hi = 0;
-  for (var i = 0; i < cols.length; i++) {
-    var l = rgbLuminance(cols[i]);
-    if (l < lo) lo = l;
-    if (l > hi) hi = l;
-  }
-  if (luminanceContrast(hi, lo) > TILE_SPREAD_MAX) return false;
-  return tone === "dark" ? hi <= TILE_DARK_MAX_LUM : lo >= TILE_LIGHT_MIN_LUM;
+// The weakest separation in the row: each tile against the photo right behind it.
+function tileSeparation(cols, under) {
+  var worst = 21;
+  for (var i = 0; i < cols.length; i++) worst = Math.min(worst, luminanceContrast(rgbLuminance(cols[i]), rgbLuminance(under[i])));
+  return worst;
 }
 
 // Plates and rings the icons would get on tiles of these colours.
@@ -673,20 +684,23 @@ function countIconLayers(icons, cols) {
   return { plates: plates, rings: rings };
 }
 
-// One glass for the shortcut row: the lowest alpha where the row is even (spread 1.25:1 or less) and
-// clearly dark or light. Returns { tone, alpha, tint, br, cols (tile colour at each place), plates, rings, valid }.
+// One frosted glass for the shortcut row: the lowest alpha (from amin, at most TILE_GLASS_ALPHA_MAX)
+// where every tile stands apart from its own backdrop by TILE_SEPARATION. cols are the composited tile
+// colours, so the icons are checked against what really shows. Returns { tone, alpha, tint, br, cols,
+// separation, plates, rings, valid (the separation was reached) }.
 function tileCandidate(underColors, tone, iconAnalyses) {
   var under = underColors && underColors.length ? underColors : [[0, 0, 0]];
   var g = TILE_GLASS[tone];
-  var step = Math.round(g.amin * 20), maxStep = Math.round(TILE_ALPHA_MAX * 20);
-  var cols = under.map(function (u) { return tileGlassColor(u, tone, step / 20); });
-  while (step < maxStep && !tileRowFits(cols, tone)) {
-    step++;
-    cols = under.map(function (u) { return tileGlassColor(u, tone, step / 20); });
+  function colsAt(a) { return under.map(function (u) { return tileGlassColor(u, tone, a); }); }
+  var alpha = g.amin, cols = colsAt(alpha), sep = tileSeparation(cols, under);
+  while (sep < TILE_SEPARATION && alpha < TILE_GLASS_ALPHA_MAX - 1e-9) {
+    alpha = Math.min(TILE_GLASS_ALPHA_MAX, Math.round((alpha + 0.05) * 100) / 100);
+    cols = colsAt(alpha);
+    sep = tileSeparation(cols, under);
   }
   var layers = countIconLayers(iconAnalyses, cols);
-  return { tone: tone, alpha: step / 20, tint: g.tint, br: g.br, cols: cols.map(roundRgb),
-    plates: layers.plates, rings: layers.rings, valid: tileRowFits(cols, tone) };
+  return { tone: tone, alpha: alpha, tint: g.tint, br: g.br, cols: cols.map(roundRgb), separation: sep,
+    plates: layers.plates, rings: layers.rings, valid: sep >= TILE_SEPARATION };
 }
 
 // The colour the bar glass shows over a photo colour.
@@ -743,7 +757,7 @@ function pickPageTone(p) {
 }
 
 // ----- Measured tones in the first-paint cache -----
-// { clock, search, grid: "light" | "dark", clockVeil, gridVeil: 0 to .55, tile: "light" | "dark", tileA: .5 to .9,
+// { clock, search, grid: "light" | "dark", clockVeil, gridVeil: 0 to .55, tile: "light" | "dark", tileA: .3 to .9,
 //   barA: .58 to .9 (only when the bar glass had to be stronger than its token) }.
 // tile is the one tone of the page (from the photo): the bar glass (body data-glass) and the tiles follow it.
 // theme-boot.js checks the same shape before it uses them.
@@ -754,7 +768,7 @@ function sanitizeReadableTones(t) {
   if (!ink(t.clock) || !ink(t.search) || !ink(t.grid)) return null;
   if (!num(t.clockVeil, 0, READ_VEIL_MAX) || !num(t.gridVeil, 0, READ_VEIL_MAX)) return null;
   var out = { clock: t.clock, search: t.search, grid: t.grid, clockVeil: t.clockVeil, gridVeil: t.gridVeil };
-  if (ink(t.tile) && num(t.tileA, 0.5, TILE_ALPHA_MAX)) {
+  if (ink(t.tile) && num(t.tileA, 0.3, TILE_ALPHA_MAX)) {
     out.tile = t.tile; out.tileA = t.tileA;
     if (num(t.barA, 0.5, TILE_ALPHA_MAX)) out.barA = t.barA;
   }

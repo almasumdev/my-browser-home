@@ -96,21 +96,27 @@ r = c.pickRegionInk(fill([0, 0, 0], 50).concat(fill([255, 255, 255], 50)));
 assert('when nothing reaches 4.5:1 it is white with the strongest veil', r.ink === 'light' && r.veil === 0.55);
 assert('the search glass follows the photo', c.pickGlassInk([20, 30, 40]) === 'light' && c.pickGlassInk([230, 230, 230]) === 'dark');
 
-// ---- tileCandidate: the tile glass for a given tone ----
+// ---- tileCandidate: frosted tile glass for a given tone ----
 const row = (rgb) => fill(rgb, 11);
-let t = c.tileCandidate(row([22, 32, 50]), 'dark', []);
-assert('no photo (navy) gives dark glass at 50%', t.tone === 'dark' && t.alpha === 0.5);
-assert('one tile colour per place in the row', t.cols.length === 11 && t.valid === true);
-t = c.tileCandidate(row([240, 240, 240]), 'light', []);
-assert('a bright row gets light glass at 55%', t.tone === 'light' && t.alpha === 0.55);
+let t = c.tileCandidate(row([120, 120, 120]), 'dark', []);
+assert('dark glass over a mid photo stays at its base alpha', t.tone === 'dark' && t.alpha === 0.32 && t.valid && t.separation >= 1.25);
+assert('one tile colour per place in the row', t.cols.length === 11);
+t = c.tileCandidate(row([120, 120, 120]), 'light', []);
+assert('light glass over a mid photo stays at its base alpha', t.tone === 'light' && t.alpha === 0.4 && t.valid);
+t = c.tileCandidate(row([40, 42, 48]), 'dark', []);
+assert('dark glass over a dark photo rises only until it stands apart', t.alpha > 0.32 && t.alpha <= 0.55 && (t.valid ? t.separation >= 1.25 : t.alpha === 0.55));
+t = c.tileCandidate(row([0, 0, 0]), 'dark', []);
+assert('the tile glass never passes .55, even when nothing helps (black photo)', t.alpha === 0.55 && t.valid === false);
+t = c.tileCandidate(row([255, 255, 255]), 'light', []);
+assert('light glass on white also stops at .55 (the edge and shadow draw it)', t.alpha === 0.55);
 t = c.tileCandidate(row([240, 240, 240]), 'light', [WHITE_GLYPH, WHITE_GLYPH, DARK_GLYPH]);
-assert('icons are only counted, the tone stays', t.tone === 'light' && t.plates === 2);
-const uneven = fill([0, 0, 0], 6).concat(fill([255, 255, 255], 5));
+assert('icons are checked against the see-through glass and only counted', t.tone === 'light' && t.plates === 2);
+const uneven = fill([20, 20, 20], 6).concat(fill([200, 200, 200], 5));
 t = c.tileCandidate(uneven, 'dark', []);
-assert('an uneven row raises the alpha until the tiles look alike', t.alpha > c.TILE_GLASS.dark.amin && c.tileRowFits(t.cols, 'dark'));
-assert('the alpha never passes .90', t.alpha <= 0.9);
+assert('the photo shows through: tiles over brighter photo stay brighter', c.rgbLuminance(t.cols[10]) > c.rgbLuminance(t.cols[0]));
 t = c.tileCandidate([], 'dark', []);
 assert('an empty row still gives a tile', t.tone === 'dark' && t.cols.length === 1);
+assert('the cache takes the lower glass alphas', c.sanitizeReadableTones({ clock: 'light', search: 'light', grid: 'light', clockVeil: 0, gridVeil: 0, tile: 'dark', tileA: 0.32 }).tileA === 0.32);
 
 // ---- own background on the icon's own box (padded icons, round icons, photos) ----
 const inCircle = (x, y, cx, cy, r) => (x + 0.5 - cx) ** 2 + (y + 0.5 - cy) ** 2 <= r * r;
@@ -183,7 +189,7 @@ const SKY = band([214, 224, 236]);      // bright top band (valley at dawn)
 const FOREST = row([28, 36, 30]);       // dark forest behind the row
 let pt = c.pickPageTone({ tone: 'dark', under: FOREST, tileIcons: [], barPixels: SKY, barIcons: [] });
 assert('the bar and the tiles take the given tone', pt.tone === 'dark' && pt.tile.tone === 'dark' && pt.bar.tone === 'dark');
-assert('the dark bar over a bright sky is made valid by its alpha', pt.bar.valid && pt.valid);
+assert('the dark bar over a bright sky is made valid by its alpha', pt.bar.valid);
 pt = c.pickPageTone({ tone: 'light', under: row([180, 180, 180]), tileIcons: [WHITE_GLYPH, WHITE_GLYPH], barPixels: SKY, barIcons: [WHITE_GLYPH] });
 assert('icons that need plates do not change the tone', pt.tone === 'light' && pt.plates === 3);
 assert('no tone given is dark', c.pickPageTone({ under: FOREST, barPixels: SKY }).tone === 'dark');

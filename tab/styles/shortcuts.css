@@ -74,38 +74,45 @@
     opacity: 1;
 }
 
-/* ===== Layer one: one glass for every tile in the row =====
-   readability.js picks it from the photo behind the row and the logos in it, and sets body data-tile
-   ("dark" or "light") and --tile-a. Dark glass at 50% when nothing is measured yet (the navy page). */
+/* ===== Layer one: one frosted glass for every tile in the row =====
+   The tone is the page tone (body data-tile, the same as the bar and the side panel). readability.js
+   sets --tile-a: low enough that the photo shows through, raised a little only where a tile would not
+   stand apart from the photo behind it (at most .55). Icons that would fade get their own plate or
+   ring (layer two), so the tile never has to be opaque. Same family as the bar and the search glass:
+   blur and saturate, a top highlight, a hairline edge and a soft shadow. */
 body {
     --tile-rgb: 17, 23, 35;
-    --tile-a: 0.5;
-    --tile-br: 0.75;
+    --tile-a: 0.38;
+    --tile-br: 0.85;
     --tile-ink: #ffffff;
-    --tile-fx: inset 0 1px 0 rgba(255, 255, 255, 0.14), inset 0 0 0 1px rgba(255, 255, 255, 0.10), 0 4px 12px -4px rgba(0, 0, 0, 0.45);
+    --tile-sheen: radial-gradient(120% 70% at 50% 0%, rgba(255, 255, 255, 0.10), rgba(255, 255, 255, 0) 62%);
+    --tile-fx: inset 0 1px 0 rgba(255, 255, 255, 0.16), inset 0 0 0 1px rgba(255, 255, 255, 0.12),
+        0 1px 2px rgba(0, 0, 0, 0.18), 0 6px 16px -6px rgba(0, 0, 0, 0.42);
     --tile-wash: rgba(255, 255, 255, 0.10);
 }
 
 body[data-tile="light"] {
     --tile-rgb: 247, 249, 252;
-    --tile-br: 1.15;
+    --tile-br: 1.08;
     --tile-ink: #0e1420;
-    --tile-fx: inset 0 1px 0 rgba(255, 255, 255, 0.9), inset 0 0 0 1px rgba(15, 23, 42, 0.16), 0 1px 2px rgba(15, 23, 42, 0.22), 0 6px 16px -6px rgba(15, 23, 42, 0.42);
+    --tile-sheen: radial-gradient(120% 70% at 50% 0%, rgba(255, 255, 255, 0.45), rgba(255, 255, 255, 0) 62%);
+    --tile-fx: inset 0 1px 0 rgba(255, 255, 255, 0.9), inset 0 0 0 1px rgba(255, 255, 255, 0.55),
+        0 0 0 0.5px rgba(15, 23, 42, 0.14), 0 1px 2px rgba(15, 23, 42, 0.10), 0 6px 16px -6px rgba(15, 23, 42, 0.30);
     --tile-wash: rgba(15, 23, 42, 0.06);
 }
 
 .shortcut-icon-wrapper,
 .add-shortcut-btn .add-icon {
     position: relative;
-    background: rgba(var(--tile-rgb), var(--tile-a));
-    -webkit-backdrop-filter: blur(16px) saturate(150%) brightness(var(--tile-br));
-    backdrop-filter: blur(16px) saturate(150%) brightness(var(--tile-br));
+    background: var(--tile-sheen), rgba(var(--tile-rgb), var(--tile-a));
+    -webkit-backdrop-filter: blur(16px) saturate(160%) brightness(var(--tile-br));
+    backdrop-filter: blur(16px) saturate(160%) brightness(var(--tile-br));
     box-shadow: var(--tile-fx);
 }
 
 .shortcut-icon-wrapper:hover,
 .add-shortcut-btn .add-icon:hover {
-    background: linear-gradient(var(--tile-wash), var(--tile-wash)), rgba(var(--tile-rgb), var(--tile-a));
+    background: linear-gradient(var(--tile-wash), var(--tile-wash)), var(--tile-sheen), rgba(var(--tile-rgb), var(--tile-a));
 }
 
 .shortcut-icon-wrapper {
